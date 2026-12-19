@@ -31,3 +31,26 @@ In a rootless Podman container whose PID 1 was the init, `/proc/1/status` read z
 `generator/reference/` holds, for each program, a confinement written by hand and tested on a running system. The generator's output for that program is compared with it.
 
 - `generator/reference/wireguard-go/` holds the module and sandbox settings under which wireguard-go 0.0.20250522 created its interface, took a key, port, and peer from `wg`, completed a handshake, carried traffic, took an MTU change and a port change, and removed its socket on stop, with zero denials logged (Fedora 45, selinux-policy 45.33, enforcing, hidden denials shown, 2026-12-18).
+
+## Builds and releases
+
+`.github/workflows/ci.yml` tests `main` on each push and once a day, and it releases each tag. Every run first takes the newest version of every module that `init/` and `generator/` require, under the Go release that `go.mod` names. Go's checksum database checks each download. The same update runs locally in each of the two directories:
+
+```
+go get -u -t ./... && go mod tidy
+```
+
+Each run also runs `govulncheck` on both modules and fails when their code reaches a known vulnerability.
+
+A release holds every command for arm64 and amd64. It also holds `generator-go.mod` and `generator-go.sum`, the module versions that the release was built from. A build with those two files in place of `generator/go.mod` and `generator/go.sum` takes the same versions.
+
+`generator/init-system-calls/` holds what the generator prints for the init on each architecture: the list of `go-operations`, and the `allowed_syscalls` entry that `allowed-syscalls` derives from it. Each run writes the four files again after the module update and fails with their diff when one changed. A module update that changes the generator's output therefore shows in the run. After a change to the init, these commands write the files again:
+
+```
+export CGO_ENABLED=0
+(cd generator && go build -o ../build/ ./go-operations ./allowed-syscalls)
+for architecture in arm64 amd64; do
+  (cd init && GOARCH=$architecture ../build/go-operations . > ../generator/init-system-calls/$architecture.list)
+  build/allowed-syscalls $architecture generator/init-system-calls/$architecture.list > generator/init-system-calls/$architecture.toml
+done
+```
