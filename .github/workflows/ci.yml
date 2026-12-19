@@ -27,10 +27,10 @@ jobs:
           for module in $MODULES; do
             (cd $module && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
           done
-      # A changed list shows that a module update changed what the generator prints for the init or a helper.
+      # A changed list shows that a module update changed what the generator prints for the init, the reaper, or a helper.
       - run: |
           (cd generator && go build -o "$RUNNER_TEMP" ./go-operations ./allowed-syscalls)
-          for command in . connection-limiter outbound-proxy; do
+          for command in . reaper connection-limiter outbound-proxy; do
             for architecture in arm64 amd64; do
               (cd init && GOARCH=$architecture "$RUNNER_TEMP/go-operations" ./$command > ../generator/init-system-calls/$command/$architecture.list)
               "$RUNNER_TEMP/allowed-syscalls" $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.toml

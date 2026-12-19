@@ -42,7 +42,7 @@ Once PID 1 holds no capability, the kernel restarts the machine when the reaper 
 
 Give the table's `user_id` to the reaper alone, because a process that runs as the same user can trace the reaper and send it signals. The init refuses a service or a helper that names that `user_id`.
 
-The generator derives the reaper's system calls as it derives a service's:
+`generator/init-system-calls/reaper/` holds the reaper's `allowed_syscalls` entry for each architecture, which the generator derives as it derives a service's:
 
 ```
 (cd init && go-operations ./reaper) > reaper.list
@@ -71,12 +71,12 @@ Each run also runs `govulncheck` on both modules and fails when their code reach
 
 A release holds every command for arm64 and amd64. It also holds `generator-go.mod` and `generator-go.sum`, the module versions that the release was built from. A build with those two files in place of `generator/go.mod` and `generator/go.sum` takes the same versions.
 
-`generator/init-system-calls/` holds what the generator prints for the init, the connection limiter, and the outbound proxy on each architecture: the list of `go-operations`, and the `allowed_syscalls` entry that `allowed-syscalls` derives from it. The init's files lie in the directory itself and each helper's in a directory of its name. Each run writes the files again after the module update and fails with their diff when one changed. A module update that changes the generator's output therefore shows in the run. After a change to the init or a helper, these commands write the files again:
+`generator/init-system-calls/` holds what the generator prints for the init, the reaper, the connection limiter, and the outbound proxy on each architecture: the list of `go-operations`, and the `allowed_syscalls` entry that `allowed-syscalls` derives from it. The init's files lie in the directory itself and each other command's in a directory of its name. Each run writes the files again after the module update and fails with their diff when one changed. A module update that changes the generator's output therefore shows in the run. After a change to one of the four commands, these commands write the files again:
 
 ```
 export CGO_ENABLED=0
 (cd generator && go build -o ../build/ ./go-operations ./allowed-syscalls)
-for command in . connection-limiter outbound-proxy; do
+for command in . reaper connection-limiter outbound-proxy; do
   for architecture in arm64 amd64; do
     (cd init && GOARCH=$architecture ../build/go-operations ./$command > ../generator/init-system-calls/$command/$architecture.list)
     build/allowed-syscalls $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.toml
