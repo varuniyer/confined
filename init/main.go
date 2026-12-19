@@ -295,7 +295,7 @@ func launch(encoded string, command []string) error {
 	}
 	runtime.LockOSThread()
 	if c.NetworkNamespaceDescriptor != nil {
-		if _, _, errno := syscall.RawSyscall(syscall.SYS_SETNS, uintptr(*c.NetworkNamespaceDescriptor), syscall.CLONE_NEWNET, 0); errno != 0 {
+		if _, _, errno := syscall.RawSyscall(setnsNumber, uintptr(*c.NetworkNamespaceDescriptor), syscall.CLONE_NEWNET, 0); errno != 0 {
 			return fmt.Errorf("setns: %w", errno)
 		}
 		syscall.Close(*c.NetworkNamespaceDescriptor)
