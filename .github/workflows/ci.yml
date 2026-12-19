@@ -24,6 +24,10 @@ jobs:
           for module in $MODULES; do
             (cd $module && test -z "$(gofmt -l .)" && go vet ./... && go test ./...)
           done
+      - run: |
+          for module in $MODULES; do
+            (cd $module && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
+          done
   release:
     if: github.ref_type == 'tag'
     needs: test
