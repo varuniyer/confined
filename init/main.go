@@ -52,6 +52,14 @@ type step struct {
 	Seconds    *int            `json:"seconds"`
 }
 
+// The launch image of the init applies a confinement to itself before it becomes the service. The system
+// calls are numbers of the machine's architecture, and a port list permits TCP on those ports alone.
+type confinement struct {
+	AllowedSyscalls *[]int `json:"allowed_syscalls"`
+	ConnectTCPPorts *[]int `json:"connect_tcp_ports"`
+	BindTCPPorts    *[]int `json:"bind_tcp_ports"`
+}
+
 // The connection limiter holds the TCP socket at Address, and the service gets a Unix socket in its place.
 type limitedListen struct {
 	Address              string   `json:"address"`
@@ -62,20 +70,20 @@ type limitedListen struct {
 	ProxyProtocol        bool     `json:"proxy_protocol"`
 }
 
-// A service names its system calls by the numbers of the machine's architecture. The init restarts the
-// machine when a started service runs under an SELinux context other than the one it names.
+// The init restarts the machine when a started service runs under an SELinux context other than the one
+// it names.
 type service struct {
-	Name            string          `json:"name"`
-	Command         []string        `json:"command"`
-	Environment     []string        `json:"environment"`
-	Listen          []string        `json:"listen"`
-	LimitedListen   []limitedListen `json:"limited_listen"`
-	Wait            bool            `json:"wait"`
-	Restart         bool            `json:"restart"`
-	EverySeconds    *int            `json:"every_seconds"`
-	MemoryMax       *string         `json:"memory_max"`
-	AllowedSyscalls *[]int          `json:"allowed_syscalls"`
-	SELinuxContext  *string         `json:"selinux_context"`
+	Name          string          `json:"name"`
+	Command       []string        `json:"command"`
+	Environment   []string        `json:"environment"`
+	Listen        []string        `json:"listen"`
+	LimitedListen []limitedListen `json:"limited_listen"`
+	Wait          bool            `json:"wait"`
+	Restart       bool            `json:"restart"`
+	EverySeconds  *int            `json:"every_seconds"`
+	MemoryMax     *string         `json:"memory_max"`
+	confinement
+	SELinuxContext *string `json:"selinux_context"`
 }
 
 type configuration struct {
@@ -261,33 +269,68 @@ func perform(index int, s step) error {
 
 // launch runs in a second image of the init. It confines its own thread, which the exec turns into the
 // service's only thread, so the filter always admits execve.
-func launch(allowedSyscalls string, command []string) error {
-	architecture, known := map[string]uint32{"arm64": 0xc00000b7, "amd64": 0xc000003e}[runtime.GOARCH]
-	if !known {
-		return fmt.Errorf("no seccomp architecture for %s", runtime.GOARCH)
+func launch(encoded string, command []string) error {
+	var c confinement
+	if err := json.Unmarshal([]byte(encoded), &c); err != nil {
+		return err
 	}
-	const loadWord, jumpEqual, returnValue = 0x20, 0x15, 0x06
-	filter := []syscall.SockFilter{
-		{Code: loadWord, K: 4},
-		{Code: jumpEqual, Jt: 1, K: architecture},
-		{Code: returnValue, K: 0x80000000}, // SECCOMP_RET_KILL_PROCESS
-		{Code: loadWord, K: 0},
-	}
-	for _, number := range append(strings.Fields(allowedSyscalls), strconv.Itoa(syscall.SYS_EXECVE)) {
-		parsed, err := strconv.ParseUint(number, 10, 32)
-		if err != nil {
-			return err
-		}
-		filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: uint32(parsed)}, syscall.SockFilter{Code: returnValue, K: 0x7fff0000}) // SECCOMP_RET_ALLOW
-	}
-	filter = append(filter, syscall.SockFilter{Code: returnValue, K: 0x00050000 | uint32(syscall.EPERM)}) // SECCOMP_RET_ERRNO
 	runtime.LockOSThread()
-	// The two prctl calls are PR_SET_NO_NEW_PRIVS and PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
+	// PR_SET_NO_NEW_PRIVS lets a thread without CAP_SYS_ADMIN restrict itself with Landlock and seccomp.
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 {
 		return errno
 	}
-	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
-		return errno
+	if c.ConnectTCPPorts != nil || c.BindTCPPorts != nil {
+		// Landlock's port rules pass every MPTCP socket, so a port list holds only where MPTCP is off or absent.
+		if enabled, err := os.ReadFile("/proc/sys/net/mptcp/enabled"); err == nil && strings.TrimSpace(string(enabled)) != "0" {
+			return fmt.Errorf("a TCP port list needs net.mptcp.enabled=0")
+		}
+		// The ruleset's two words are the handled filesystem and network accesses. Access 1 is
+		// LANDLOCK_ACCESS_NET_BIND_TCP and access 2 is LANDLOCK_ACCESS_NET_CONNECT_TCP.
+		handled := [2]uint64{}
+		rules := [][2]uint64{}
+		for access, ports := range map[uint64]*[]int{1: c.BindTCPPorts, 2: c.ConnectTCPPorts} {
+			if ports != nil {
+				handled[1] |= access
+				for _, port := range *ports {
+					rules = append(rules, [2]uint64{access, uint64(port)})
+				}
+			}
+		}
+		// The three calls are landlock_create_ruleset, landlock_add_rule with LANDLOCK_RULE_NET_PORT, and
+		// landlock_restrict_self, whose numbers every architecture shares.
+		ruleset, _, errno := syscall.Syscall(444, uintptr(unsafe.Pointer(&handled)), unsafe.Sizeof(handled), 0)
+		if errno != 0 {
+			return fmt.Errorf("landlock_create_ruleset: %w", errno)
+		}
+		for _, rule := range rules {
+			if _, _, errno := syscall.Syscall6(445, ruleset, 2, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
+				return fmt.Errorf("landlock_add_rule: %w", errno)
+			}
+		}
+		if _, _, errno := syscall.Syscall(446, ruleset, 0, 0); errno != 0 {
+			return fmt.Errorf("landlock_restrict_self: %w", errno)
+		}
+	}
+	if c.AllowedSyscalls != nil {
+		architecture, known := map[string]uint32{"arm64": 0xc00000b7, "amd64": 0xc000003e}[runtime.GOARCH]
+		if !known {
+			return fmt.Errorf("no seccomp architecture for %s", runtime.GOARCH)
+		}
+		const loadWord, jumpEqual, returnValue = 0x20, 0x15, 0x06
+		filter := []syscall.SockFilter{
+			{Code: loadWord, K: 4},
+			{Code: jumpEqual, Jt: 1, K: architecture},
+			{Code: returnValue, K: 0x80000000}, // SECCOMP_RET_KILL_PROCESS
+			{Code: loadWord, K: 0},
+		}
+		for _, number := range append(*c.AllowedSyscalls, syscall.SYS_EXECVE) {
+			filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: uint32(number)}, syscall.SockFilter{Code: returnValue, K: 0x7fff0000}) // SECCOMP_RET_ALLOW
+		}
+		filter = append(filter, syscall.SockFilter{Code: returnValue, K: 0x00050000 | uint32(syscall.EPERM)}) // SECCOMP_RET_ERRNO
+		// The prctl call is PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
+		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
+			return errno
+		}
 	}
 	return syscall.Exec(command[0], command, os.Environ())
 }
@@ -297,7 +340,7 @@ func launch(allowedSyscalls string, command []string) error {
 func verify(pid int, s service, cgroup string) error {
 	process := "/proc/" + strconv.Itoa(pid)
 	own, _ := os.Readlink("/proc/self/exe")
-	for deadline := time.Now().Add(5 * time.Second); s.AllowedSyscalls != nil; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); s.confinement != (confinement{}); time.Sleep(10 * time.Millisecond) {
 		// The launch image of the init becomes the service at its exec.
 		if running, err := os.Readlink(process + "/exe"); err != nil || running != own {
 			break
@@ -310,7 +353,10 @@ func verify(pid int, s service, cgroup string) error {
 	if err != nil {
 		return nil
 	}
-	if s.AllowedSyscalls != nil && !(strings.Contains(string(status), "\nNoNewPrivs:\t1\n") && strings.Contains(string(status), "\nSeccomp:\t2\n")) {
+	if s.confinement != (confinement{}) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
+		return fmt.Errorf("%s runs without no-new-privileges", s.Name)
+	}
+	if s.AllowedSyscalls != nil && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
 		return fmt.Errorf("%s runs without its system call filter", s.Name)
 	}
 	if content, err := os.ReadFile(process + "/cgroup"); err == nil {
@@ -398,8 +444,9 @@ func supervise(s service, started chan<- error) {
 	}
 	for first := true; ; first = false {
 		command := s.Command
-		if s.AllowedSyscalls != nil {
-			command = append([]string{"/proc/self/exe", "launch", strings.Trim(fmt.Sprint(*s.AllowedSyscalls), "[]")}, command...)
+		if s.confinement != (confinement{}) {
+			encoded, _ := json.Marshal(s.confinement)
+			command = append([]string{"/proc/self/exe", "launch", string(encoded)}, command...)
 		}
 		pid, done, err := start(s.Name, command, s.Environment, files, &cgroup)
 		if err == nil {
