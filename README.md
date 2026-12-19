@@ -9,13 +9,23 @@ For each program the generator reads the source, finds every operation the progr
 
 The first analyzer covers Go programs.
 
+## A service's user and group
+
+A service that names a `user_id` and a `group_id` runs as that user and group, with an empty list of supplementary groups. Both are numbers greater than 0, because the init takes each id as the configuration gives it. A service that names neither runs as user 0.
+
+The init binds the service's sockets, places it in its cgroup, and joins its network namespace before the service takes its ids. A service as another user therefore still receives a socket on a port below 1024. `owned_directories` lists the directories that the init makes before the start and gives to the service's user and group with mode 0700.
+
+The connection limiter and the outbound proxy of a service run as user 0, so the service's user reaches them through their sockets alone.
+
+In a rootless Podman container whose PID 1 was the init, two services with different ids each read their own id on the `Uid` and `Gid` lines of `/proc/self/status` and an empty `Groups` line. `kill` from one to the other returned "Operation not permitted". Each wrote in its own directory and got "Permission denied" in the other's. A service as user 1001 answered on a passed socket of port 80. A service as user 1003 answered through its connection limiter and reached its one allowed destination through its outbound proxy (kernel 7.3.9, 2026-12-19).
+
 ## An init that drops its privileges
 
 With a `drop_privileges` table in its configuration, PID 1 holds privileges only while it sets the machine up. It performs the steps and starts every service once, each with its sockets, network namespace, cgroup, helpers, and confinement. It then empties its capability bounding set, clears its supplementary groups, and takes the `user_id` and `group_id` that the table names, each a number greater than 0. It empties its effective, permitted, inheritable, and ambient sets. It sets no-new-privileges and applies to itself the confinement that the table holds. It executes the reaper in its place, so the memory that held the configuration is gone. From then on PID 1 reaps children and copies the services' output to the console.
 
 Once PID 1 holds no capability, the kernel restarts the machine when the reaper ends. When a service with `restart`, a connection limiter, or an outbound proxy ends, the reaper ends, the kernel panics because PID 1 ended, and `panic=10` on the kernel command line restarts the machine ten seconds later. A start that fails restarts the machine too, and the init refuses a service with `every_seconds`. Work that needs a privilege after the start runs as a service of its own, which holds that privilege from its start.
 
-Give the table's `user_id` to the reaper alone, because a process that runs as the same user can trace the reaper and send it signals.
+Give the table's `user_id` to the reaper alone, because a process that runs as the same user can trace the reaper and send it signals. The init refuses a service that names that `user_id`.
 
 The generator derives the reaper's system calls as it derives a service's:
 
