@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/update-modules
       - run: |
           for module in $MODULES; do
             (cd $module && test -z "$(gofmt -l .)" && go vet ./... && go test ./...)
@@ -33,6 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/update-modules
       - run: |
           for architecture in arm64 amd64; do
             for module in $MODULES; do

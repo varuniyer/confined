@@ -1,0 +1,13 @@
+name: update-modules
+description: Takes the newest version of every module that the modules in MODULES require.
+runs:
+  using: composite
+  steps:
+    # GITHUB_ENV gives the job's later steps the same GOTOOLCHAIN, the Go release that init/go.mod names.
+    - shell: bash
+      run: |
+        export GOTOOLCHAIN=$(sed -n 's/^toolchain //p' init/go.mod)
+        echo "GOTOOLCHAIN=$GOTOOLCHAIN" >> "$GITHUB_ENV"
+        for module in $MODULES; do
+          (cd $module && go get -u -t ./... && go mod tidy)
+        done
