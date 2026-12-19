@@ -34,13 +34,19 @@ type partitionStep struct {
 	filesystem
 }
 
+type switchRootStep struct {
+	Target string `json:"target"`
+	Init   string `json:"init"`
+}
+
 // A step sets exactly one of its actions.
 type step struct {
-	Mount     *mountStep     `json:"mount"`
-	Partition *partitionStep `json:"partition"`
-	Run       []string       `json:"run"`
-	Reexec    bool           `json:"reexec"`
-	Seconds   *int           `json:"seconds"`
+	Mount      *mountStep      `json:"mount"`
+	Partition  *partitionStep  `json:"partition"`
+	Run        []string        `json:"run"`
+	Reexec     bool            `json:"reexec"`
+	SwitchRoot *switchRootStep `json:"switch_root"`
+	Seconds    *int            `json:"seconds"`
 }
 
 type configuration struct {
@@ -185,6 +191,26 @@ func perform(index int, s step) error {
 	case s.Reexec:
 		// A new policy gives PID 1 its own domain only at an exec, so the next step starts in a new image.
 		return syscall.Exec("/proc/self/exe", os.Args, append(os.Environ(), "CONFINED_STEP="+strconv.Itoa(index+1)))
+	case s.SwitchRoot != nil:
+		root := s.SwitchRoot.Target
+		for _, moved := range []string{"/proc", "/sys", "/dev", "/run"} {
+			if err := syscall.Mount(moved, root+moved, "", syscall.MS_MOVE, ""); err != nil {
+				return fmt.Errorf("moving %s: %w", moved, err)
+			}
+		}
+		if err := os.Chdir(root); err != nil {
+			return err
+		}
+		if err := syscall.Mount(".", "/", "", syscall.MS_MOVE, ""); err != nil {
+			return err
+		}
+		if err := syscall.Chroot("."); err != nil {
+			return err
+		}
+		if err := os.Chdir("/"); err != nil {
+			return err
+		}
+		return syscall.Exec(s.SwitchRoot.Init, []string{s.SwitchRoot.Init}, []string{pathAssignment})
 	}
 	return fmt.Errorf("step %d names no action", index)
 }
