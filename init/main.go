@@ -259,7 +259,9 @@ func perform(index int, s step) error {
 		}
 	case s.Reexec:
 		// A new policy gives PID 1 its own domain only at an exec, so the next step starts in a new image.
-		return syscall.Exec("/proc/self/exe", os.Args, append(os.Environ(), "CONFINED_STEP="+strconv.Itoa(index+1)))
+		// Setenv replaces the value that an earlier reexec set, where a second assignment would lose to it.
+		os.Setenv("CONFINED_STEP", strconv.Itoa(index+1))
+		return syscall.Exec("/proc/self/exe", os.Args, os.Environ())
 	case s.SwitchRoot != nil:
 		root := s.SwitchRoot.Target
 		for _, moved := range []string{"/proc", "/sys", "/dev", "/run"} {
