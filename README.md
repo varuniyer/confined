@@ -2,12 +2,29 @@
 
 confined is an init program that confines the services it starts, and a generator that derives each service's confinement. The d stands for daemon.
 
-- `init/` holds the init, which runs as PID 1. It performs the steps of `/etc/confined.json` in order, then starts and watches the services. It imports only Go's standard library, and `init/go.mod` lists no requirement. `init/dhcp-client/` holds the DHCP client it starts for the network.
+- `init/` holds the init, which runs as PID 1. It performs the steps of `/etc/confined.json` in order, then starts and watches the services. It imports only Go's standard library, and `init/go.mod` lists no requirement. `init/dhcp-client/` holds the DHCP client it starts for the network. `init/reaper/` holds the command that takes its place under `drop_privileges`.
 - `generator/` holds the generator, which derives the most constrained settings and SELinux policy under which a given program still does its work. It is a Go module of its own, because it reads programs through `golang.org/x/tools`.
 
 For each program the generator reads the source, finds every operation the program can perform on the kernel, and writes the program's confinement: the settings the init applies when it starts the service, and an SELinux module (`.te` and `.fc`). A small configuration for each program supplies the facts its source does not hold: the path of its binary, its directories and what each is for, its ports, and any feature the binary contains that the program should be denied.
 
 The first analyzer covers Go programs.
+
+## An init that drops its privileges
+
+With a `drop_privileges` table in its configuration, PID 1 holds privileges only while it sets the machine up. It performs the steps and starts every service once, each with its sockets, network namespace, cgroup, helpers, and confinement. It then empties its capability bounding set and its effective, permitted, inheritable, and ambient sets. It sets no-new-privileges and applies to itself the confinement that the table holds. It executes the reaper in its place, so the memory that held the configuration is gone. From then on PID 1 reaps children and copies the services' output to the console.
+
+Once PID 1 holds no capability, the kernel restarts the machine when the reaper ends. When a service with `restart`, a connection limiter, or an outbound proxy ends, the reaper ends, the kernel panics because PID 1 ended, and `panic=10` on the kernel command line restarts the machine ten seconds later. A start that fails restarts the machine too, and the init refuses a service with `every_seconds`. Work that needs a privilege after the start runs as a service of its own, which holds that privilege from its start.
+
+The generator derives the reaper's system calls as it derives a service's:
+
+```
+(cd init && go-operations ./reaper) > reaper.list
+(echo '[drop_privileges]' && allowed-syscalls arm64 reaper.list) > reaper.toml
+```
+
+`toml-to-json` copies that table into the configuration. An empty `connect_tcp_ports` or `bind_tcp_ports` list in the table also keeps the reaper from TCP.
+
+In a rootless Podman container whose PID 1 was the init, `/proc/1/status` read zero for `CapInh`, `CapPrm`, `CapEff`, `CapBnd`, and `CapAmb`, `NoNewPrivs` 1, and `Seccomp` 2 once the reaper ran, under the 79 system calls that the generator listed for arm64. The reaper logged the services' lines, left no zombie, and ended with status 1 when a service with `restart` ended and when a connection limiter was killed (kernel 7.3.9, 2026-12-19).
 
 ## Reference cases
 
