@@ -96,6 +96,7 @@ type launchSettings struct {
 // The connection limiter holds the TCP socket at Address. The service gets a Unix socket in its place, or
 // with ServiceAddress it binds that TCP address itself, inside its private network.
 type limitedListen struct {
+	ids
 	Address              string   `json:"address"`
 	ServiceAddress       *string  `json:"service_address"`
 	Sources              []string `json:"sources"`
@@ -108,6 +109,7 @@ type limitedListen struct {
 // A service with a private network runs in a network namespace that holds a loopback interface alone. An
 // outbound proxy outside the namespace listens on ProxyPort of that loopback.
 type privateNetwork struct {
+	ids
 	ProxyPort    *int     `json:"proxy_port"`
 	Destinations []string `json:"destinations"`
 }
@@ -434,7 +436,7 @@ func verify(pid int, s service, cgroup string, launched bool, networkNamespace *
 		if err != nil || strings.Contains(string(status), "\nState:\tZ ") {
 			return nil
 		}
-		if s.confinement != (confinement{}) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
+		if launched && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
 			return fmt.Errorf("%s runs without no-new-privileges", s.Name)
 		}
 		if s.AllowedSyscalls != nil && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
@@ -485,10 +487,19 @@ func throughLaunch(command []string, files []*os.File, settings launchSettings, 
 	return append([]string{"/proc/self/exe", "launch", string(encoded)}, command...), files
 }
 
-// startHelper starts a helper of a service. An init that keeps its privileges starts the helper again five
-// seconds after each time it ends, and an init that drops them returns the error of the one start.
-func startHelper(name string, command []string, cgroup string, files ...*os.File) error {
-	_, done, err := start(name, command, nil, files, &cgroup, true)
+// startHelper starts a helper of a service through the launch image. An init that keeps its privileges
+// starts the helper again five seconds after each time it ends, and an init that drops them returns the
+// error of the one start.
+func startHelper(name string, command []string, settings launchSettings, networkNamespace *os.File, cgroup string, files ...*os.File) error {
+	command, files = throughLaunch(command, files, settings, networkNamespace)
+	startVerified := func() (chan syscall.WaitStatus, error) {
+		pid, done, err := start(name, command, nil, files, &cgroup, true)
+		if err == nil {
+			verify(pid, service{Name: name, ids: settings.ids, confinement: settings.confinement}, cgroup, true, networkNamespace)
+		}
+		return done, err
+	}
+	done, err := startVerified()
 	if loaded.DropPrivileges != nil {
 		return err
 	}
@@ -500,7 +511,7 @@ func startHelper(name string, command []string, cgroup string, files ...*os.File
 				<-done
 			}
 			time.Sleep(5 * time.Second)
-			_, done, err = start(name, command, nil, files, &cgroup, true)
+			done, err = startVerified()
 		}
 	}()
 	return nil
@@ -572,7 +583,8 @@ func supervise(s service, started chan<- error) {
 			return
 		}
 		if proxyListener != nil {
-			err = startHelper(s.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, s.PrivateNetwork.Destinations...), cgroup+"-proxy", proxyListener)
+			err = startHelper(s.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, s.PrivateNetwork.Destinations...),
+				launchSettings{ids: s.PrivateNetwork.ids}, nil, cgroup+"-proxy", proxyListener)
 		}
 		if err != nil {
 			started <- fmt.Errorf("%s: outbound proxy: %w", s.Name, err)
@@ -586,7 +598,8 @@ func supervise(s service, started chan<- error) {
 		var tcp, unix net.Listener
 		var tcpFile, unixFile *os.File
 		if err == nil {
-			err = os.MkdirAll(filepath.Dir(socketPath), 0o700)
+			// Every limiter passes through the directory, and each socket admits its own limiter alone.
+			err = os.MkdirAll(filepath.Dir(socketPath), 0o711)
 		}
 		if err == nil {
 			os.Remove(socketPath)
@@ -598,6 +611,12 @@ func supervise(s service, started chan<- error) {
 		if err == nil && limited.ServiceAddress == nil {
 			if unix, err = net.Listen("unix", socketPath); err == nil {
 				unixFile, err = unix.(*net.UnixListener).File()
+			}
+			if err == nil {
+				err = os.Chown(socketPath, *limited.UserID, *limited.GroupID)
+			}
+			if err == nil {
+				err = os.Chmod(socketPath, 0o600)
 			}
 			files = append(files, unixFile)
 		}
@@ -614,13 +633,13 @@ func supervise(s service, started chan<- error) {
 		}
 		command := append([]string{filepath.Join(filepath.Dir(own), "connection-limiter"), socketPath, strconv.Itoa(limited.ConnectionsPerMinute),
 			strconv.Itoa(limited.OpenConnections), strconv.Itoa(limited.BlockSeconds), format}, limited.Sources...)
-		limiterFiles := []*os.File{tcpFile}
+		// A limiter joins the service's network namespace only to reach an address that the service binds there.
+		var limiterNamespace *os.File
 		if limited.ServiceAddress != nil {
-			// The limiter joins the service's namespace, where it reaches the address that the service binds.
 			command[1] = *limited.ServiceAddress
-			command, limiterFiles = throughLaunch(command, limiterFiles, launchSettings{}, networkNamespace)
+			limiterNamespace = networkNamespace
 		}
-		if err := startHelper(s.Name+"-limiter", command, limiterCgroup, limiterFiles...); err != nil {
+		if err := startHelper(s.Name+"-limiter", command, launchSettings{ids: limited.ids}, limiterNamespace, limiterCgroup, tcpFile); err != nil {
 			started <- fmt.Errorf("%s: connection limiter: %w", s.Name, err)
 			return
 		}
@@ -725,6 +744,12 @@ func main() {
 	if drop := loaded.DropPrivileges; err == nil && drop != nil && !drop.ids.named() {
 		err = fmt.Errorf("drop_privileges needs a user_id and a group_id greater than 0")
 	}
+	// users names the holder of each user id that is taken. The services join it after their own loop,
+	// because two services can share a user.
+	users, serviceUsers, helpers := map[int]string{}, map[int]string{}, map[string][]ids{}
+	if err == nil && loaded.DropPrivileges != nil {
+		users[*loaded.DropPrivileges.UserID] = "the reaper"
+	}
 	for _, s := range loaded.Services {
 		if err == nil && loaded.DropPrivileges != nil && s.EverySeconds != nil {
 			err = fmt.Errorf("%s: every_seconds needs an init that keeps its privileges", s.Name)
@@ -732,11 +757,35 @@ func main() {
 		if err == nil && (s.UserID != nil || s.GroupID != nil) && !s.ids.named() {
 			err = fmt.Errorf("%s: a service names a user_id and a group_id greater than 0 together", s.Name)
 		}
-		if drop := loaded.DropPrivileges; err == nil && drop != nil && s.UserID != nil && *s.UserID == *drop.UserID {
-			err = fmt.Errorf("%s: user_id %d belongs to the reaper", s.Name, *s.UserID)
-		}
 		if err == nil && s.UserID == nil && len(s.OwnedDirectories) > 0 {
 			err = fmt.Errorf("%s: owned_directories needs a user_id and a group_id", s.Name)
+		}
+		if err == nil && s.UserID != nil {
+			if holder, held := users[*s.UserID]; held {
+				err = fmt.Errorf("%s: user_id %d belongs to %s", s.Name, *s.UserID, holder)
+			}
+			serviceUsers[*s.UserID] = "the service " + s.Name
+		}
+		for _, limited := range s.LimitedListen {
+			helpers[s.Name] = append(helpers[s.Name], limited.ids)
+		}
+		if s.PrivateNetwork != nil && s.PrivateNetwork.ProxyPort != nil {
+			helpers[s.Name] = append(helpers[s.Name], s.PrivateNetwork.ids)
+		}
+	}
+	for user, holder := range serviceUsers {
+		users[user] = holder
+	}
+	for name, ofService := range helpers {
+		for _, helper := range ofService {
+			if err != nil {
+				break
+			}
+			if !helper.named() {
+				err = fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names a user_id and a group_id greater than 0", name)
+			} else if holder, held := users[*helper.UserID]; held {
+				err = fmt.Errorf("%s: the user_id %d of a helper belongs to %s", name, *helper.UserID, holder)
+			}
 		}
 	}
 	first, _ := strconv.Atoi(os.Getenv("CONFINED_STEP"))

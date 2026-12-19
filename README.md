@@ -13,11 +13,11 @@ The first analyzer covers Go programs.
 
 A service that names a `user_id` and a `group_id` runs as that user and group, with an empty list of supplementary groups. Both are numbers greater than 0, because the init takes each id as the configuration gives it. A service that names neither runs as user 0.
 
-The init binds the service's sockets, places it in its cgroup, and joins its network namespace before the service takes its ids. A service as another user therefore still receives a socket on a port below 1024. `owned_directories` lists the directories that the init makes before the start and gives to the service's user and group with mode 0700.
+The init binds the sockets of a service and of its helpers, places each process in its cgroup, and joins its network namespace before the process takes its ids. A service or a connection limiter as another user therefore still receives a socket on a port below 1024. `owned_directories` lists the directories that the init makes before the start and gives to the service's user and group with mode 0700.
 
-The connection limiter and the outbound proxy of a service run as user 0, so the service's user reaches them through their sockets alone.
+Each connection limiter and each outbound proxy runs as ids of its own: a `limited_listen` table and a `private_network` table with a `proxy_port` each name a `user_id` and a `group_id`. The init refuses a helper's `user_id` that a service holds, so a service and its helpers reach each other through their sockets alone. The Unix socket between a limiter and its service belongs to the limiter with mode 0600.
 
-In a rootless Podman container whose PID 1 was the init, two services with different ids each read their own id on the `Uid` and `Gid` lines of `/proc/self/status` and an empty `Groups` line. `kill` from one to the other returned "Operation not permitted". Each wrote in its own directory and got "Permission denied" in the other's. A service as user 1001 answered on a passed socket of port 80. A service as user 1003 answered through its connection limiter and reached its one allowed destination through its outbound proxy (kernel 7.3.9, 2026-12-19).
+In a rootless Podman container whose PID 1 was the init, two services with different ids each read their own id on the `Uid` and `Gid` lines of `/proc/self/status` and an empty `Groups` line. `kill` from one to the other returned "Operation not permitted". Each wrote in its own directory and got "Permission denied" in the other's. A service as user 1001 answered on a passed socket of port 80. A service as user 1001 behind a limiter on port 80 and a proxy answered through the limiter and reached its one allowed destination through the proxy alone. The limiter and the proxy each read their own ids, an empty `Groups` line, `CapEff` zero, and `NoNewPrivs` 1, and `kill` between the service and each helper returned "Operation not permitted" in both directions (kernel 7.3.9, 2026-12-19).
 
 ## An init that drops its privileges
 
@@ -25,7 +25,7 @@ With a `drop_privileges` table in its configuration, PID 1 holds privileges only
 
 Once PID 1 holds no capability, the kernel restarts the machine when the reaper ends. When a service with `restart`, a connection limiter, or an outbound proxy ends, the reaper ends, the kernel panics because PID 1 ended, and `panic=10` on the kernel command line restarts the machine ten seconds later. A start that fails restarts the machine too, and the init refuses a service with `every_seconds`. Work that needs a privilege after the start runs as a service of its own, which holds that privilege from its start.
 
-Give the table's `user_id` to the reaper alone, because a process that runs as the same user can trace the reaper and send it signals. The init refuses a service that names that `user_id`.
+Give the table's `user_id` to the reaper alone, because a process that runs as the same user can trace the reaper and send it signals. The init refuses a service or a helper that names that `user_id`.
 
 The generator derives the reaper's system calls as it derives a service's:
 
