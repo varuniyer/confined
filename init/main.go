@@ -552,6 +552,8 @@ func supervise(s service, started chan<- error) {
 		go func() {
 			runtime.LockOSThread()
 			err := syscall.Unshare(syscall.CLONE_NEWNET)
+			// A new namespace starts with MPTCP on, and launch refuses a port list wherever this write failed.
+			os.WriteFile("/proc/sys/net/mptcp/enabled", []byte("0"), 0)
 			var socket int
 			if err == nil {
 				socket, err = syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
