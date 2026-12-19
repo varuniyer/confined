@@ -750,7 +750,7 @@ func main() {
 	}
 	// users names the holder of each user id that is taken. The services join it after their own loop,
 	// because two services can share a user.
-	users, serviceUsers, helpers := map[int]string{}, map[int]string{}, map[string][]ids{}
+	users, serviceUsers, helpers := map[int]string{}, map[int]string{}, map[string][]launchSettings{}
 	if err == nil && loaded.DropPrivileges != nil {
 		users[*loaded.DropPrivileges.UserID] = "the reaper"
 	}
@@ -771,10 +771,10 @@ func main() {
 			serviceUsers[*s.UserID] = "the service " + s.Name
 		}
 		for _, limited := range s.LimitedListen {
-			helpers[s.Name] = append(helpers[s.Name], limited.ids)
+			helpers[s.Name] = append(helpers[s.Name], launchSettings{ids: limited.ids, confinement: limited.confinement})
 		}
 		if s.PrivateNetwork != nil && s.PrivateNetwork.ProxyPort != nil {
-			helpers[s.Name] = append(helpers[s.Name], s.PrivateNetwork.ids)
+			helpers[s.Name] = append(helpers[s.Name], launchSettings{ids: s.PrivateNetwork.ids, confinement: s.PrivateNetwork.confinement})
 		}
 	}
 	for user, holder := range serviceUsers {
@@ -787,6 +787,8 @@ func main() {
 			}
 			if !helper.named() {
 				err = fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names a user_id and a group_id greater than 0", name)
+			} else if helper.AllowedSyscalls == nil {
+				err = fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names the allowed_syscalls of its helper", name)
 			} else if holder, held := users[*helper.UserID]; held {
 				err = fmt.Errorf("%s: the user_id %d of a helper belongs to %s", name, *helper.UserID, holder)
 			}

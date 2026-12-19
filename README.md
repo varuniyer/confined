@@ -17,12 +17,16 @@ The init binds the sockets of a service and of its helpers, places each process 
 
 Each connection limiter and each outbound proxy runs as ids of its own: a `limited_listen` table and a `private_network` table with a `proxy_port` each name a `user_id` and a `group_id`. The init refuses a helper's `user_id` that a service holds, so a service and its helpers reach each other through their sockets alone. The Unix socket between a limiter and its service belongs to the limiter with mode 0600.
 
-A `limited_listen` table and a `private_network` table also take `allowed_syscalls`, `connect_tcp_ports`, and `bind_tcp_ports` for their helper, which the generator derives as it derives a service's:
+Each helper runs under a system call filter: a `limited_listen` table and a `private_network` table with a `proxy_port` each name the `allowed_syscalls` of their helper, and the init refuses a configuration that leaves one out. `generator/init-system-calls/connection-limiter/` and `generator/init-system-calls/outbound-proxy/` hold the entry for each architecture, which the generator derives as it derives a service's:
 
 ```
 (cd init && go-operations ./connection-limiter) > connection-limiter.list
 allowed-syscalls arm64 connection-limiter.list
+(cd init && go-operations ./outbound-proxy) > outbound-proxy.list
+allowed-syscalls arm64 outbound-proxy.list
 ```
+
+The two tables also take `connect_tcp_ports` and `bind_tcp_ports` for their helper.
 
 An empty `connect_tcp_ports` list keeps a limiter that forwards to a Unix socket from every TCP connection, and a proxy's list holds the ports of its destinations.
 
@@ -67,14 +71,16 @@ Each run also runs `govulncheck` on both modules and fails when their code reach
 
 A release holds every command for arm64 and amd64. It also holds `generator-go.mod` and `generator-go.sum`, the module versions that the release was built from. A build with those two files in place of `generator/go.mod` and `generator/go.sum` takes the same versions.
 
-`generator/init-system-calls/` holds what the generator prints for the init on each architecture: the list of `go-operations`, and the `allowed_syscalls` entry that `allowed-syscalls` derives from it. Each run writes the four files again after the module update and fails with their diff when one changed. A module update that changes the generator's output therefore shows in the run. After a change to the init, these commands write the files again:
+`generator/init-system-calls/` holds what the generator prints for the init, the connection limiter, and the outbound proxy on each architecture: the list of `go-operations`, and the `allowed_syscalls` entry that `allowed-syscalls` derives from it. The init's files lie in the directory itself and each helper's in a directory of its name. Each run writes the files again after the module update and fails with their diff when one changed. A module update that changes the generator's output therefore shows in the run. After a change to the init or a helper, these commands write the files again:
 
 ```
 export CGO_ENABLED=0
 (cd generator && go build -o ../build/ ./go-operations ./allowed-syscalls)
-for architecture in arm64 amd64; do
-  (cd init && GOARCH=$architecture ../build/go-operations . > ../generator/init-system-calls/$architecture.list)
-  build/allowed-syscalls $architecture generator/init-system-calls/$architecture.list > generator/init-system-calls/$architecture.toml
+for command in . connection-limiter outbound-proxy; do
+  for architecture in arm64 amd64; do
+    (cd init && GOARCH=$architecture ../build/go-operations ./$command > ../generator/init-system-calls/$command/$architecture.list)
+    build/allowed-syscalls $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.toml
+  done
 done
 ```
 
