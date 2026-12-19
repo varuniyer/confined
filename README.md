@@ -21,6 +21,8 @@ Go's runtime reads `GODEBUG`, `GOTRACEBACK`, `GOGC`, `GOMEMLIMIT`, and `GOMAXPRO
 
 A `reexec` step executes the init again under the name `reexec`, with the number of the next step as its one argument. The kernel and an initrd's switch-root name the init by its path, so only a `reexec` step gives that name.
 
+The init logs every line that a step wrote before it performs the next step, so the output of a step before a `reexec` or a `switch_root` step reaches the console. Where a process that the step left running holds the output open, the init goes on one second after the step ended and logs that process's later lines until its next image. The reaper waits the same second for the output of the service or helper whose end ends it.
+
 In a rootless Podman container, a shell with umask 0 executed the init as PID 1 with the arguments `/etc/other.json` and `no_timer_check`. The init performed the steps of `/etc/confined.json`, and the step after a `reexec` step read `reexec 3` as PID 1's command line. PID 1, each service, and each helper read `Umask` 0022. A service as user 1001 made a file with mode 644 and a directory with mode 755. `/run/confined` kept mode 711, and the limiter's socket kept mode 600 (kernel 7.3.9, 2026-12-19).
 
 ## A service's user and group

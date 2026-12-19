@@ -32,10 +32,15 @@ func performAsPID1(t *testing.T, configuration string, arguments ...string) stri
 	if err := os.WriteFile(directory+"/confined.json", []byte(configuration), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && mount -t proc proc /proc && exec setpriv --bounding-set -sys_admin,-sys_boot env GODEBUG=gctrace=1 CONFINED_STEP=1 LD_PRELOAD=/hostile.so PATH=/hostile "$0" "$@"`, os.Args[0]}, arguments...)...)
+	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && mount -t proc proc /proc && touch /etc/null && mount --bind /dev/null /etc/null && mount -t tmpfs tmpfs /dev && touch /dev/null && mount --bind /etc/null /dev/null && exec setpriv --bounding-set -sys_admin,-sys_boot env GODEBUG=gctrace=1 CONFINED_STEP=1 LD_PRELOAD=/hostile.so PATH=/hostile "$0" "$@"`, os.Args[0]}, arguments...)...)
 	// Without CAP_SYS_ADMIN and CAP_SYS_BOOT, an init that fails leaves the root filesystem writable.
 	shell.Dir = directory
-	shell.Stderr = os.Stderr
+	// The /dev of the shell holds null alone, so the init logs to its standard error.
+	logged, err := os.Create(directory + "/logged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shell.Stderr = logged
 	shell.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID, Unshareflags: syscall.CLONE_NEWNS}
 	if err := shell.Start(); err != nil {
 		t.Fatal(err)
@@ -75,6 +80,23 @@ func TestPID1IgnoresAnArgumentAndContinuesAfterAReexec(t *testing.T) {
 	if string(performed) != "performed\n" {
 		t.Errorf("the first step wrote %q", performed)
 	}
+}
+
+// The reexec step follows the last line of the step before it at once.
+func TestInitLogsEveryLineOfAStepBeforeAReexec(t *testing.T) {
+	directory := performAsPID1(t, `{"steps": [{"run": ["/usr/bin/seq", "1", "20000"]}, {"reexec": true}, {"run": ["/bin/touch", "done"]}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Count(string(logged), "confined: /usr/bin/seq: "); lines != 20000 {
+		t.Errorf("the init logged %d of the step's 20000 lines", lines)
+	}
+}
+
+// The sleep holds the first step's output open for longer than performAsPID1 waits.
+func TestInitGoesOnAfterAStepWhoseChildHoldsItsOutput(t *testing.T) {
+	performAsPID1(t, `{"steps": [{"run": ["/bin/sh", "-c", "sleep 300 &"]}, {"run": ["/bin/touch", "done"]}]}`)
 }
 
 // Each process writes the environment that it started with, or that another process started with.

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 func main() {
@@ -21,6 +22,8 @@ func main() {
 		logLock.Unlock()
 	}
 	mustKeepRunning := map[int]string{}
+	// relayed holds, for each name, a channel that closes at the end of each output of that name.
+	relayed := map[string][]chan struct{}{}
 	for _, argument := range os.Args[1:] {
 		kind, numberAndName, _ := strings.Cut(argument, ":")
 		text, name, _ := strings.Cut(numberAndName, ":")
@@ -29,11 +32,14 @@ func main() {
 		case err == nil && kind == "child":
 			mustKeepRunning[number] = name
 		case err == nil && kind == "output":
+			ended := make(chan struct{})
+			relayed[name] = append(relayed[name], ended)
 			go func() {
 				lines := bufio.NewScanner(os.NewFile(uintptr(number), name))
 				for lines.Scan() {
 					logLine(name, lines.Text())
 				}
+				close(ended)
 			}()
 		default:
 			fmt.Fprintln(os.Stderr, "usage: reaper <child:<pid>:<name>|output:<descriptor>:<name>>...")
@@ -51,6 +57,17 @@ func main() {
 			break
 		}
 		if name, must := mustKeepRunning[pid]; must {
+			// The child's last lines explain its end. The wait stops after a second, because a process that
+			// still runs can hold an output of this name open.
+			bound := time.After(time.Second)
+		outputs:
+			for _, ended := range relayed[name] {
+				select {
+				case <-ended:
+				case <-bound:
+					break outputs
+				}
+			}
 			logLine(name, fmt.Sprintf("ended with status %d", status.ExitStatus()))
 			break
 		}

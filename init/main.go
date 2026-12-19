@@ -186,7 +186,9 @@ func reap() {
 	}
 }
 
-// The channel that start returns receives exactly one wait status, from reap.
+// The channel that start returns receives the child's wait status once the relay has logged every line of
+// the child's output. It receives the status a second after the child ended while a process still holds
+// the output's pipe open, and the relay goes on logging until the init's next image.
 func start(name string, command, environment []string, files []*os.File, cgroup *string, mustKeepRunning bool) (int, chan syscall.WaitStatus, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -207,11 +209,11 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		defer directory.Close()
 		child.SysProcAttr.UseCgroupFD, child.SysProcAttr.CgroupFD = true, int(directory.Fd())
 	}
-	done := make(chan syscall.WaitStatus, 1)
+	ended, relayed, done := make(chan syscall.WaitStatus, 1), make(chan struct{}), make(chan syscall.WaitStatus, 1)
 	exitsLock.Lock()
 	err = child.Start()
 	if err == nil {
-		exits[child.Process.Pid] = done
+		exits[child.Process.Pid] = ended
 		outputs[reader] = name
 		if mustKeepRunning && loaded.DropPrivileges != nil {
 			childrenThatMustKeepRunning[child.Process.Pid] = name
@@ -229,11 +231,20 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		for lines.Scan() {
 			logLine(name, lines.Text())
 		}
+		close(relayed)
 		relays.Done()
 		exitsLock.Lock()
 		delete(outputs, reader)
 		exitsLock.Unlock()
 		reader.Close()
+	}()
+	go func() {
+		status := <-ended
+		select {
+		case <-relayed:
+		case <-time.After(time.Second):
+		}
+		done <- status
 	}()
 	return child.Process.Pid, done, nil
 }
