@@ -40,6 +40,11 @@ func run(architecture string, listPaths []string) error {
 			number, known := architectureNumbers[label]
 			if parsed, err := strconv.ParseInt(fields[1], 10, 32); err == nil {
 				number, known, label = parsed, true, "number "+fields[1]
+				for name, named := range architectureNumbers {
+					if named == parsed {
+						label = name
+					}
+				}
 			}
 			if !known {
 				return fmt.Errorf("%s: %s has no system call named %s", path, architecture, fields[1])
