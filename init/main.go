@@ -288,11 +288,7 @@ func perform(index int, s step) error {
 
 // launch runs in a second image of the init. It confines its own thread, which the exec turns into the
 // service's only thread, so the filter always admits execve.
-func launch(encoded string, command []string) error {
-	var c launchSettings
-	if err := json.Unmarshal([]byte(encoded), &c); err != nil {
-		return err
-	}
+func launch(c launchSettings, command []string) error {
 	runtime.LockOSThread()
 	if c.NetworkNamespaceDescriptor != nil {
 		if _, _, errno := syscall.RawSyscall(setnsNumber, uintptr(*c.NetworkNamespaceDescriptor), syscall.CLONE_NEWNET, 0); errno != 0 {
@@ -605,7 +601,12 @@ func init() {
 
 func main() {
 	if len(os.Args) > 3 && os.Args[1] == "launch" {
-		fmt.Fprintln(os.Stderr, "launch:", launch(os.Args[2], os.Args[3:]))
+		var settings launchSettings
+		err := json.Unmarshal([]byte(os.Args[2]), &settings)
+		if err == nil {
+			err = launch(settings, os.Args[3:])
+		}
+		fmt.Fprintln(os.Stderr, "launch:", err)
 		os.Exit(1)
 	}
 	configurationPath := "/etc/confined.json"
