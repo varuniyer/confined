@@ -50,11 +50,12 @@ type step struct {
 }
 
 type service struct {
-	Name        string   `json:"name"`
-	Command     []string `json:"command"`
-	Environment []string `json:"environment"`
-	Wait        bool     `json:"wait"`
-	Restart     bool     `json:"restart"`
+	Name         string   `json:"name"`
+	Command      []string `json:"command"`
+	Environment  []string `json:"environment"`
+	Wait         bool     `json:"wait"`
+	Restart      bool     `json:"restart"`
+	EverySeconds *int     `json:"every_seconds"`
 }
 
 type configuration struct {
@@ -246,10 +247,14 @@ func supervise(s service, started chan<- error) {
 			status = <-done
 		}
 		logLine(s.Name, fmt.Sprintf("ended with status %d", status.ExitStatus()))
-		if !s.Restart {
+		switch {
+		case s.EverySeconds != nil:
+			time.Sleep(time.Duration(*s.EverySeconds) * time.Second)
+		case s.Restart:
+			time.Sleep(5 * time.Second)
+		default:
 			return
 		}
-		time.Sleep(5 * time.Second)
 	}
 }
 
