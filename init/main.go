@@ -666,8 +666,8 @@ func main() {
 		decoder.DisallowUnknownFields()
 		err = decoder.Decode(&loaded)
 	}
-	if drop := loaded.DropPrivileges; err == nil && drop != nil && (drop.UserID == nil || drop.GroupID == nil || *drop.UserID == 0 || *drop.GroupID == 0) {
-		err = fmt.Errorf("drop_privileges needs a user_id and a group_id other than 0")
+	if drop := loaded.DropPrivileges; err == nil && drop != nil && (drop.UserID == nil || drop.GroupID == nil || *drop.UserID <= 0 || *drop.GroupID <= 0) {
+		err = fmt.Errorf("drop_privileges needs a user_id and a group_id greater than 0")
 	}
 	for _, s := range loaded.Services {
 		if err == nil && loaded.DropPrivileges != nil && s.EverySeconds != nil {
