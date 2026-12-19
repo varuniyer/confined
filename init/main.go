@@ -67,9 +67,11 @@ type launchSettings struct {
 	NetworkNamespaceDescriptor *int `json:"network_namespace_descriptor"`
 }
 
-// The connection limiter holds the TCP socket at Address, and the service gets a Unix socket in its place.
+// The connection limiter holds the TCP socket at Address. The service gets a Unix socket in its place, or
+// with ServiceAddress it binds that TCP address itself, inside its private network.
 type limitedListen struct {
 	Address              string   `json:"address"`
+	ServiceAddress       *string  `json:"service_address"`
 	Sources              []string `json:"sources"`
 	ConnectionsPerMinute int      `json:"connections_per_minute"`
 	OpenConnections      int      `json:"open_connections"`
@@ -399,10 +401,23 @@ func verify(pid int, s service, cgroup string, launched bool, networkNamespace *
 	return nil
 }
 
+// throughLaunch returns the command and files that start a command through the launch image of the init.
+// The network namespace becomes the last file, whose descriptor number the launch image receives.
+func throughLaunch(command []string, files []*os.File, c confinement, networkNamespace *os.File) ([]string, []*os.File) {
+	settings := launchSettings{confinement: c}
+	if networkNamespace != nil {
+		files = append(files, networkNamespace)
+		descriptor := 2 + len(files)
+		settings.NetworkNamespaceDescriptor = &descriptor
+	}
+	encoded, _ := json.Marshal(settings)
+	return append([]string{"/proc/self/exe", "launch", string(encoded)}, command...), files
+}
+
 // keepRunning starts a helper of a service again five seconds after each time it ends.
-func keepRunning(name string, command []string, file *os.File, cgroup string) {
+func keepRunning(name string, command []string, cgroup string, files ...*os.File) {
 	for {
-		_, done, err := start(name, command, nil, []*os.File{file}, &cgroup)
+		_, done, err := start(name, command, nil, files, &cgroup)
 		if err != nil {
 			logLine(name, err.Error())
 		} else {
@@ -437,43 +452,7 @@ func supervise(s service, started chan<- error) {
 		files = append(files, file)
 	}
 	cgroup := "/sys/fs/cgroup/" + s.Name
-	for index, limited := range s.LimitedListen {
-		socketPath := "/run/confined/" + s.Name + "-" + strconv.Itoa(index) + ".sock"
-		limiterCgroup := cgroup + "-limiter-" + strconv.Itoa(index)
-		own, err := os.Executable()
-		var tcp, unix net.Listener
-		var tcpFile, unixFile *os.File
-		if err == nil {
-			err = os.MkdirAll(filepath.Dir(socketPath), 0o700)
-		}
-		if err == nil {
-			os.Remove(socketPath)
-			tcp, err = net.Listen("tcp4", limited.Address)
-		}
-		if err == nil {
-			tcpFile, err = tcp.(*net.TCPListener).File()
-		}
-		if err == nil {
-			unix, err = net.Listen("unix", socketPath)
-		}
-		if err == nil {
-			unixFile, err = unix.(*net.UnixListener).File()
-		}
-		if err != nil {
-			started <- fmt.Errorf("%s: listening on %s: %w", s.Name, limited.Address, err)
-			return
-		}
-		files = append(files, unixFile)
-		format := "plain"
-		if limited.ProxyProtocol {
-			format = "proxy-protocol"
-		}
-		command := append([]string{filepath.Join(filepath.Dir(own), "connection-limiter"), socketPath, strconv.Itoa(limited.ConnectionsPerMinute),
-			strconv.Itoa(limited.OpenConnections), strconv.Itoa(limited.BlockSeconds), format}, limited.Sources...)
-		go keepRunning(s.Name+"-limiter", command, tcpFile, limiterCgroup)
-	}
 	var networkNamespace *os.File
-	var networkNamespaceDescriptor *int
 	if s.PrivateNetwork != nil {
 		namespaceMade := make(chan error, 1)
 		var proxyListener *os.File
@@ -514,19 +493,58 @@ func supervise(s service, started chan<- error) {
 			return
 		}
 		if proxyListener != nil {
-			go keepRunning(s.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, s.PrivateNetwork.Destinations...), proxyListener, cgroup+"-proxy")
+			go keepRunning(s.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, s.PrivateNetwork.Destinations...), cgroup+"-proxy", proxyListener)
 		}
-		files = append(files, networkNamespace)
-		last := 2 + len(files)
-		networkNamespaceDescriptor = &last
+	}
+	for index, limited := range s.LimitedListen {
+		socketPath := "/run/confined/" + s.Name + "-" + strconv.Itoa(index) + ".sock"
+		limiterCgroup := cgroup + "-limiter-" + strconv.Itoa(index)
+		own, err := os.Executable()
+		var tcp, unix net.Listener
+		var tcpFile, unixFile *os.File
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(socketPath), 0o700)
+		}
+		if err == nil {
+			os.Remove(socketPath)
+			tcp, err = net.Listen("tcp4", limited.Address)
+		}
+		if err == nil {
+			tcpFile, err = tcp.(*net.TCPListener).File()
+		}
+		if err == nil && limited.ServiceAddress == nil {
+			if unix, err = net.Listen("unix", socketPath); err == nil {
+				unixFile, err = unix.(*net.UnixListener).File()
+			}
+			files = append(files, unixFile)
+		}
+		if err == nil && limited.ServiceAddress != nil && networkNamespace == nil {
+			err = fmt.Errorf("service_address needs private_network")
+		}
+		if err != nil {
+			started <- fmt.Errorf("%s: listening on %s: %w", s.Name, limited.Address, err)
+			return
+		}
+		format := "plain"
+		if limited.ProxyProtocol {
+			format = "proxy-protocol"
+		}
+		command := append([]string{filepath.Join(filepath.Dir(own), "connection-limiter"), socketPath, strconv.Itoa(limited.ConnectionsPerMinute),
+			strconv.Itoa(limited.OpenConnections), strconv.Itoa(limited.BlockSeconds), format}, limited.Sources...)
+		limiterFiles := []*os.File{tcpFile}
+		if limited.ServiceAddress != nil {
+			// The limiter joins the service's namespace, where it reaches the address that the service binds.
+			command[1] = *limited.ServiceAddress
+			command, limiterFiles = throughLaunch(command, limiterFiles, confinement{}, networkNamespace)
+		}
+		go keepRunning(s.Name+"-limiter", command, limiterCgroup, limiterFiles...)
 	}
 	launched := s.confinement != (confinement{}) || networkNamespace != nil
+	command := s.Command
+	if launched {
+		command, files = throughLaunch(command, files, s.confinement, networkNamespace)
+	}
 	for first := true; ; first = false {
-		command := s.Command
-		if launched {
-			encoded, _ := json.Marshal(launchSettings{s.confinement, networkNamespaceDescriptor})
-			command = append([]string{"/proc/self/exe", "launch", string(encoded)}, command...)
-		}
 		pid, done, err := start(s.Name, command, s.Environment, files, &cgroup)
 		if err == nil {
 			if mismatch := verify(pid, s, cgroup, launched, networkNamespace); mismatch != nil {
