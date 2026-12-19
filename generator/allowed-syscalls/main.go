@@ -24,6 +24,8 @@ func run(architecture string, listPaths []string) error {
 	}
 	// A row gives the fields of a libc-table line after the function's name.
 	rows, libcFunctions := map[string][]string{}, map[string]string{}
+	// A weak function takes a row only when a table has one.
+	weakFunctions := map[string]bool{}
 	// A label is the name a list gave a number, or "number N" while no list has named it.
 	labels := map[int64]string{}
 	add := func(path, numberOrName string) error {
@@ -63,6 +65,8 @@ func run(architecture string, listPaths []string) error {
 				rows[fields[1]] = fields[2:]
 			case len(fields) == 2 && fields[0] == "libc":
 				libcFunctions[fields[1]] = path
+			case len(fields) == 2 && fields[0] == "weak":
+				weakFunctions[fields[1]] = true
 			case len(fields) == 2 && fields[0] == "syscall":
 				if err := add(path, fields[1]); err != nil {
 					return err
@@ -71,6 +75,11 @@ func run(architecture string, listPaths []string) error {
 		}
 		if err := lines.Err(); err != nil {
 			return err
+		}
+	}
+	for function := range weakFunctions {
+		if _, tabled := rows[function]; tabled {
+			libcFunctions[function] = "a weak line"
 		}
 	}
 	// libc runs a program's main from __libc_start_main, so a program that calls libc takes that row too.
@@ -88,6 +97,10 @@ func run(architecture string, listPaths []string) error {
 				if needed, isNeed := strings.CutPrefix(field, "needs:"); isNeed {
 					if _, seen := libcFunctions[needed]; !seen {
 						next[needed] = "the row of " + function
+					}
+				} else if weak, isWeak := strings.CutPrefix(field, "weak:"); isWeak {
+					if _, tabled := rows[weak]; tabled && libcFunctions[weak] == "" {
+						next[weak] = "the row of " + function
 					}
 				} else if field == "unresolved" {
 					return fmt.Errorf("%s: the libc function %s reaches a system call with a variable number", path, function)

@@ -1,6 +1,6 @@
 // The libc-table command prints a "row" line for each function of a libc's LLVM IR and assembly files:
-// the function's name, the numbers of the system calls it reaches, a "needs:" field for each function the
-// files only declare, and "unresolved" when it reaches a system call with a variable number.
+// the function's name, the numbers of the system calls it reaches, a "needs:" or "weak:" field for each
+// function the files only declare, and "unresolved" when it reaches a system call with a variable number.
 package main
 
 import (
@@ -31,6 +31,8 @@ func main() {
 				fields = append(fields, number)
 			} else if declared, isDeclared := strings.CutPrefix(line, "libc "); isDeclared {
 				fields = append(fields, "needs:"+declared)
+			} else if weak, isWeak := strings.CutPrefix(line, "weak "); isWeak {
+				fields = append(fields, "weak:"+weak)
 			} else {
 				isUnresolved = true
 			}

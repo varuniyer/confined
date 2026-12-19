@@ -46,6 +46,7 @@ type Program struct {
 	bodies       map[string]*body
 	isFunction   map[string]bool
 	isDeclared   map[string]bool
+	isWeak       map[string]bool
 	Architecture string
 }
 
@@ -55,7 +56,7 @@ func unquoted(name string) string {
 
 // Load reads IR files and, for a path that ends in .s or .S, an assembly file.
 func Load(paths []string) (*Program, error) {
-	program := &Program{bodies: map[string]*body{}, isFunction: map[string]bool{}, isDeclared: map[string]bool{}}
+	program := &Program{bodies: map[string]*body{}, isFunction: map[string]bool{}, isDeclared: map[string]bool{}, isWeak: map[string]bool{}}
 	for _, path := range paths {
 		file, err := os.Open(path)
 		if err != nil {
@@ -83,6 +84,7 @@ func Load(paths []string) (*Program, error) {
 				program.bodies[currentName], program.isFunction[currentName] = current, true
 			} else if match := declaration.FindStringSubmatch(line); match != nil {
 				program.isDeclared[unquoted(match[1])] = true
+				program.isWeak[unquoted(match[1])] = strings.HasPrefix(line, "declare extern_weak ")
 			} else if match := global.FindStringSubmatch(line); match != nil && current == nil {
 				name := unquoted(match[1])
 				scan(program.addBody(name), name, line)
@@ -185,7 +187,8 @@ func (program *Program) Functions() []string {
 }
 
 // Operations returns the sorted list lines that root reaches and the count of reachable functions and
-// globals. A reachable function that the files only declare yields a "libc" line.
+// globals. A reachable function that the files only declare yields a "libc" line, or a "weak" line when
+// the declaration is weak, which leaves the function null in a static link that holds no definition.
 func (program *Program) Operations(root string) ([]string, int) {
 	found := map[string]bool{}
 	reachable, pending := map[string]bool{root: true}, []string{root}
@@ -194,7 +197,9 @@ func (program *Program) Operations(root string) ([]string, int) {
 		pending = pending[:len(pending)-1]
 		reachableBody, defined := program.bodies[name]
 		if !defined {
-			if program.isDeclared[name] && !strings.HasPrefix(name, "llvm.") {
+			if program.isWeak[name] {
+				found["weak "+name] = true
+			} else if program.isDeclared[name] && !strings.HasPrefix(name, "llvm.") {
 				found["libc "+name] = true
 			}
 			continue
