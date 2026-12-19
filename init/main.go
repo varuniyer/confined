@@ -60,9 +60,35 @@ type confinement struct {
 	BindTCPPorts    *[]int `json:"bind_tcp_ports"`
 }
 
-// launchSettings is what the init passes to its launch image: the confinement to apply and the number of
-// the descriptor that holds the network namespace to join.
+// ids name the user and the group that a process runs as, with no supplementary group.
+type ids struct {
+	UserID  *int `json:"user_id"`
+	GroupID *int `json:"group_id"`
+}
+
+// named reports whether the ids name both a user and a group greater than 0.
+func (i ids) named() bool {
+	return i.UserID != nil && i.GroupID != nil && *i.UserID > 0 && *i.GroupID > 0
+}
+
+// take gives the user and the group to every thread of the process.
+func (i ids) take() error {
+	if err := syscall.Setgroups(nil); err != nil {
+		return fmt.Errorf("setgroups: %w", err)
+	}
+	if err := syscall.Setresgid(*i.GroupID, *i.GroupID, *i.GroupID); err != nil {
+		return fmt.Errorf("setresgid: %w", err)
+	}
+	if err := syscall.Setresuid(*i.UserID, *i.UserID, *i.UserID); err != nil {
+		return fmt.Errorf("setresuid: %w", err)
+	}
+	return nil
+}
+
+// launchSettings is what the init passes to its launch image: the ids to take, the confinement to apply,
+// and the number of the descriptor that holds the network namespace to join.
 type launchSettings struct {
+	ids
 	confinement
 	NetworkNamespaceDescriptor *int `json:"network_namespace_descriptor"`
 }
@@ -98,6 +124,7 @@ type service struct {
 	Restart       bool            `json:"restart"`
 	EverySeconds  *int            `json:"every_seconds"`
 	MemoryMax     *string         `json:"memory_max"`
+	ids
 	confinement
 	SELinuxContext *string         `json:"selinux_context"`
 	PrivateNetwork *privateNetwork `json:"private_network"`
@@ -106,8 +133,7 @@ type service struct {
 // dropPrivileges holds the user, the group, and the confinement under which the reaper command runs. The
 // reaper ends, and PID 1 with it, when a helper or a service with Restart ends.
 type dropPrivileges struct {
-	UserID  *int `json:"user_id"`
-	GroupID *int `json:"group_id"`
+	ids
 	confinement
 }
 
@@ -321,6 +347,12 @@ func launch(c launchSettings, command []string) error {
 		}
 		syscall.Close(*c.NetworkNamespaceDescriptor)
 	}
+	// The ids follow setns, which takes CAP_SYS_ADMIN, and precede the filter, which the service keeps.
+	if c.UserID != nil {
+		if err := c.ids.take(); err != nil {
+			return err
+		}
+	}
 	// PR_SET_NO_NEW_PRIVS lets a thread without CAP_SYS_ADMIN restrict itself with Landlock and seccomp.
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 {
 		return errno
@@ -405,6 +437,14 @@ func verify(pid int, s service, cgroup string, launched bool, networkNamespace *
 	if s.AllowedSyscalls != nil && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
 		return fmt.Errorf("%s runs without its system call filter", s.Name)
 	}
+	if s.UserID != nil {
+		// Each line holds the real, effective, saved, and filesystem id.
+		for line, id := range map[string]int{"Uid": *s.UserID, "Gid": *s.GroupID} {
+			if !strings.Contains(string(status), fmt.Sprintf("\n%s:\t%d\t%d\t%d\t%d\n", line, id, id, id, id)) {
+				return fmt.Errorf("%s runs with another %s than %d", s.Name, line, id)
+			}
+		}
+	}
 	if content, err := os.ReadFile(process + "/cgroup"); err == nil {
 		if membership := strings.TrimSpace(string(content)); membership != "0::"+strings.TrimPrefix(cgroup, "/sys/fs/cgroup") {
 			return fmt.Errorf("%s runs in cgroup %q", s.Name, membership)
@@ -426,8 +466,7 @@ func verify(pid int, s service, cgroup string, launched bool, networkNamespace *
 
 // throughLaunch returns the command and files that start a command through the launch image of the init.
 // The network namespace becomes the last file, whose descriptor number the launch image receives.
-func throughLaunch(command []string, files []*os.File, c confinement, networkNamespace *os.File) ([]string, []*os.File) {
-	settings := launchSettings{confinement: c}
+func throughLaunch(command []string, files []*os.File, settings launchSettings, networkNamespace *os.File) ([]string, []*os.File) {
 	if networkNamespace != nil {
 		files = append(files, networkNamespace)
 		descriptor := 2 + len(files)
@@ -570,17 +609,17 @@ func supervise(s service, started chan<- error) {
 		if limited.ServiceAddress != nil {
 			// The limiter joins the service's namespace, where it reaches the address that the service binds.
 			command[1] = *limited.ServiceAddress
-			command, limiterFiles = throughLaunch(command, limiterFiles, confinement{}, networkNamespace)
+			command, limiterFiles = throughLaunch(command, limiterFiles, launchSettings{}, networkNamespace)
 		}
 		if err := startHelper(s.Name+"-limiter", command, limiterCgroup, limiterFiles...); err != nil {
 			started <- fmt.Errorf("%s: connection limiter: %w", s.Name, err)
 			return
 		}
 	}
-	launched := s.confinement != (confinement{}) || networkNamespace != nil
+	launched := s.confinement != (confinement{}) || networkNamespace != nil || s.UserID != nil
 	command := s.Command
 	if launched {
-		command, files = throughLaunch(command, files, s.confinement, networkNamespace)
+		command, files = throughLaunch(command, files, launchSettings{ids: s.ids, confinement: s.confinement}, networkNamespace)
 	}
 	for first := true; ; first = false {
 		pid, done, err := start(s.Name, command, s.Environment, files, &cgroup, s.Restart)
@@ -666,12 +705,15 @@ func main() {
 		decoder.DisallowUnknownFields()
 		err = decoder.Decode(&loaded)
 	}
-	if drop := loaded.DropPrivileges; err == nil && drop != nil && (drop.UserID == nil || drop.GroupID == nil || *drop.UserID <= 0 || *drop.GroupID <= 0) {
+	if drop := loaded.DropPrivileges; err == nil && drop != nil && !drop.ids.named() {
 		err = fmt.Errorf("drop_privileges needs a user_id and a group_id greater than 0")
 	}
 	for _, s := range loaded.Services {
 		if err == nil && loaded.DropPrivileges != nil && s.EverySeconds != nil {
 			err = fmt.Errorf("%s: every_seconds needs an init that keeps its privileges", s.Name)
+		}
+		if err == nil && (s.UserID != nil || s.GroupID != nil) && !s.ids.named() {
+			err = fmt.Errorf("%s: a service names a user_id and a group_id greater than 0 together", s.Name)
 		}
 	}
 	first, _ := strconv.Atoi(os.Getenv("CONFINED_STEP"))
@@ -748,13 +790,7 @@ func main() {
 	// The kernel empties the effective and permitted sets when the user changes from 0, so the bounding
 	// set goes first, while CAP_SETPCAP is held.
 	if err == nil {
-		err = syscall.Setgroups(nil)
-	}
-	if err == nil {
-		err = syscall.Setresgid(*loaded.DropPrivileges.GroupID, *loaded.DropPrivileges.GroupID, *loaded.DropPrivileges.GroupID)
-	}
-	if err == nil {
-		err = syscall.Setresuid(*loaded.DropPrivileges.UserID, *loaded.DropPrivileges.UserID, *loaded.DropPrivileges.UserID)
+		err = loaded.DropPrivileges.ids.take()
 	}
 	if err == nil {
 		// The header names version 3 of the sets and the calling thread. The zeroed data empties the
