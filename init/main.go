@@ -749,7 +749,7 @@ func main() {
 		err = fmt.Errorf("drop_privileges needs a user_id and a group_id greater than 0")
 	}
 	// users names the holder of each user id that is taken. The services join it after their own loop,
-	// because two services can share a user.
+	// because two services can share a user, and each helper joins it at its own check.
 	users, serviceUsers, helpers := map[int]string{}, map[int]string{}, map[string][]launchSettings{}
 	if err == nil && loaded.DropPrivileges != nil {
 		users[*loaded.DropPrivileges.UserID] = "the reaper"
@@ -791,6 +791,8 @@ func main() {
 				err = fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names the allowed_syscalls of its helper", name)
 			} else if holder, held := users[*helper.UserID]; held {
 				err = fmt.Errorf("%s: the user_id %d of a helper belongs to %s", name, *helper.UserID, holder)
+			} else {
+				users[*helper.UserID] = "a helper of the service " + name
 			}
 		}
 	}

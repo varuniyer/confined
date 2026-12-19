@@ -15,7 +15,7 @@ A service that names a `user_id` and a `group_id` runs as that user and group, w
 
 The init binds the sockets of a service and of its helpers, places each process in its cgroup, and joins its network namespace before the process takes its ids. A service or a connection limiter as another user therefore still receives a socket on a port below 1024. `owned_directories` lists the directories that the init makes before the start and gives to the service's user and group with mode 0700.
 
-Each connection limiter and each outbound proxy runs as ids of its own: a `limited_listen` table and a `private_network` table with a `proxy_port` each name a `user_id` and a `group_id`. The init refuses a helper's `user_id` that a service holds, so a service and its helpers reach each other through their sockets alone. The Unix socket between a limiter and its service belongs to the limiter with mode 0600.
+Each connection limiter and each outbound proxy runs as ids of its own: a `limited_listen` table and a `private_network` table with a `proxy_port` each name a `user_id` and a `group_id`. The init refuses a helper's `user_id` that a service or another helper holds, so a service and each helper reach one another through their sockets alone. The Unix socket between a limiter and its service belongs to the limiter with mode 0600.
 
 Each helper runs under a system call filter: a `limited_listen` table and a `private_network` table with a `proxy_port` each name the `allowed_syscalls` of their helper, and the init refuses a configuration that leaves one out. `generator/init-system-calls/connection-limiter/` and `generator/init-system-calls/outbound-proxy/` hold the entry for each architecture, which the generator derives as it derives a service's:
 
