@@ -6,24 +6,31 @@ import (
 	"bufio"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 )
 
+// libc's syscall and musl's __syscall_cp, with the two functions that __syscall_cp calls, take a system
+// call's number as their first argument, so each call of one gives the number that its body leaves variable.
+const numberedFunctions = `syscall|__syscall_cp|__syscall_cp_c|sccp`
+
 // An IR name is plain or, with other characters, quoted.
 const namePattern = `@("[^"]+"|[\w.$-]+)`
 
 var (
-	definition  = regexp.MustCompile(`^define .*?` + namePattern + `\(`)
-	declaration = regexp.MustCompile(`^declare .*?` + namePattern + `\(`)
-	global      = regexp.MustCompile(`^` + namePattern + ` = `)
-	symbol      = regexp.MustCompile(namePattern)
-	// libc's syscall takes a system call's number as its first argument.
-	numberedCall = regexp.MustCompile(`@syscall\(i64 (?:noundef )?(-?\d+|[^,)]+)`)
+	definition   = regexp.MustCompile(`^define .*?` + namePattern + `\(`)
+	declaration  = regexp.MustCompile(`^declare .*?` + namePattern + `\(`)
+	global       = regexp.MustCompile(`^` + namePattern + ` = `)
+	symbol       = regexp.MustCompile(namePattern)
+	numberedCall = regexp.MustCompile(`@(?:` + numberedFunctions + `)\(i64 (?:noundef )?(-?\d+|[^,)]+)`)
 	// The second string of an inline assembly call holds its constraints, and its arguments follow.
 	assemblyCall = regexp.MustCompile(`asm (?:\w+ )*"((?:[^"\\]|\\.)*)", "([^"]*)"\((.*)\)`)
 	integer      = regexp.MustCompile(`^i\d+ (?:noundef )?(-?\d+)$`)
+	// An assembly file names its functions with .global and loads a system call's number into x8.
+	assemblyGlobal = regexp.MustCompile(`^\s*\.globa?l\s+(\S+)`)
+	assemblyNumber = regexp.MustCompile(`^\s*mov\s+x8,\s*#?(\d+)`)
 )
 
 // A body is a function or a global variable: the symbols it names and the list lines of its operations.
@@ -43,7 +50,7 @@ func unquoted(name string) string {
 	return strings.Trim(name, `"`)
 }
 
-// Load reads IR files.
+// Load reads IR files and, for a path that ends in .s or .S, an assembly file.
 func Load(paths []string) (*Program, error) {
 	program := &Program{bodies: map[string]*body{}, isFunction: map[string]bool{}, isDeclared: map[string]bool{}}
 	for _, path := range paths {
@@ -55,8 +62,17 @@ func Load(paths []string) (*Program, error) {
 		sourceLines.Buffer(nil, 1<<28)
 		var current *body
 		var currentName string
+		var assemblyNames, assemblyOperations []string
 		for sourceLines.Scan() {
 			line := sourceLines.Text()
+			if strings.HasSuffix(strings.ToLower(path), ".s") {
+				if match := assemblyGlobal.FindStringSubmatch(line); match != nil {
+					assemblyNames = append(assemblyNames, match[1])
+				} else if match := assemblyNumber.FindStringSubmatch(line); match != nil {
+					assemblyOperations = append(assemblyOperations, "syscall "+match[1])
+				}
+				continue
+			}
 			if match := definition.FindStringSubmatch(line); match != nil {
 				currentName, current = unquoted(match[1]), &body{}
 				program.bodies[currentName], program.isFunction[currentName] = current, true
@@ -64,9 +80,11 @@ func Load(paths []string) (*Program, error) {
 				program.isDeclared[unquoted(match[1])] = true
 			} else if match := global.FindStringSubmatch(line); match != nil && current == nil {
 				name := unquoted(match[1])
-				added := &body{}
-				program.bodies[name] = added
-				scan(added, name, line)
+				scan(program.addBody(name), name, line)
+				// An alias is a second name of a function, as musl's malloc is.
+				if strings.Contains(line, " alias ") {
+					program.isFunction[name] = true
+				}
 			}
 			if current != nil {
 				scan(current, currentName, line)
@@ -79,8 +97,18 @@ func Load(paths []string) (*Program, error) {
 		if err := sourceLines.Err(); err != nil {
 			return nil, err
 		}
+		for _, name := range assemblyNames {
+			program.addBody(name).operations = assemblyOperations
+			program.isFunction[name] = true
+		}
 	}
 	return program, nil
+}
+
+func (program *Program) addBody(name string) *body {
+	added := &body{}
+	program.bodies[name] = added
+	return added
 }
 
 // scan adds what one line of a body names and yields.
@@ -99,7 +127,21 @@ func scan(into *body, name, line string) {
 	if match == nil || !(strings.Contains(match[1], "svc") || strings.Contains(match[1], "syscall")) {
 		return
 	}
-	arguments := strings.Split(match[3], ", ")
+	// The arguments split at the commas outside parentheses, since a range attribute holds commas.
+	var arguments []string
+	depth, start := 0, 0
+	for index, character := range match[3] {
+		switch {
+		case character == '(':
+			depth++
+		case character == ')':
+			depth--
+		case character == ',' && depth == 0:
+			arguments = append(arguments, strings.TrimSpace(match[3][start:index]))
+			start = index + 1
+		}
+	}
+	arguments = append(arguments, strings.TrimSpace(match[3][start:]))
 	// Each input constraint takes the argument at its position, and outputs and clobbers take none.
 	position := 0
 	var number *string
@@ -141,8 +183,11 @@ func (program *Program) Operations(root string) ([]string, int) {
 			}
 			continue
 		}
+		isNumbered := slices.Contains(strings.Split(numberedFunctions, "|"), name)
 		for _, line := range reachableBody.operations {
-			found[line] = true
+			if !(isNumbered && strings.HasPrefix(line, "unresolved ")) {
+				found[line] = true
+			}
 		}
 		for _, referenced := range reachableBody.references {
 			if !reachable[referenced] {
