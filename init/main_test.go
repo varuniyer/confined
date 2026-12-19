@@ -18,8 +18,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// performAsPID1 runs the test binary as PID 1 of a new PID namespace, which bounds the init's signals and
-// its restart. A shell with umask 0 first places the configuration at /etc/confined.json of a new mount
+// performAsPID1 runs the test binary as PID 1 of a new PID namespace, which bounds the signals of an init
+// that fails. A shell with umask 0 first places the configuration at /etc/confined.json of a new mount
 // namespace. It returns the init's working directory once a step of the configuration has made done there.
 func performAsPID1(t *testing.T, configuration string, arguments ...string) string {
 	if os.Getuid() != 0 {
@@ -29,7 +29,8 @@ func performAsPID1(t *testing.T, configuration string, arguments ...string) stri
 	if err := os.WriteFile(directory+"/confined.json", []byte(configuration), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && exec "$0" "$@"`, os.Args[0]}, arguments...)...)
+	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && exec setpriv --bounding-set -sys_admin,-sys_boot "$0" "$@"`, os.Args[0]}, arguments...)...)
+	// Without CAP_SYS_ADMIN and CAP_SYS_BOOT, an init that fails leaves the root filesystem writable.
 	shell.Dir = directory
 	shell.Env = []string{"RUN_AS_INIT=1"}
 	shell.Stderr = os.Stderr
