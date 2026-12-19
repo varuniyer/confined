@@ -511,10 +511,13 @@ func main() {
 		logOutput = console
 	}
 	go reap()
-	content, err := os.ReadFile(configurationPath)
+	file, err := os.Open(configurationPath)
 	var loaded configuration
 	if err == nil {
-		err = json.Unmarshal(content, &loaded)
+		// A misspelled key would otherwise start its service without the confinement the key names.
+		decoder := json.NewDecoder(file)
+		decoder.DisallowUnknownFields()
+		err = decoder.Decode(&loaded)
 	}
 	first, _ := strconv.Atoi(os.Getenv("CONFINED_STEP"))
 	for index := first; err == nil && index < len(loaded.Steps); index++ {
