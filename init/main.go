@@ -103,12 +103,15 @@ type service struct {
 	PrivateNetwork *privateNetwork `json:"private_network"`
 }
 
-// DropPrivileges holds the confinement under which the reaper command runs.
+// DropPrivileges holds the confinement under which the reaper command runs. The reaper ends, and PID 1
+// with it, when a helper or a service with Restart ends.
 type configuration struct {
 	Steps          []step       `json:"steps"`
 	Services       []service    `json:"services"`
 	DropPrivileges *confinement `json:"drop_privileges"`
 }
+
+var loaded configuration
 
 const pathAssignment = "PATH=/usr/sbin:/usr/bin"
 
@@ -118,13 +121,15 @@ var mountFlags = map[string]uintptr{
 }
 
 // exits holds, for each child that a caller waits for, the channel that receives its wait status.
-// outputs names each pipe that a child writes and a relay copies to the log. exitsLock guards both maps.
+// childrenThatMustKeepRunning names each child that the reaper watches. outputs names each pipe that a
+// child writes and a relay copies to the log. exitsLock guards the three maps.
 var (
-	exitsLock sync.Mutex
-	exits     = map[int]chan syscall.WaitStatus{}
-	outputs   = map[*os.File]string{}
-	relays    sync.WaitGroup
-	logLock   sync.Mutex
+	exitsLock                   sync.Mutex
+	exits                       = map[int]chan syscall.WaitStatus{}
+	childrenThatMustKeepRunning = map[int]string{}
+	outputs                     = map[*os.File]string{}
+	relays                      sync.WaitGroup
+	logLock                     sync.Mutex
 	// The standard error that PID 1 inherits stops reaching the console in the real root of an SELinux
 	// system, so each image of the init opens the console itself.
 	logOutput = os.Stderr
@@ -158,7 +163,7 @@ func reap() {
 }
 
 // The channel that start returns receives exactly one wait status, from reap.
-func start(name string, command, environment []string, files []*os.File, cgroup *string) (int, chan syscall.WaitStatus, error) {
+func start(name string, command, environment []string, files []*os.File, cgroup *string, mustKeepRunning bool) (int, chan syscall.WaitStatus, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return 0, nil, err
@@ -184,6 +189,9 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 	if err == nil {
 		exits[child.Process.Pid] = done
 		outputs[reader] = name
+		if mustKeepRunning && loaded.DropPrivileges != nil {
+			childrenThatMustKeepRunning[child.Process.Pid] = name
+		}
 	}
 	exitsLock.Unlock()
 	writer.Close()
@@ -254,7 +262,7 @@ func perform(index int, s step) error {
 		}
 		return mount(device, s.Partition.filesystem)
 	case len(s.Run) > 0:
-		pid, done, err := start(s.Run[0], s.Run, nil, nil, nil)
+		pid, done, err := start(s.Run[0], s.Run, nil, nil, nil, false)
 		if err != nil {
 			return err
 		}
@@ -423,17 +431,25 @@ func throughLaunch(command []string, files []*os.File, c confinement, networkNam
 	return append([]string{"/proc/self/exe", "launch", string(encoded)}, command...), files
 }
 
-// keepRunning starts a helper of a service again five seconds after each time it ends.
-func keepRunning(name string, command []string, cgroup string, files ...*os.File) {
-	for {
-		_, done, err := start(name, command, nil, files, &cgroup)
-		if err != nil {
-			logLine(name, err.Error())
-		} else {
-			<-done
-		}
-		time.Sleep(5 * time.Second)
+// startHelper starts a helper of a service. An init that keeps its privileges starts the helper again five
+// seconds after each time it ends, and an init that drops them returns the error of the one start.
+func startHelper(name string, command []string, cgroup string, files ...*os.File) error {
+	_, done, err := start(name, command, nil, files, &cgroup, true)
+	if loaded.DropPrivileges != nil {
+		return err
 	}
+	go func() {
+		for {
+			if err != nil {
+				logLine(name, err.Error())
+			} else {
+				<-done
+			}
+			time.Sleep(5 * time.Second)
+			_, done, err = start(name, command, nil, files, &cgroup, true)
+		}
+	}()
+	return nil
 }
 
 // supervise sends to started once, after the first start, or after the first run of a service with Wait.
@@ -502,7 +518,11 @@ func supervise(s service, started chan<- error) {
 			return
 		}
 		if proxyListener != nil {
-			go keepRunning(s.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, s.PrivateNetwork.Destinations...), cgroup+"-proxy", proxyListener)
+			err = startHelper(s.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, s.PrivateNetwork.Destinations...), cgroup+"-proxy", proxyListener)
+		}
+		if err != nil {
+			started <- fmt.Errorf("%s: outbound proxy: %w", s.Name, err)
+			return
 		}
 	}
 	for index, limited := range s.LimitedListen {
@@ -546,7 +566,10 @@ func supervise(s service, started chan<- error) {
 			command[1] = *limited.ServiceAddress
 			command, limiterFiles = throughLaunch(command, limiterFiles, confinement{}, networkNamespace)
 		}
-		go keepRunning(s.Name+"-limiter", command, limiterCgroup, limiterFiles...)
+		if err := startHelper(s.Name+"-limiter", command, limiterCgroup, limiterFiles...); err != nil {
+			started <- fmt.Errorf("%s: connection limiter: %w", s.Name, err)
+			return
+		}
 	}
 	launched := s.confinement != (confinement{}) || networkNamespace != nil
 	command := s.Command
@@ -554,11 +577,13 @@ func supervise(s service, started chan<- error) {
 		command, files = throughLaunch(command, files, s.confinement, networkNamespace)
 	}
 	for first := true; ; first = false {
-		pid, done, err := start(s.Name, command, s.Environment, files, &cgroup)
+		pid, done, err := start(s.Name, command, s.Environment, files, &cgroup, s.Restart)
 		if err == nil {
 			if mismatch := verify(pid, s, cgroup, launched, networkNamespace); mismatch != nil {
 				logLine("failed", mismatch.Error())
 				syscall.Kill(os.Getpid(), syscall.SIGTERM)
+				// The start stays unfinished, so the init starts no later service and keeps its privileges.
+				select {}
 			}
 		}
 		if err == nil && s.MemoryMax != nil {
@@ -585,7 +610,7 @@ func supervise(s service, started chan<- error) {
 		switch {
 		case s.EverySeconds != nil:
 			time.Sleep(time.Duration(*s.EverySeconds) * time.Second)
-		case s.Restart:
+		case s.Restart && loaded.DropPrivileges == nil:
 			time.Sleep(5 * time.Second)
 		default:
 			return
@@ -629,7 +654,6 @@ func main() {
 	}
 	go reap()
 	file, err := os.Open(configurationPath)
-	var loaded configuration
 	if err == nil {
 		// A misspelled key would otherwise start its service without the confinement the key names.
 		decoder := json.NewDecoder(file)
@@ -653,7 +677,8 @@ func main() {
 		for _, s := range loaded.Services {
 			started := make(chan error, 1)
 			go supervise(s, started)
-			if err := <-started; err != nil && s.Wait {
+			// An init that drops its privileges starts each service once, so every failed start counts.
+			if err := <-started; err != nil && (s.Wait || loaded.DropPrivileges != nil) {
 				logLine("failed", err.Error())
 				signals <- syscall.SIGTERM
 				return
@@ -681,6 +706,12 @@ func main() {
 	relays.Wait()
 	own, err := os.Executable()
 	command := []string{filepath.Join(filepath.Dir(own), "reaper")}
+	for pid, name := range childrenThatMustKeepRunning {
+		if _, running := exits[pid]; !running {
+			err = fmt.Errorf("%s ended before the init dropped its privileges", name)
+		}
+		command = append(command, "child:"+strconv.Itoa(pid)+":"+name)
+	}
 	for output, name := range outputs {
 		// A duplicate descriptor stays open across the exec, which closes the descriptor of output.
 		descriptor, failure := syscall.Dup(int(output.Fd()))
