@@ -1,0 +1,61 @@
+// The reaper command takes the init's place as PID 1 once the init has dropped its privileges. It reaps
+// every child and copies each output to standard error. It ends when a child that must keep running
+// ends, and the kernel panics when PID 1 ends.
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+)
+
+func main() {
+	var logLock sync.Mutex
+	logLine := func(name, line string) {
+		logLock.Lock()
+		fmt.Fprintf(os.Stderr, "confined: %s: %s\n", name, line)
+		logLock.Unlock()
+	}
+	mustKeepRunning := map[int]string{}
+	for _, argument := range os.Args[1:] {
+		kind, numberAndName, _ := strings.Cut(argument, ":")
+		text, name, _ := strings.Cut(numberAndName, ":")
+		number, err := strconv.Atoi(text)
+		switch {
+		case err == nil && kind == "child":
+			mustKeepRunning[number] = name
+		case err == nil && kind == "output":
+			go func() {
+				lines := bufio.NewScanner(os.NewFile(uintptr(number), name))
+				for lines.Scan() {
+					logLine(name, lines.Text())
+				}
+			}()
+		default:
+			fmt.Fprintln(os.Stderr, "usage: reaper <child:<pid>:<name>|output:<descriptor>:<name>>...")
+			os.Exit(2)
+		}
+	}
+	for {
+		var status syscall.WaitStatus
+		pid, err := syscall.Wait4(-1, &status, 0, nil)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			logLine("reaper", "waiting for a child: "+err.Error())
+			break
+		}
+		if name, must := mustKeepRunning[pid]; must {
+			logLine(name, fmt.Sprintf("ended with status %d", status.ExitStatus()))
+			break
+		}
+	}
+	// A panic writes no file data, so the reaper writes what the services left in memory.
+	syscall.Sync()
+	os.Exit(1)
+}
