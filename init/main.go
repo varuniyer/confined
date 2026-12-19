@@ -418,22 +418,12 @@ func launch(c launchSettings, command []string) error {
 	return syscall.Exec(command[0], command, os.Environ())
 }
 
-// verify compares what the kernel reports of a started service with its configuration, so it catches a
-// confinement that the init failed to apply. A service that ended before the comparison passes. On a
-// mismatch the machine stops and verify stays in its call, so the init starts no later service.
+// verify stops the machine and stays in its call when the kernel reports a started service otherwise than
+// its configuration. A child reaches each compared value before the service's image and keeps it, so
+// verify repeats the comparison for five seconds until it passes. A service that ended passes.
 func verify(pid int, s service, cgroup string, launched bool, networkNamespace *os.File) {
-	mismatch := func() error {
+	compare := func() error {
 		process := "/proc/" + strconv.Itoa(pid)
-		own, _ := os.Readlink("/proc/self/exe")
-		for deadline := time.Now().Add(5 * time.Second); launched; time.Sleep(10 * time.Millisecond) {
-			// The launch image of the init becomes the service at its exec.
-			if running, err := os.Readlink(process + "/exe"); err != nil || running != own {
-				break
-			}
-			if time.Now().After(deadline) {
-				return fmt.Errorf("%s never left the init's image", s.Name)
-			}
-		}
 		status, err := os.ReadFile(process + "/status")
 		if err != nil || strings.Contains(string(status), "\nState:\tZ ") {
 			return nil
@@ -469,7 +459,11 @@ func verify(pid int, s service, cgroup string, launched bool, networkNamespace *
 			}
 		}
 		return nil
-	}()
+	}
+	mismatch := compare()
+	for deadline := time.Now().Add(5 * time.Second); mismatch != nil && time.Now().Before(deadline); mismatch = compare() {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if mismatch != nil {
 		logLine("failed", mismatch.Error())
 		syscall.Kill(os.Getpid(), syscall.SIGTERM)
