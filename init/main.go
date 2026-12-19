@@ -1,0 +1,193 @@
+// The confined command must run as PID 1, because it reaps every orphan and restarts the machine when
+// a step of /etc/confined.json fails.
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type filesystem struct {
+	Target  string   `json:"target"`
+	Type    string   `json:"type"`
+	Flags   []string `json:"flags"`
+	Options string   `json:"options"`
+}
+
+type mountStep struct {
+	Source string `json:"source"`
+	filesystem
+}
+
+// A step sets exactly one of its actions.
+type step struct {
+	Mount   *mountStep `json:"mount"`
+	Run     []string   `json:"run"`
+	Seconds *int       `json:"seconds"`
+}
+
+type configuration struct {
+	Steps []step `json:"steps"`
+}
+
+const pathAssignment = "PATH=/usr/sbin:/usr/bin"
+
+var mountFlags = map[string]uintptr{
+	"ro": syscall.MS_RDONLY, "nosuid": syscall.MS_NOSUID, "nodev": syscall.MS_NODEV, "noexec": syscall.MS_NOEXEC,
+	"bind": syscall.MS_BIND, "remount": syscall.MS_REMOUNT, "relatime": syscall.MS_RELATIME,
+}
+
+// exits holds, for each child that a caller waits for, the channel that receives its wait status.
+var (
+	exitsLock sync.Mutex
+	exits     = map[int]chan syscall.WaitStatus{}
+	console   sync.Mutex
+)
+
+func logLine(name, line string) {
+	console.Lock()
+	fmt.Fprintf(os.Stderr, "confined: %s: %s\n", name, line)
+	console.Unlock()
+}
+
+// reap collects every child, the orphans that PID 1 inherits included, so one loop is the only caller of wait.
+func reap() {
+	childSignals := make(chan os.Signal, 1)
+	signal.Notify(childSignals, syscall.SIGCHLD)
+	for range childSignals {
+		for {
+			var status syscall.WaitStatus
+			pid, err := syscall.Wait4(-1, &status, syscall.WNOHANG, nil)
+			if pid <= 0 || err != nil {
+				break
+			}
+			exitsLock.Lock()
+			if done, waited := exits[pid]; waited {
+				done <- status
+				delete(exits, pid)
+			}
+			exitsLock.Unlock()
+		}
+	}
+}
+
+// The channel that start returns receives exactly one wait status, from reap.
+func start(name string, command []string) (int, chan syscall.WaitStatus, error) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return 0, nil, err
+	}
+	child := exec.Command(command[0], command[1:]...)
+	child.Env = []string{pathAssignment}
+	child.Stdout, child.Stderr = writer, writer
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	done := make(chan syscall.WaitStatus, 1)
+	exitsLock.Lock()
+	err = child.Start()
+	if err == nil {
+		exits[child.Process.Pid] = done
+	}
+	exitsLock.Unlock()
+	writer.Close()
+	if err != nil {
+		reader.Close()
+		return 0, nil, err
+	}
+	go func() {
+		lines := bufio.NewScanner(reader)
+		for lines.Scan() {
+			logLine(name, lines.Text())
+		}
+		reader.Close()
+	}()
+	return child.Process.Pid, done, nil
+}
+
+func mount(source string, onto filesystem) error {
+	var flags uintptr
+	for _, name := range onto.Flags {
+		flag, known := mountFlags[name]
+		if !known {
+			return fmt.Errorf("unknown mount flag %q", name)
+		}
+		flags |= flag
+	}
+	if err := os.MkdirAll(onto.Target, 0o755); err != nil {
+		return err
+	}
+	return syscall.Mount(source, onto.Target, onto.Type, flags, onto.Options)
+}
+
+func perform(index int, s step) error {
+	seconds := 90
+	if s.Seconds != nil {
+		seconds = *s.Seconds
+	}
+	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
+	switch {
+	case s.Mount != nil:
+		return mount(s.Mount.Source, s.Mount.filesystem)
+	case len(s.Run) > 0:
+		pid, done, err := start(s.Run[0], s.Run)
+		if err != nil {
+			return err
+		}
+		select {
+		case status := <-done:
+			if status.ExitStatus() != 0 {
+				return fmt.Errorf("%v ended with status %d", s.Run, status.ExitStatus())
+			}
+			return nil
+		case <-time.After(time.Until(deadline)):
+			syscall.Kill(pid, syscall.SIGKILL)
+			return fmt.Errorf("%v ran past %d seconds", s.Run, seconds)
+		}
+	}
+	return fmt.Errorf("step %d names no action", index)
+}
+
+// The read-only remount in stop closes the root filesystem's journal before the machine restarts.
+func stop(rebootCommand int) {
+	syscall.Kill(-1, syscall.SIGTERM)
+	time.Sleep(5 * time.Second)
+	syscall.Kill(-1, syscall.SIGKILL)
+	syscall.Sync()
+	syscall.Mount("", "/", "", syscall.MS_REMOUNT|syscall.MS_RDONLY, "")
+	syscall.Reboot(rebootCommand)
+	os.Exit(1)
+}
+
+func main() {
+	configurationPath := "/etc/confined.json"
+	if len(os.Args) > 1 {
+		configurationPath = os.Args[1]
+	}
+	go reap()
+	content, err := os.ReadFile(configurationPath)
+	var loaded configuration
+	if err == nil {
+		err = json.Unmarshal(content, &loaded)
+	}
+	for index := 0; err == nil && index < len(loaded.Steps); index++ {
+		if err = perform(index, loaded.Steps[index]); err != nil {
+			err = fmt.Errorf("step %d: %w", index, err)
+		}
+	}
+	if err != nil {
+		logLine("failed", err.Error())
+		stop(syscall.LINUX_REBOOT_CMD_RESTART)
+	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)
+	if received := <-signals; received == syscall.SIGUSR1 {
+		stop(syscall.LINUX_REBOOT_CMD_POWER_OFF)
+	}
+	stop(syscall.LINUX_REBOOT_CMD_RESTART)
+}
