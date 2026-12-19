@@ -33,7 +33,7 @@ jobs:
           for command in . reaper connection-limiter outbound-proxy; do
             for architecture in arm64 amd64; do
               (cd init && GOARCH=$architecture "$RUNNER_TEMP/go-operations" ./$command > ../generator/init-system-calls/$command/$architecture.list)
-              "$RUNNER_TEMP/allowed-syscalls" $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.toml
+              "$RUNNER_TEMP/allowed-syscalls" $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.json
             done
           done
           git diff --exit-code generator/init-system-calls

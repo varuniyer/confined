@@ -46,10 +46,20 @@ Give the table's `user_id` to the reaper alone, because a process that runs as t
 
 ```
 (cd init && go-operations ./reaper) > reaper.list
-(printf '[drop_privileges]\nuser_id = 990\ngroup_id = 990\n' && allowed-syscalls arm64 reaper.list) > reaper.toml
+allowed-syscalls arm64 reaper.list
 ```
 
-`toml-to-json` copies that table into the configuration. An empty `connect_tcp_ports` or `bind_tcp_ports` list in the table also keeps the reaper from TCP.
+`allowed-syscalls` prints a JSON object whose one member is `allowed_syscalls`, a list of system call numbers, and the table takes that member beside its ids:
+
+```
+"drop_privileges": {
+  "user_id": 990,
+  "group_id": 990,
+  "allowed_syscalls": [17, 19, 20]
+}
+```
+
+Each number's name stands in the `.list` file that `go-operations` printed. An empty `connect_tcp_ports` or `bind_tcp_ports` list in the table also keeps the reaper from TCP.
 
 In a rootless Podman container whose PID 1 was the init, `/proc/1/status` read the table's ids on the `Uid` and `Gid` lines and an empty `Groups` line once the reaper ran. It read zero for `CapInh`, `CapPrm`, `CapEff`, `CapBnd`, and `CapAmb`, `NoNewPrivs` 1, and `Seccomp` 2, under the 79 system calls that the generator listed for arm64. The reaper logged the services' lines, left no zombie of children that ran as user 0 and as another user, and ended with status 1 when a service with `restart` ended and when a connection limiter was killed (kernel 7.3.9, 2026-12-19).
 
@@ -71,7 +81,7 @@ Each run also runs `govulncheck` on both modules and fails when their code reach
 
 A release holds every command for arm64 and amd64. It also holds `generator-go.mod` and `generator-go.sum`, the module versions that the release was built from. A build with those two files in place of `generator/go.mod` and `generator/go.sum` takes the same versions.
 
-`generator/init-system-calls/` holds what the generator prints for the init, the reaper, the connection limiter, and the outbound proxy on each architecture: the list of `go-operations`, and the `allowed_syscalls` entry that `allowed-syscalls` derives from it. The init's files lie in the directory itself and each other command's in a directory of its name. Each run writes the files again after the module update and fails with their diff when one changed. A module update that changes the generator's output therefore shows in the run. After a change to one of the four commands, these commands write the files again:
+`generator/init-system-calls/` holds what the generator prints for the init, the reaper, the connection limiter, and the outbound proxy on each architecture: the list of `go-operations` in a `.list` file, and the `allowed_syscalls` entry that `allowed-syscalls` derives from it in a `.json` file. The init's files lie in the directory itself and each other command's in a directory of its name. Each run writes the files again after the module update and fails with their diff when one changed. A module update that changes the generator's output therefore shows in the run. After a change to one of the four commands, these commands write the files again:
 
 ```
 export CGO_ENABLED=0
@@ -79,7 +89,7 @@ export CGO_ENABLED=0
 for command in . reaper connection-limiter outbound-proxy; do
   for architecture in arm64 amd64; do
     (cd init && GOARCH=$architecture ../build/go-operations ./$command > ../generator/init-system-calls/$command/$architecture.list)
-    build/allowed-syscalls $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.toml
+    build/allowed-syscalls $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.json
   done
 done
 ```

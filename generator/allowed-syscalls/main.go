@@ -1,12 +1,13 @@
 //go:generate go run generate.go
 
 // The allowed-syscalls command turns lists of system calls into the allowed_syscalls entry of a service,
-// as TOML on standard output, with names resolved for the architecture in the first argument. A "libc"
-// line takes the system calls of that function's "row" line, which a libc-table file gives.
+// as a JSON object on standard output, with names resolved to the numbers of the architecture in the first
+// argument. A "libc" line takes the system calls of that function's "row" line, which a libc-table file gives.
 package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"sort"
@@ -26,26 +27,16 @@ func run(architecture string, listPaths []string) error {
 	rows, libcFunctions := map[string][]string{}, map[string]string{}
 	// A weak function takes a row only when a table has one.
 	weakFunctions := map[string]bool{}
-	// A label is the name a list gave a number, or "number N" while no list has named it.
-	labels := map[int64]string{}
+	allowed := map[int64]bool{}
 	add := func(path, numberOrName string) error {
-		label := strings.ToLower(strings.TrimPrefix(numberOrName, "SYS_"))
-		number, known := architectureNumbers[label]
+		number, known := architectureNumbers[strings.ToLower(strings.TrimPrefix(numberOrName, "SYS_"))]
 		if parsed, err := strconv.ParseInt(numberOrName, 10, 32); err == nil {
-			number, known, label = parsed, true, "number "+numberOrName
-			// Two names can share a number, as fstatat and newfstatat do, and the first in order labels it.
-			for name, named := range architectureNumbers {
-				if named == parsed && (strings.HasPrefix(label, "number ") || name < label) {
-					label = name
-				}
-			}
+			number, known = parsed, true
 		}
 		if !known {
 			return fmt.Errorf("%s: %s has no system call named %s", path, architecture, numberOrName)
 		}
-		if earlier, listed := labels[number]; !listed || strings.HasPrefix(earlier, "number ") {
-			labels[number] = label
-		}
+		allowed[number] = true
 		return nil
 	}
 	for _, path := range listPaths {
@@ -115,19 +106,20 @@ func run(architecture string, listPaths []string) error {
 		}
 		pending = next
 	}
-	if len(labels) == 0 {
+	if len(allowed) == 0 {
 		return fmt.Errorf("the lists hold no system call")
 	}
-	sorted := make([]int64, 0, len(labels))
-	for number := range labels {
+	sorted := make([]int64, 0, len(allowed))
+	for number := range allowed {
 		sorted = append(sorted, number)
 	}
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
-	fmt.Printf("# System call numbers of %s.\nallowed_syscalls = [\n", architecture)
-	for _, number := range sorted {
-		fmt.Printf("  %d, # %s\n", number, labels[number])
+	// The object holds the one member that the init reads, so a configuration takes it as it is.
+	encoded, err := json.MarshalIndent(map[string][]int64{"allowed_syscalls": sorted}, "", "  ")
+	if err != nil {
+		return err
 	}
-	fmt.Println("]")
+	fmt.Println(string(encoded))
 	return nil
 }
 
