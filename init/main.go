@@ -431,7 +431,7 @@ func verify(pid int, s service, cgroup string, launched bool, networkNamespace *
 			}
 		}
 		status, err := os.ReadFile(process + "/status")
-		if err != nil {
+		if err != nil || strings.Contains(string(status), "\nState:\tZ ") {
 			return nil
 		}
 		if s.confinement != (confinement{}) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
