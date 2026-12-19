@@ -24,6 +24,7 @@ var (
 	declaration  = regexp.MustCompile(`^declare .*?` + namePattern + `\(`)
 	global       = regexp.MustCompile(`^` + namePattern + ` = `)
 	symbol       = regexp.MustCompile(namePattern)
+	triple       = regexp.MustCompile(`^target triple = "([^-"]+)`)
 	numberedCall = regexp.MustCompile(`@(?:` + numberedFunctions + `)\(i64 (?:noundef )?(-?\d+|[^,)]+)`)
 	// The second string of an inline assembly call holds its constraints, and its arguments follow.
 	assemblyCall = regexp.MustCompile(`asm (?:\w+ )*"((?:[^"\\]|\\.)*)", "([^"]*)"\((.*)\)`)
@@ -39,11 +40,12 @@ type body struct {
 	operations []string
 }
 
-// A Program holds what Load read.
+// A Program holds what Load read. Its Architecture is the first part of the IR files' target triple.
 type Program struct {
-	bodies     map[string]*body
-	isFunction map[string]bool
-	isDeclared map[string]bool
+	bodies       map[string]*body
+	isFunction   map[string]bool
+	isDeclared   map[string]bool
+	Architecture string
 }
 
 func unquoted(name string) string {
@@ -73,7 +75,9 @@ func Load(paths []string) (*Program, error) {
 				}
 				continue
 			}
-			if match := definition.FindStringSubmatch(line); match != nil {
+			if match := triple.FindStringSubmatch(line); match != nil {
+				program.Architecture = match[1]
+			} else if match := definition.FindStringSubmatch(line); match != nil {
 				currentName, current = unquoted(match[1]), &body{}
 				program.bodies[currentName], program.isFunction[currentName] = current, true
 			} else if match := declaration.FindStringSubmatch(line); match != nil {
@@ -166,6 +170,16 @@ func scan(into *body, name, line string) {
 // Defines reports whether a file gives the function a body.
 func (program *Program) Defines(function string) bool {
 	return program.isFunction[function]
+}
+
+// Functions returns the sorted names of each defined function, alias, and assembly global.
+func (program *Program) Functions() []string {
+	names := make([]string, 0, len(program.isFunction))
+	for name := range program.isFunction {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // Operations returns the sorted list lines that root reaches and the count of reachable functions and

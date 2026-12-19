@@ -1,0 +1,43 @@
+// The libc-table command prints a "row" line for each function of a libc's LLVM IR and assembly files:
+// the function's name, the numbers of the system calls it reaches, a "needs:" field for each function the
+// files only declare, and "unresolved" when it reaches a system call with a variable number.
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"confined/generator/llvmir"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: libc-table <file.ll or file.s>...")
+		os.Exit(2)
+	}
+	program, err := llvmir.Load(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "libc-table:", err)
+		os.Exit(1)
+	}
+	fmt.Println("architecture", program.Architecture)
+	for _, name := range program.Functions() {
+		fields := []string{"row", name}
+		lines, _ := program.Operations(name)
+		isUnresolved := false
+		for _, line := range lines {
+			if number, isSyscall := strings.CutPrefix(line, "syscall "); isSyscall {
+				fields = append(fields, number)
+			} else if declared, isDeclared := strings.CutPrefix(line, "libc "); isDeclared {
+				fields = append(fields, "needs:"+declared)
+			} else {
+				isUnresolved = true
+			}
+		}
+		if isUnresolved {
+			fields = append(fields, "unresolved")
+		}
+		fmt.Println(strings.Join(fields, " "))
+	}
+}
