@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -26,11 +28,17 @@ type mountStep struct {
 	filesystem
 }
 
+type partitionStep struct {
+	GPTName string `json:"gpt_name"`
+	filesystem
+}
+
 // A step sets exactly one of its actions.
 type step struct {
-	Mount   *mountStep `json:"mount"`
-	Run     []string   `json:"run"`
-	Seconds *int       `json:"seconds"`
+	Mount     *mountStep     `json:"mount"`
+	Partition *partitionStep `json:"partition"`
+	Run       []string       `json:"run"`
+	Seconds   *int           `json:"seconds"`
 }
 
 type configuration struct {
@@ -125,6 +133,23 @@ func mount(source string, onto filesystem) error {
 	return syscall.Mount(source, onto.Target, onto.Type, flags, onto.Options)
 }
 
+// partitionDevice reads the kernel's own list of block devices, so it needs no udev.
+func partitionDevice(name string, deadline time.Time) (string, error) {
+	for {
+		entries, _ := filepath.Glob("/sys/class/block/*/uevent")
+		for _, entry := range entries {
+			content, _ := os.ReadFile(entry)
+			if strings.Contains("\n"+string(content), "\nPARTNAME="+name+"\n") {
+				return "/dev/" + filepath.Base(filepath.Dir(entry)), nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("no partition named %q appeared", name)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 func perform(index int, s step) error {
 	seconds := 90
 	if s.Seconds != nil {
@@ -134,6 +159,12 @@ func perform(index int, s step) error {
 	switch {
 	case s.Mount != nil:
 		return mount(s.Mount.Source, s.Mount.filesystem)
+	case s.Partition != nil:
+		device, err := partitionDevice(s.Partition.GPTName, deadline)
+		if err != nil {
+			return err
+		}
+		return mount(device, s.Partition.filesystem)
 	case len(s.Run) > 0:
 		pid, done, err := start(s.Run[0], s.Run)
 		if err != nil {
