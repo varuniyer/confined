@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"os/exec"
+	"regexp"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -57,5 +59,41 @@ func TestStepInheritsUmask022(t *testing.T) {
 	}
 	if mode := made.Mode().Perm(); mode != 0o644 {
 		t.Errorf("a step under umask 0 at the init's start made a file with mode %o", mode)
+	}
+}
+
+// launchedStatus returns /proc/self/status of a cat that the launch image of the test binary becomes.
+func launchedStatus(t *testing.T, settings string) string {
+	launched := exec.Command(os.Args[0], "launch", settings, "/bin/cat", "/proc/self/status")
+	launched.Env = []string{"RUN_AS_INIT=1"}
+	launched.Stderr = os.Stderr
+	status, err := launched.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(status)
+}
+
+func TestLaunchWithIdsEmptiesEveryCapabilitySet(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("taking ids takes user 0")
+	}
+	status := launchedStatus(t, `{"user_id": 1001, "group_id": 1002}`)
+	for _, line := range []string{"Uid:\t1001\t1001\t1001\t1001", "Gid:\t1002\t1002\t1002\t1002", "CapInh:\t0000000000000000", "CapPrm:\t0000000000000000",
+		"CapEff:\t0000000000000000", "CapBnd:\t0000000000000000", "CapAmb:\t0000000000000000", "NoNewPrivs:\t1"} {
+		if !strings.Contains(status, "\n"+line+"\n") {
+			t.Errorf("the status of a launch with ids lacks the line %q", line)
+		}
+	}
+}
+
+func TestLaunchWithoutIdsKeepsTheBoundingSet(t *testing.T) {
+	own, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := regexp.MustCompile(`\nCapBnd:\t[0-9a-f]+\n`)
+	if launched, kept := line.FindString(launchedStatus(t, `{}`)), line.FindString(string(own)); launched != kept {
+		t.Errorf("a launch without ids runs with %q and the test with %q", launched, kept)
 	}
 }

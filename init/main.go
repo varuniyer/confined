@@ -60,7 +60,7 @@ type confinement struct {
 	BindTCPPorts    *[]int `json:"bind_tcp_ports"`
 }
 
-// ids name the user and the group that a process runs as, with no supplementary group.
+// ids name the user and the group that a process runs as, with its supplementary groups and capability sets empty.
 type ids struct {
 	UserID  *int `json:"user_id"`
 	GroupID *int `json:"group_id"`
@@ -69,20 +69,6 @@ type ids struct {
 // named reports whether the ids name both a user and a group greater than 0.
 func (i ids) named() bool {
 	return i.UserID != nil && i.GroupID != nil && *i.UserID > 0 && *i.GroupID > 0
-}
-
-// take gives the user and the group to every thread of the process.
-func (i ids) take() error {
-	if err := syscall.Setgroups(nil); err != nil {
-		return fmt.Errorf("setgroups: %w", err)
-	}
-	if err := syscall.Setresgid(*i.GroupID, *i.GroupID, *i.GroupID); err != nil {
-		return fmt.Errorf("setresgid: %w", err)
-	}
-	if err := syscall.Setresuid(*i.UserID, *i.UserID, *i.UserID); err != nil {
-		return fmt.Errorf("setresuid: %w", err)
-	}
-	return nil
 }
 
 // launchSettings is what the init passes to its launch image: the ids to take, the confinement to apply,
@@ -354,8 +340,30 @@ func launch(c launchSettings, command []string) error {
 	}
 	// The ids follow setns, which takes CAP_SYS_ADMIN, and precede the filter, which the service keeps.
 	if c.UserID != nil {
-		if err := c.ids.take(); err != nil {
-			return err
+		// The prctl call is PR_CAPBSET_DROP, which takes CAP_SETPCAP, so the bounding set goes before the
+		// ids. It fails with EINVAL past the kernel's last capability.
+		for capability := uintptr(0); ; capability++ {
+			if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 24, capability, 0); errno == syscall.EINVAL {
+				break
+			} else if errno != 0 {
+				return fmt.Errorf("dropping capability %d from the bounding set: %w", capability, errno)
+			}
+		}
+		if err := syscall.Setgroups(nil); err != nil {
+			return fmt.Errorf("setgroups: %w", err)
+		}
+		if err := syscall.Setresgid(*c.GroupID, *c.GroupID, *c.GroupID); err != nil {
+			return fmt.Errorf("setresgid: %w", err)
+		}
+		// The kernel empties the effective, permitted, and ambient sets when the user changes from 0.
+		if err := syscall.Setresuid(*c.UserID, *c.UserID, *c.UserID); err != nil {
+			return fmt.Errorf("setresuid: %w", err)
+		}
+		// The header names version 3 of the sets and the calling thread, and the zeroed data empties the
+		// inheritable set, which the change of user keeps.
+		header, sets := [2]uint32{0x20080522, 0}, [6]uint32{}
+		if _, _, errno := syscall.RawSyscall(syscall.SYS_CAPSET, uintptr(unsafe.Pointer(&header)), uintptr(unsafe.Pointer(&sets)), 0); errno != 0 {
+			return fmt.Errorf("capset: %w", errno)
 		}
 	}
 	// PR_SET_NO_NEW_PRIVS lets a thread without CAP_SYS_ADMIN restrict itself with Landlock and seccomp.
@@ -439,6 +447,11 @@ func verify(pid int, s service, cgroup string, launched bool, networkNamespace *
 			for line, id := range map[string]int{"Uid": *s.UserID, "Gid": *s.GroupID} {
 				if !strings.Contains(string(status), fmt.Sprintf("\n%s:\t%d\t%d\t%d\t%d\n", line, id, id, id, id)) {
 					return fmt.Errorf("%s runs with another %s than %d", s.Name, line, id)
+				}
+			}
+			for _, set := range []string{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"} {
+				if !strings.Contains(string(status), "\n"+set+":\t0000000000000000\n") {
+					return fmt.Errorf("%s runs with capabilities in %s", s.Name, set)
 				}
 			}
 		}
@@ -856,29 +869,8 @@ func main() {
 	if err == nil && logOutput != os.Stderr {
 		err = syscall.Dup3(int(logOutput.Fd()), 2, 0)
 	}
-	// The prctl call is PR_CAPBSET_DROP, which fails with EINVAL past the kernel's last capability.
-	for capability := uintptr(0); err == nil; capability++ {
-		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 24, capability, 0); errno == syscall.EINVAL {
-			break
-		} else if errno != 0 {
-			err = fmt.Errorf("dropping capability %d from the bounding set: %w", capability, errno)
-		}
-	}
-	// The kernel empties the effective and permitted sets when the user changes from 0, so the bounding
-	// set goes first, while CAP_SETPCAP is held.
 	if err == nil {
-		err = loaded.DropPrivileges.ids.take()
-	}
-	if err == nil {
-		// The header names version 3 of the sets and the calling thread. The zeroed data empties the
-		// effective, permitted, and inheritable sets, and the kernel empties the ambient set with them.
-		header, sets := [2]uint32{0x20080522, 0}, [6]uint32{}
-		if _, _, errno := syscall.RawSyscall(syscall.SYS_CAPSET, uintptr(unsafe.Pointer(&header)), uintptr(unsafe.Pointer(&sets)), 0); errno != 0 {
-			err = fmt.Errorf("capset: %w", errno)
-		}
-	}
-	if err == nil {
-		err = launch(launchSettings{confinement: loaded.DropPrivileges.confinement}, command)
+		err = launch(launchSettings{ids: loaded.DropPrivileges.ids, confinement: loaded.DropPrivileges.confinement}, command)
 	}
 	logLine("failed", err.Error())
 	stop(syscall.LINUX_REBOOT_CMD_RESTART)
