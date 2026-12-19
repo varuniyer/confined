@@ -1,5 +1,6 @@
-// The go-operations command prints the system calls and ioctl requests that a Go program's main
-// function can reach. A call whose number is a variable at its call site counts as unresolved.
+// The go-operations command prints the system calls and ioctl requests that a Go program's main function
+// can reach and the system calls that the runtime's assembly defines, as the "syscall", "ioctl", and
+// "unresolved" lines that allowed-syscalls reads. A number that is a variable at its call is unresolved.
 package main
 
 import (
@@ -8,6 +9,7 @@ import (
 	"go/types"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/callgraph/rta"
@@ -64,6 +66,7 @@ func main() {
 	}
 
 	syscalls, requests, unresolved := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	var lines []string
 	reachable := rta.Analyze(roots, false).Reachable
 	for function := range reachable {
 		for _, block := range function.Blocks {
@@ -97,7 +100,7 @@ func main() {
 					syscalls[name] = true
 					if name == "SYS_IOCTL" && len(arguments) > 2 {
 						if request, isConstant := arguments[2].(*ssa.Const); isConstant {
-							requests[strings.Join(requestNames[request.Int64()], "|")+fmt.Sprintf(" (%#x)", request.Int64())] = true
+							requests[fmt.Sprintf("%#x ", request.Int64())+strings.Join(requestNames[request.Int64()], "|")] = true
 						} else {
 							unresolved["ioctl request in "+function.String()] = true
 						}
@@ -106,16 +109,30 @@ func main() {
 			}
 		}
 	}
-	fmt.Printf("reachable functions: %d\n", len(reachable))
-	for _, group := range []struct {
-		title string
-		items map[string]bool
-	}{{"system calls", syscalls}, {"ioctl requests", requests}, {"unresolved", unresolved}} {
-		names := make([]string, 0, len(group.items))
-		for name := range group.items {
-			names = append(names, name)
+	// The runtime makes its own system calls from assembly, which defines each number it uses.
+	packages.Visit(loaded, nil, func(visited *packages.Package) {
+		for _, path := range visited.OtherFiles {
+			content, err := os.ReadFile(path)
+			if visited.PkgPath != "runtime" || err != nil {
+				continue
+			}
+			for _, line := range strings.Split(string(content), "\n") {
+				if fields := strings.Fields(line); len(fields) == 3 && fields[0] == "#define" && strings.HasPrefix(fields[1], "SYS_") {
+					name := fields[2]
+					if number, err := strconv.ParseInt(fields[2], 10, 64); err == nil && syscallNames[number] != "" {
+						name = syscallNames[number]
+					}
+					syscalls[name] = true
+				}
+			}
 		}
-		sort.Strings(names)
-		fmt.Printf("%s (%d): %s\n", group.title, len(names), strings.Join(names, " "))
+	})
+	fmt.Fprintf(os.Stderr, "reachable functions: %d\n", len(reachable))
+	for prefix, items := range map[string]map[string]bool{"syscall": syscalls, "ioctl": requests, "unresolved": unresolved} {
+		for item := range items {
+			lines = append(lines, prefix+" "+item)
+		}
 	}
+	sort.Strings(lines)
+	fmt.Println(strings.Join(lines, "\n"))
 }
