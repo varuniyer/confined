@@ -660,6 +660,11 @@ func main() {
 		decoder.DisallowUnknownFields()
 		err = decoder.Decode(&loaded)
 	}
+	for _, s := range loaded.Services {
+		if err == nil && loaded.DropPrivileges != nil && s.EverySeconds != nil {
+			err = fmt.Errorf("%s: every_seconds needs an init that keeps its privileges", s.Name)
+		}
+	}
 	first, _ := strconv.Atoi(os.Getenv("CONFINED_STEP"))
 	for index := first; err == nil && index < len(loaded.Steps); index++ {
 		if err = perform(index, loaded.Steps[index]); err != nil {
