@@ -12,9 +12,9 @@ import (
 	"strings"
 )
 
-// libc's syscall and musl's __syscall_cp, with the two functions that __syscall_cp calls, take a system
-// call's number as their first argument, so each call of one gives the number that its body leaves variable.
-const numberedFunctions = `syscall|__syscall_cp|__syscall_cp_c|sccp`
+// libc's syscall and musl's __syscall_cp and __setxid take a system call's number as their first argument,
+// and pass it to the functions after them here, so each call gives the number that their bodies leave variable.
+const numberedFunctions = `syscall|__syscall_cp|__setxid|__syscall_cp_c|sccp|do_setxid`
 
 // An IR name is plain or, with other characters, quoted.
 const namePattern = `@("[^"]+"|[\w.$-]+)`
@@ -25,7 +25,7 @@ var (
 	global       = regexp.MustCompile(`^` + namePattern + ` = `)
 	symbol       = regexp.MustCompile(namePattern)
 	triple       = regexp.MustCompile(`^target triple = "([^-"]+)`)
-	numberedCall = regexp.MustCompile(`@(?:` + numberedFunctions + `)\(i64 (?:noundef )?(-?\d+|[^,)]+)`)
+	numberedCall = regexp.MustCompile(`@(?:` + numberedFunctions + `)\(i\d+ (?:noundef )?(-?\d+|[^,)]+)`)
 	// The second string of an inline assembly call holds its constraints, and its arguments follow.
 	assemblyCall = regexp.MustCompile(`asm (?:\w+ )*"((?:[^"\\]|\\.)*)", "([^"]*)"\((.*)\)`)
 	// rustix passes the number as a pointer that it makes from an integer constant.
