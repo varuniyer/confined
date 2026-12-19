@@ -60,6 +60,13 @@ type confinement struct {
 	BindTCPPorts    *[]int `json:"bind_tcp_ports"`
 }
 
+// launchSettings is what the init passes to its launch image: the confinement to apply and the number of
+// the descriptor that holds the network namespace to join.
+type launchSettings struct {
+	confinement
+	NetworkNamespaceDescriptor *int `json:"network_namespace_descriptor"`
+}
+
 // The connection limiter holds the TCP socket at Address, and the service gets a Unix socket in its place.
 type limitedListen struct {
 	Address              string   `json:"address"`
@@ -68,6 +75,13 @@ type limitedListen struct {
 	OpenConnections      int      `json:"open_connections"`
 	BlockSeconds         int      `json:"block_seconds"`
 	ProxyProtocol        bool     `json:"proxy_protocol"`
+}
+
+// A service with a private network runs in a network namespace that holds a loopback interface alone. An
+// outbound proxy outside the namespace listens on ProxyPort of that loopback.
+type privateNetwork struct {
+	ProxyPort    *int     `json:"proxy_port"`
+	Destinations []string `json:"destinations"`
 }
 
 // The init restarts the machine when a started service runs under an SELinux context other than the one
@@ -83,7 +97,8 @@ type service struct {
 	EverySeconds  *int            `json:"every_seconds"`
 	MemoryMax     *string         `json:"memory_max"`
 	confinement
-	SELinuxContext *string `json:"selinux_context"`
+	SELinuxContext *string         `json:"selinux_context"`
+	PrivateNetwork *privateNetwork `json:"private_network"`
 }
 
 type configuration struct {
@@ -270,11 +285,17 @@ func perform(index int, s step) error {
 // launch runs in a second image of the init. It confines its own thread, which the exec turns into the
 // service's only thread, so the filter always admits execve.
 func launch(encoded string, command []string) error {
-	var c confinement
+	var c launchSettings
 	if err := json.Unmarshal([]byte(encoded), &c); err != nil {
 		return err
 	}
 	runtime.LockOSThread()
+	if c.NetworkNamespaceDescriptor != nil {
+		if _, _, errno := syscall.RawSyscall(syscall.SYS_SETNS, uintptr(*c.NetworkNamespaceDescriptor), syscall.CLONE_NEWNET, 0); errno != 0 {
+			return fmt.Errorf("setns: %w", errno)
+		}
+		syscall.Close(*c.NetworkNamespaceDescriptor)
+	}
 	// PR_SET_NO_NEW_PRIVS lets a thread without CAP_SYS_ADMIN restrict itself with Landlock and seccomp.
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 {
 		return errno
@@ -337,10 +358,10 @@ func launch(encoded string, command []string) error {
 
 // verify compares what the kernel reports of a started service with its configuration, so it catches a
 // confinement that the init failed to apply. A service that ended before the comparison passes.
-func verify(pid int, s service, cgroup string) error {
+func verify(pid int, s service, cgroup string, launched bool, networkNamespace *os.File) error {
 	process := "/proc/" + strconv.Itoa(pid)
 	own, _ := os.Readlink("/proc/self/exe")
-	for deadline := time.Now().Add(5 * time.Second); s.confinement != (confinement{}); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); launched; time.Sleep(10 * time.Millisecond) {
 		// The launch image of the init becomes the service at its exec.
 		if running, err := os.Readlink(process + "/exe"); err != nil || running != own {
 			break
@@ -364,12 +385,31 @@ func verify(pid int, s service, cgroup string) error {
 			return fmt.Errorf("%s runs in cgroup %q", s.Name, membership)
 		}
 	}
+	if networkNamespace != nil {
+		expected, _ := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(networkNamespace.Fd())))
+		if running, err := os.Readlink(process + "/ns/net"); err == nil && running != expected {
+			return fmt.Errorf("%s runs in network namespace %s", s.Name, running)
+		}
+	}
 	if content, err := os.ReadFile(process + "/attr/current"); err == nil && s.SELinuxContext != nil {
 		if context := strings.TrimRight(string(content), "\x00\n"); context != *s.SELinuxContext {
 			return fmt.Errorf("%s runs as %q", s.Name, context)
 		}
 	}
 	return nil
+}
+
+// keepRunning starts a helper of a service again five seconds after each time it ends.
+func keepRunning(name string, command []string, file *os.File, cgroup string) {
+	for {
+		_, done, err := start(name, command, nil, []*os.File{file}, &cgroup)
+		if err != nil {
+			logLine(name, err.Error())
+		} else {
+			<-done
+		}
+		time.Sleep(5 * time.Second)
+	}
 }
 
 // supervise sends to started once, after the first start, or after the first run of a service with Wait.
@@ -430,27 +470,66 @@ func supervise(s service, started chan<- error) {
 		}
 		command := append([]string{filepath.Join(filepath.Dir(own), "connection-limiter"), socketPath, strconv.Itoa(limited.ConnectionsPerMinute),
 			strconv.Itoa(limited.OpenConnections), strconv.Itoa(limited.BlockSeconds), format}, limited.Sources...)
-		go func() {
-			for {
-				_, done, err := start(s.Name+"-limiter", command, nil, []*os.File{tcpFile}, &limiterCgroup)
-				if err != nil {
-					logLine(s.Name, err.Error())
-				} else {
-					<-done
-				}
-				time.Sleep(5 * time.Second)
-			}
-		}()
+		go keepRunning(s.Name+"-limiter", command, tcpFile, limiterCgroup)
 	}
+	var networkNamespace *os.File
+	var networkNamespaceDescriptor *int
+	if s.PrivateNetwork != nil {
+		namespaceMade := make(chan error, 1)
+		var proxyListener *os.File
+		// The goroutine's thread enters the new namespace and ends with the goroutine, which never unlocks it.
+		go func() {
+			runtime.LockOSThread()
+			err := syscall.Unshare(syscall.CLONE_NEWNET)
+			var socket int
+			if err == nil {
+				socket, err = syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+			}
+			if err == nil {
+				// The request is an ifreq that names lo and sets IFF_UP, for SIOCSIFFLAGS.
+				request := [40]byte{'l', 'o', 16: 1}
+				if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(socket), syscall.SIOCSIFFLAGS, uintptr(unsafe.Pointer(&request))); errno != 0 {
+					err = errno
+				}
+			}
+			if err == nil {
+				networkNamespace, err = os.Open("/proc/thread-self/ns/net")
+			}
+			if err == nil && s.PrivateNetwork.ProxyPort != nil {
+				if err = syscall.Bind(socket, &syscall.SockaddrInet4{Port: *s.PrivateNetwork.ProxyPort, Addr: [4]byte{127, 0, 0, 1}}); err == nil {
+					err = syscall.Listen(socket, syscall.SOMAXCONN)
+				}
+				proxyListener = os.NewFile(uintptr(socket), "proxy listener")
+			} else {
+				syscall.Close(socket)
+			}
+			namespaceMade <- err
+		}()
+		own, err := os.Executable()
+		if failure := <-namespaceMade; failure != nil {
+			err = failure
+		}
+		if err != nil {
+			started <- fmt.Errorf("%s: private network: %w", s.Name, err)
+			return
+		}
+		if proxyListener != nil {
+			go keepRunning(s.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, s.PrivateNetwork.Destinations...), proxyListener, cgroup+"-proxy")
+		}
+		files = append(files, networkNamespace)
+		last := 2 + len(files)
+		networkNamespaceDescriptor = &last
+	}
+	launched := s.confinement != (confinement{}) || networkNamespace != nil
 	for first := true; ; first = false {
 		command := s.Command
-		if s.confinement != (confinement{}) {
-			encoded, _ := json.Marshal(s.confinement)
+		if launched {
+			encoded, _ := json.Marshal(launchSettings{s.confinement, networkNamespaceDescriptor})
 			command = append([]string{"/proc/self/exe", "launch", string(encoded)}, command...)
 		}
 		pid, done, err := start(s.Name, command, s.Environment, files, &cgroup)
 		if err == nil {
-			if mismatch := verify(pid, s, cgroup); mismatch != nil {
+			if mismatch := verify(pid, s, cgroup, launched, networkNamespace); mismatch != nil {
 				logLine("failed", mismatch.Error())
 				syscall.Kill(os.Getpid(), syscall.SIGTERM)
 			}
