@@ -1,0 +1,82 @@
+// The outbound-proxy command is an HTTP CONNECT proxy on the listener of file descriptor 3. It connects
+// to the destinations named in its arguments alone, as host:port, and only at a public address, whatever
+// a destination's name resolves to.
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"slices"
+	"time"
+)
+
+// The request line, the name lookup, and the connect each get this long.
+const stepTimeout = 10 * time.Second
+
+func main() {
+	listener, err := net.FileListener(os.NewFile(3, "listener"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "outbound-proxy:", err)
+		os.Exit(2)
+	}
+	for {
+		accepted, err := listener.Accept()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "outbound-proxy:", err)
+			os.Exit(1)
+		}
+		go func() {
+			defer accepted.Close()
+			accepted.SetReadDeadline(time.Now().Add(stepTimeout))
+			buffered := bufio.NewReader(accepted)
+			request, err := http.ReadRequest(buffered)
+			if err == nil && request.Method != http.MethodConnect {
+				err = fmt.Errorf("%s is not CONNECT", request.Method)
+			}
+			var destination net.Conn
+			var addresses []netip.Addr
+			var port string
+			if err == nil && !slices.Contains(os.Args[1:], request.Host) {
+				err = fmt.Errorf("%s is not an allowed destination", request.Host)
+			}
+			if err == nil {
+				var host string
+				if host, port, err = net.SplitHostPort(request.Host); err == nil {
+					lookup, cancel := context.WithTimeout(context.Background(), stepTimeout)
+					addresses, err = net.DefaultResolver.LookupNetIP(lookup, "ip4", host)
+					cancel()
+				}
+			}
+			if err == nil {
+				publicIndex := slices.IndexFunc(addresses, func(address netip.Addr) bool {
+					return address.IsGlobalUnicast() && !address.IsPrivate()
+				})
+				if publicIndex < 0 {
+					err = fmt.Errorf("%s has no public address", request.Host)
+				} else {
+					destination, err = net.DialTimeout("tcp4", net.JoinHostPort(addresses[publicIndex].String(), port), stepTimeout)
+				}
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "refused:", err)
+				io.WriteString(accepted, "HTTP/1.1 403 Forbidden\r\n\r\n")
+				return
+			}
+			defer destination.Close()
+			accepted.SetReadDeadline(time.Time{})
+			io.WriteString(accepted, "HTTP/1.1 200 Connection established\r\n\r\n")
+			go func() {
+				io.Copy(destination, buffered)
+				destination.(*net.TCPConn).CloseWrite()
+			}()
+			io.Copy(accepted, destination)
+			accepted.(*net.TCPConn).CloseWrite()
+		}()
+	}
+}
