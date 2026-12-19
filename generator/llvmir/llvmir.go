@@ -28,7 +28,8 @@ var (
 	numberedCall = regexp.MustCompile(`@(?:` + numberedFunctions + `)\(i64 (?:noundef )?(-?\d+|[^,)]+)`)
 	// The second string of an inline assembly call holds its constraints, and its arguments follow.
 	assemblyCall = regexp.MustCompile(`asm (?:\w+ )*"((?:[^"\\]|\\.)*)", "([^"]*)"\((.*)\)`)
-	integer      = regexp.MustCompile(`^i\d+ (?:noundef )?(-?\d+)$`)
+	// rustix passes the number as a pointer that it makes from an integer constant.
+	integer = regexp.MustCompile(`^(?:i\d+ (?:noundef )?(-?\d+)|ptr (?:\w+ )*inttoptr \(i64 (\d+) to ptr\))$`)
 	// An assembly file names its functions with .global and loads a system call's number into x8.
 	assemblyGlobal = regexp.MustCompile(`^\s*\.globa?l\s+(\S+)`)
 	assemblyNumber = regexp.MustCompile(`^\s*mov\s+x8,\s*#?(\d+)`)
@@ -155,7 +156,8 @@ func scan(into *body, name, line string) {
 		}
 		if (constraint == "{x8}" || constraint == "{ax}" || constraint == "{rax}") && position < len(arguments) {
 			if value := integer.FindStringSubmatch(arguments[position]); value != nil {
-				number = &value[1]
+				constant := value[1] + value[2]
+				number = &constant
 			}
 		}
 		position++
