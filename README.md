@@ -2,7 +2,7 @@
 
 confined is an init program that confines the services it starts, and a generator that derives each service's confinement. The d stands for daemon.
 
-- `init/` holds the init, which runs as PID 1. It performs the steps of `/etc/confined.json` in order, then starts and watches the services. It imports only Go's standard library, and `init/go.mod` lists no requirement. `init/dhcp-client/` holds the DHCP client it starts for the network. `init/reaper/` holds the command that takes its place under `drop_privileges`.
+- `init/` holds the init, which runs as PID 1. It performs the steps of `/etc/confined.json` in order, then starts and watches the services. That file is JSON written by hand, which the init reads with the standard library's decoder. It imports only Go's standard library, and `init/go.mod` lists no requirement. `init/dhcp-client/` holds the DHCP client it starts for the network. `init/reaper/` holds the command that takes its place under `drop_privileges`.
 - `generator/` holds the generator, which derives the most constrained settings and SELinux policy under which a given program still does its work. It is a Go module of its own, because it reads programs through `golang.org/x/tools`.
 
 For each program the generator reads the source, finds every operation the program can perform on the kernel, and writes the program's confinement: the settings the init applies when it starts the service, and an SELinux module (`.te` and `.fc`). A small configuration for each program supplies the facts its source does not hold: the path of its binary, its directories and what each is for, its ports, and any feature the binary contains that the program should be denied.
@@ -59,7 +59,7 @@ allowed-syscalls arm64 reaper.list
 }
 ```
 
-Each number's name stands in the `.list` file that `go-operations` printed. An empty `connect_tcp_ports` or `bind_tcp_ports` list in the table also keeps the reaper from TCP.
+The `.list` file that `go-operations` printed holds each call under the name that the program's source gives it. An empty `connect_tcp_ports` or `bind_tcp_ports` list in the table also keeps the reaper from TCP.
 
 In a rootless Podman container whose PID 1 was the init, `/proc/1/status` read the table's ids on the `Uid` and `Gid` lines and an empty `Groups` line once the reaper ran. It read zero for `CapInh`, `CapPrm`, `CapEff`, `CapBnd`, and `CapAmb`, `NoNewPrivs` 1, and `Seccomp` 2, under the 79 system calls that the generator listed for arm64. The reaper logged the services' lines, left no zombie of children that ran as user 0 and as another user, and ended with status 1 when a service with `restart` ended and when a connection limiter was killed (kernel 7.3.9, 2026-12-19).
 
