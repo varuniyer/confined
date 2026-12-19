@@ -52,19 +52,30 @@ type step struct {
 	Seconds    *int            `json:"seconds"`
 }
 
+// The connection limiter holds the TCP socket at Address, and the service gets a Unix socket in its place.
+type limitedListen struct {
+	Address              string   `json:"address"`
+	Sources              []string `json:"sources"`
+	ConnectionsPerMinute int      `json:"connections_per_minute"`
+	OpenConnections      int      `json:"open_connections"`
+	BlockSeconds         int      `json:"block_seconds"`
+	ProxyProtocol        bool     `json:"proxy_protocol"`
+}
+
 // A service names its system calls by the numbers of the machine's architecture. The init restarts the
 // machine when a started service runs under an SELinux context other than the one it names.
 type service struct {
-	Name            string   `json:"name"`
-	Command         []string `json:"command"`
-	Environment     []string `json:"environment"`
-	Listen          []string `json:"listen"`
-	Wait            bool     `json:"wait"`
-	Restart         bool     `json:"restart"`
-	EverySeconds    *int     `json:"every_seconds"`
-	MemoryMax       *string  `json:"memory_max"`
-	AllowedSyscalls *[]int   `json:"allowed_syscalls"`
-	SELinuxContext  *string  `json:"selinux_context"`
+	Name            string          `json:"name"`
+	Command         []string        `json:"command"`
+	Environment     []string        `json:"environment"`
+	Listen          []string        `json:"listen"`
+	LimitedListen   []limitedListen `json:"limited_listen"`
+	Wait            bool            `json:"wait"`
+	Restart         bool            `json:"restart"`
+	EverySeconds    *int            `json:"every_seconds"`
+	MemoryMax       *string         `json:"memory_max"`
+	AllowedSyscalls *[]int          `json:"allowed_syscalls"`
+	SELinuxContext  *string         `json:"selinux_context"`
 }
 
 type configuration struct {
@@ -340,6 +351,51 @@ func supervise(s service, started chan<- error) {
 		files = append(files, file)
 	}
 	cgroup := "/sys/fs/cgroup/" + s.Name
+	for index, limited := range s.LimitedListen {
+		socketPath := "/run/confined/" + s.Name + "-" + strconv.Itoa(index) + ".sock"
+		limiterCgroup := cgroup + "-limiter-" + strconv.Itoa(index)
+		own, err := os.Executable()
+		var tcp, unix net.Listener
+		var tcpFile, unixFile *os.File
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(socketPath), 0o700)
+		}
+		if err == nil {
+			os.Remove(socketPath)
+			tcp, err = net.Listen("tcp4", limited.Address)
+		}
+		if err == nil {
+			tcpFile, err = tcp.(*net.TCPListener).File()
+		}
+		if err == nil {
+			unix, err = net.Listen("unix", socketPath)
+		}
+		if err == nil {
+			unixFile, err = unix.(*net.UnixListener).File()
+		}
+		if err != nil {
+			started <- fmt.Errorf("%s: listening on %s: %w", s.Name, limited.Address, err)
+			return
+		}
+		files = append(files, unixFile)
+		format := "plain"
+		if limited.ProxyProtocol {
+			format = "proxy-protocol"
+		}
+		command := append([]string{filepath.Join(filepath.Dir(own), "connection-limiter"), socketPath, strconv.Itoa(limited.ConnectionsPerMinute),
+			strconv.Itoa(limited.OpenConnections), strconv.Itoa(limited.BlockSeconds), format}, limited.Sources...)
+		go func() {
+			for {
+				_, done, err := start(s.Name+"-limiter", command, nil, []*os.File{tcpFile}, &limiterCgroup)
+				if err != nil {
+					logLine(s.Name, err.Error())
+				} else {
+					<-done
+				}
+				time.Sleep(5 * time.Second)
+			}
+		}()
+	}
 	for first := true; ; first = false {
 		command := s.Command
 		if s.AllowedSyscalls != nil {
