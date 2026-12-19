@@ -577,6 +577,12 @@ func stop(rebootCommand int) {
 	os.Exit(1)
 }
 
+// The main goroutine keeps the main thread, so a goroutine that changes its thread's namespace runs on
+// another one and /proc/1 keeps describing the init.
+func init() {
+	runtime.LockOSThread()
+}
+
 func main() {
 	if len(os.Args) > 3 && os.Args[1] == "launch" {
 		fmt.Fprintln(os.Stderr, "launch:", launch(os.Args[2], os.Args[3:]))
