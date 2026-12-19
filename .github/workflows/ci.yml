@@ -27,6 +27,14 @@ jobs:
           for module in $MODULES; do
             (cd $module && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
           done
+      # Every package that a command of the init module compiles in belongs to the standard library or the module.
+      - run: |
+          cd init
+          for architecture in arm64 amd64; do
+            outside=$(GOOS=linux GOARCH=$architecture go list -deps -f '{{if not (or .Standard .Module.Main)}}{{.ImportPath}}{{end}}' ./...)
+            echo "$outside"
+            test -z "$outside"
+          done
       # A changed list shows that a module update changed what the generator prints for the init, the reaper, or a helper.
       - run: |
           (cd generator && go build -o "$RUNNER_TEMP" ./go-operations ./allowed-syscalls)
