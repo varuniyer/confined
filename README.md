@@ -17,6 +17,8 @@ PID 1 reads `/etc/confined.json` whatever its arguments and its environment hold
 
 A `reexec` step executes the init again under the name `reexec`, with the number of the next step as its one argument. The kernel and an initrd's switch-root name the init by its path, so only a `reexec` step gives that name.
 
+In a rootless Podman container, a shell with umask 0 executed the init as PID 1 with the arguments `/etc/other.json` and `no_timer_check`. The init performed the steps of `/etc/confined.json`, and the step after a `reexec` step read `reexec 3` as PID 1's command line. PID 1, each service, and each helper read `Umask` 0022. A service as user 1001 made a file with mode 644 and a directory with mode 755. `/run/confined` kept mode 711, and the limiter's socket kept mode 600 (kernel 7.3.9, 2026-12-19).
+
 ## A service's user and group
 
 A service that names a `user_id` and a `group_id` runs as that user and group, with an empty list of supplementary groups and with every capability set empty, the bounding set included. Both are numbers greater than 0, because the init takes each id as the configuration gives it. A service that names neither runs as user 0 with the capabilities and the bounding set of the init, which the DHCP client needs.
