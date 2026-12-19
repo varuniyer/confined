@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -53,6 +54,7 @@ type service struct {
 	Name         string   `json:"name"`
 	Command      []string `json:"command"`
 	Environment  []string `json:"environment"`
+	Listen       []string `json:"listen"`
 	Wait         bool     `json:"wait"`
 	Restart      bool     `json:"restart"`
 	EverySeconds *int     `json:"every_seconds"`
@@ -105,14 +107,14 @@ func reap() {
 }
 
 // The channel that start returns receives exactly one wait status, from reap.
-func start(name string, command, environment []string) (int, chan syscall.WaitStatus, error) {
+func start(name string, command, environment []string, files []*os.File) (int, chan syscall.WaitStatus, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return 0, nil, err
 	}
 	child := exec.Command(command[0], command[1:]...)
 	child.Env = append([]string{pathAssignment}, environment...)
-	child.Stdout, child.Stderr = writer, writer
+	child.Stdout, child.Stderr, child.ExtraFiles = writer, writer, files
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	done := make(chan syscall.WaitStatus, 1)
 	exitsLock.Lock()
@@ -184,7 +186,7 @@ func perform(index int, s step) error {
 		}
 		return mount(device, s.Partition.filesystem)
 	case len(s.Run) > 0:
-		pid, done, err := start(s.Run[0], s.Run, nil)
+		pid, done, err := start(s.Run[0], s.Run, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -227,8 +229,30 @@ func perform(index int, s step) error {
 
 // supervise sends to started once, after the first start, or after the first run of a service with Wait.
 func supervise(s service, started chan<- error) {
+	var files []*os.File
+	for _, address := range s.Listen {
+		network, port, _ := strings.Cut(address, ":")
+		var file *os.File
+		var err error
+		if network == "udp" {
+			var socket net.PacketConn
+			if socket, err = net.ListenPacket("udp", ":"+port); err == nil {
+				file, err = socket.(*net.UDPConn).File()
+			}
+		} else {
+			var listener net.Listener
+			if listener, err = net.Listen("tcp", ":"+port); err == nil {
+				file, err = listener.(*net.TCPListener).File()
+			}
+		}
+		if err != nil {
+			started <- fmt.Errorf("%s: listening on %s: %w", s.Name, address, err)
+			return
+		}
+		files = append(files, file)
+	}
 	for first := true; ; first = false {
-		_, done, err := start(s.Name, s.Command, s.Environment)
+		_, done, err := start(s.Name, s.Command, s.Environment, files)
 		var status syscall.WaitStatus
 		if err == nil && (s.Wait || !first) {
 			status = <-done
