@@ -17,7 +17,16 @@ The init binds the sockets of a service and of its helpers, places each process 
 
 Each connection limiter and each outbound proxy runs as ids of its own: a `limited_listen` table and a `private_network` table with a `proxy_port` each name a `user_id` and a `group_id`. The init refuses a helper's `user_id` that a service holds, so a service and its helpers reach each other through their sockets alone. The Unix socket between a limiter and its service belongs to the limiter with mode 0600.
 
-In a rootless Podman container whose PID 1 was the init, two services with different ids each read their own id on the `Uid` and `Gid` lines of `/proc/self/status` and an empty `Groups` line. `kill` from one to the other returned "Operation not permitted". Each wrote in its own directory and got "Permission denied" in the other's. A service as user 1001 answered on a passed socket of port 80. A service as user 1001 behind a limiter on port 80 and a proxy answered through the limiter and reached its one allowed destination through the proxy alone. The limiter and the proxy each read their own ids, an empty `Groups` line, `CapEff` zero, and `NoNewPrivs` 1, and `kill` between the service and each helper returned "Operation not permitted" in both directions (kernel 7.3.9, 2026-12-19).
+A `limited_listen` table and a `private_network` table also take `allowed_syscalls`, `connect_tcp_ports`, and `bind_tcp_ports` for their helper, which the generator derives as it derives a service's:
+
+```
+(cd init && go-operations ./connection-limiter) > connection-limiter.list
+allowed-syscalls arm64 connection-limiter.list
+```
+
+An empty `connect_tcp_ports` list keeps a limiter that forwards to a Unix socket from every TCP connection, and a proxy's list holds the ports of its destinations.
+
+In a rootless Podman container whose PID 1 was the init, two services with different ids each read their own id on the `Uid` and `Gid` lines of `/proc/self/status` and an empty `Groups` line. `kill` from one to the other returned "Operation not permitted". Each wrote in its own directory and got "Permission denied" in the other's. A service as user 1001 answered on a passed socket of port 80. A service as user 1001 behind a limiter on port 80 and a proxy answered through the limiter and reached its one allowed destination through the proxy alone. The limiter and the proxy each read their own ids, an empty `Groups` line, `CapEff` zero, and `NoNewPrivs` 1, and `kill` between the service and each helper returned "Operation not permitted" in both directions. With the generator's lists for arm64, 84 system calls for the limiter and 86 for the proxy, each helper read `Seccomp` 2 and the same connections passed (kernel 7.3.9, 2026-12-19).
 
 ## An init that drops its privileges
 

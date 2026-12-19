@@ -97,6 +97,7 @@ type launchSettings struct {
 // with ServiceAddress it binds that TCP address itself, inside its private network.
 type limitedListen struct {
 	ids
+	confinement
 	Address              string   `json:"address"`
 	ServiceAddress       *string  `json:"service_address"`
 	Sources              []string `json:"sources"`
@@ -110,6 +111,7 @@ type limitedListen struct {
 // outbound proxy outside the namespace listens on ProxyPort of that loopback.
 type privateNetwork struct {
 	ids
+	confinement
 	ProxyPort    *int     `json:"proxy_port"`
 	Destinations []string `json:"destinations"`
 }
@@ -584,7 +586,7 @@ func supervise(s service, started chan<- error) {
 		}
 		if proxyListener != nil {
 			err = startHelper(s.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, s.PrivateNetwork.Destinations...),
-				launchSettings{ids: s.PrivateNetwork.ids}, nil, cgroup+"-proxy", proxyListener)
+				launchSettings{ids: s.PrivateNetwork.ids, confinement: s.PrivateNetwork.confinement}, nil, cgroup+"-proxy", proxyListener)
 		}
 		if err != nil {
 			started <- fmt.Errorf("%s: outbound proxy: %w", s.Name, err)
@@ -639,7 +641,7 @@ func supervise(s service, started chan<- error) {
 			command[1] = *limited.ServiceAddress
 			limiterNamespace = networkNamespace
 		}
-		if err := startHelper(s.Name+"-limiter", command, launchSettings{ids: limited.ids}, limiterNamespace, limiterCgroup, tcpFile); err != nil {
+		if err := startHelper(s.Name+"-limiter", command, launchSettings{ids: limited.ids, confinement: limited.confinement}, limiterNamespace, limiterCgroup, tcpFile); err != nil {
 			started <- fmt.Errorf("%s: connection limiter: %w", s.Name, err)
 			return
 		}
