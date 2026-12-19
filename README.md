@@ -34,7 +34,7 @@ In a rootless Podman container whose PID 1 was the init, `/proc/1/status` read z
 
 ## Builds and releases
 
-`.github/workflows/ci.yml` tests `main` on each push and once a day, and it releases each tag. Every run first takes the newest version of every module that `init/` and `generator/` require, under the Go release that `go.mod` names. Go's checksum database checks each download. The same update runs locally in each of the two directories:
+`.github/workflows/ci.yml` tests `main` on each push and on each run that a request to GitHub's API starts, and it releases each tag. `aws/daily-workflow-runs.yaml` sends that request once a day. Every run first takes the newest version of every module that `init/` and `generator/` require, under the Go release that `go.mod` names. Go's checksum database checks each download. The same update runs locally in each of the two directories:
 
 ```
 go get -u -t ./... && go mod tidy
