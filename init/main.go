@@ -83,13 +83,16 @@ var mountFlags = map[string]uintptr{
 var (
 	exitsLock sync.Mutex
 	exits     = map[int]chan syscall.WaitStatus{}
-	console   sync.Mutex
+	logLock   sync.Mutex
+	// The standard error that PID 1 inherits stops reaching the console in the real root of an SELinux
+	// system, so each image of the init opens the console itself.
+	logOutput = os.Stderr
 )
 
 func logLine(name, line string) {
-	console.Lock()
-	fmt.Fprintf(os.Stderr, "confined: %s: %s\n", name, line)
-	console.Unlock()
+	logLock.Lock()
+	fmt.Fprintf(logOutput, "confined: %s: %s\n", name, line)
+	logLock.Unlock()
 }
 
 // reap collects every child, the orphans that PID 1 inherits included, so one loop is the only caller of wait.
@@ -400,6 +403,9 @@ func main() {
 	configurationPath := "/etc/confined.json"
 	if len(os.Args) > 1 {
 		configurationPath = os.Args[1]
+	}
+	if console, err := os.OpenFile("/dev/console", os.O_WRONLY, 0); err == nil {
+		logOutput = console
 	}
 	go reap()
 	content, err := os.ReadFile(configurationPath)
