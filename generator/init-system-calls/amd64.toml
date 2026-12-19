@@ -88,6 +88,7 @@ allowed_syscalls = [
   247, # waitid
   257, # openat
   258, # mkdirat
+  260, # fchownat
   262, # newfstatat
   263, # unlinkat
   267, # readlinkat

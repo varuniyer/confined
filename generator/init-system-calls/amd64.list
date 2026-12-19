@@ -38,6 +38,7 @@ syscall SYS_FCHDIR
 syscall SYS_FCHMOD
 syscall SYS_FCHMODAT
 syscall SYS_FCHOWN
+syscall SYS_FCHOWNAT
 syscall SYS_FCNTL
 syscall SYS_FSTAT
 syscall SYS_FSYNC

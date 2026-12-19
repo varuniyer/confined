@@ -19,6 +19,7 @@ allowed_syscalls = [
   51, # chroot
   52, # fchmod
   53, # fchmodat
+  54, # fchownat
   55, # fchown
   56, # openat
   57, # close

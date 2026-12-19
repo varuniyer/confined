@@ -113,17 +113,18 @@ type privateNetwork struct {
 }
 
 // The init restarts the machine when a started service runs under an SELinux context other than the one
-// it names.
+// it names. It makes each owned directory and gives it to the service's user and group alone.
 type service struct {
-	Name          string          `json:"name"`
-	Command       []string        `json:"command"`
-	Environment   []string        `json:"environment"`
-	Listen        []string        `json:"listen"`
-	LimitedListen []limitedListen `json:"limited_listen"`
-	Wait          bool            `json:"wait"`
-	Restart       bool            `json:"restart"`
-	EverySeconds  *int            `json:"every_seconds"`
-	MemoryMax     *string         `json:"memory_max"`
+	Name             string          `json:"name"`
+	Command          []string        `json:"command"`
+	Environment      []string        `json:"environment"`
+	Listen           []string        `json:"listen"`
+	LimitedListen    []limitedListen `json:"limited_listen"`
+	Wait             bool            `json:"wait"`
+	Restart          bool            `json:"restart"`
+	EverySeconds     *int            `json:"every_seconds"`
+	MemoryMax        *string         `json:"memory_max"`
+	OwnedDirectories []string        `json:"owned_directories"`
 	ids
 	confinement
 	SELinuxContext *string         `json:"selinux_context"`
@@ -616,6 +617,19 @@ func supervise(s service, started chan<- error) {
 			return
 		}
 	}
+	for _, directory := range s.OwnedDirectories {
+		err := os.MkdirAll(directory, 0o755)
+		if err == nil {
+			err = os.Chown(directory, *s.UserID, *s.GroupID)
+		}
+		if err == nil {
+			err = os.Chmod(directory, 0o700)
+		}
+		if err != nil {
+			started <- fmt.Errorf("%s: %w", s.Name, err)
+			return
+		}
+	}
 	launched := s.confinement != (confinement{}) || networkNamespace != nil || s.UserID != nil
 	command := s.Command
 	if launched {
@@ -714,6 +728,9 @@ func main() {
 		}
 		if err == nil && (s.UserID != nil || s.GroupID != nil) && !s.ids.named() {
 			err = fmt.Errorf("%s: a service names a user_id and a group_id greater than 0 together", s.Name)
+		}
+		if err == nil && s.UserID == nil && len(s.OwnedDirectories) > 0 {
+			err = fmt.Errorf("%s: owned_directories needs a user_id and a group_id", s.Name)
 		}
 	}
 	first, _ := strconv.Atoi(os.Getenv("CONFINED_STEP"))
