@@ -1,0 +1,35 @@
+policy_module(wireguard_go, 1.0.0)
+
+type wireguard_go_t;
+type wireguard_go_exec_t;
+init_daemon_domain(wireguard_go_t, wireguard_go_exec_t)
+# sandbox.conf sets NoNewPrivileges, under which systemd enters a domain only with
+# nnp_transition.
+init_nnp_daemon_domain(wireguard_go_t)
+
+# /run/wireguard holds wg0.sock, through which wg configures wg0.
+type wireguard_runtime_t;
+files_pid_file(wireguard_runtime_t)
+
+# TUNSETIFF creates wg0, and wireguard-go sets wg0's MTU.
+allow wireguard_go_t self:capability net_admin;
+allow wireguard_go_t self:tun_socket create;
+corenet_rw_tun_tap_dev(wireguard_go_t)
+# wireguard-go sets wg0's MTU through an ioctl on a UDP socket, and its two UDP sockets carry the tunnel.
+allow wireguard_go_t self:udp_socket create_socket_perms;
+# The Go runtime reads the unit's CPU limit.
+fs_read_cgroup_files(wireguard_go_t)
+# wireguard-go learns of changes to wg0's state and MTU from a route netlink socket.
+allow wireguard_go_t self:netlink_route_socket r_netlink_socket_perms;
+
+# wg connects to wg0.sock, which wireguard-go creates and removes.
+allow wireguard_go_t self:unix_stream_socket create_stream_socket_perms;
+files_search_pids(wireguard_go_t)
+manage_sock_files_pattern(wireguard_go_t, wireguard_runtime_t, wireguard_runtime_t)
+# wireguard-go exits when an inotify watch reports that wg0.sock is gone.
+allow wireguard_go_t wireguard_runtime_t:sock_file watch;
+# Go's listener reads net.core.somaxconn.
+kernel_read_net_sysctls(wireguard_go_t)
+# The WireGuard port lies in net.ipv4.ip_local_port_range, inside which the kernel checks a bind
+# against the node alone.
+corenet_udp_bind_generic_node(wireguard_go_t)
