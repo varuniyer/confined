@@ -28,6 +28,14 @@ jobs:
           for module in $MODULES; do
             (cd $module && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
           done
+      # A changed list shows that a module update changed what the generator prints for the init.
+      - run: |
+          (cd generator && go build -o "$RUNNER_TEMP" ./go-operations ./allowed-syscalls)
+          for architecture in arm64 amd64; do
+            (cd init && GOARCH=$architecture "$RUNNER_TEMP/go-operations" . > ../generator/init-system-calls/$architecture.list)
+            "$RUNNER_TEMP/allowed-syscalls" $architecture generator/init-system-calls/$architecture.list > generator/init-system-calls/$architecture.toml
+          done
+          git diff --exit-code generator/init-system-calls
   release:
     if: github.ref_type == 'tag'
     needs: test
