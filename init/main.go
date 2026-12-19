@@ -103,9 +103,11 @@ type service struct {
 	PrivateNetwork *privateNetwork `json:"private_network"`
 }
 
+// DropPrivileges holds the confinement under which the reaper command runs.
 type configuration struct {
-	Steps    []step    `json:"steps"`
-	Services []service `json:"services"`
+	Steps          []step       `json:"steps"`
+	Services       []service    `json:"services"`
+	DropPrivileges *confinement `json:"drop_privileges"`
 }
 
 const pathAssignment = "PATH=/usr/sbin:/usr/bin"
@@ -116,9 +118,12 @@ var mountFlags = map[string]uintptr{
 }
 
 // exits holds, for each child that a caller waits for, the channel that receives its wait status.
+// outputs names each pipe that a child writes and a relay copies to the log. exitsLock guards both maps.
 var (
 	exitsLock sync.Mutex
 	exits     = map[int]chan syscall.WaitStatus{}
+	outputs   = map[*os.File]string{}
+	relays    sync.WaitGroup
 	logLock   sync.Mutex
 	// The standard error that PID 1 inherits stops reaching the console in the real root of an SELinux
 	// system, so each image of the init opens the console itself.
@@ -138,16 +143,16 @@ func reap() {
 	for range childSignals {
 		for {
 			var status syscall.WaitStatus
-			pid, err := syscall.Wait4(-1, &status, syscall.WNOHANG, nil)
-			if pid <= 0 || err != nil {
-				break
-			}
 			exitsLock.Lock()
+			pid, err := syscall.Wait4(-1, &status, syscall.WNOHANG, nil)
 			if done, waited := exits[pid]; waited {
 				done <- status
 				delete(exits, pid)
 			}
 			exitsLock.Unlock()
+			if pid <= 0 || err != nil {
+				break
+			}
 		}
 	}
 }
@@ -178,6 +183,7 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 	err = child.Start()
 	if err == nil {
 		exits[child.Process.Pid] = done
+		outputs[reader] = name
 	}
 	exitsLock.Unlock()
 	writer.Close()
@@ -185,11 +191,16 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		reader.Close()
 		return 0, nil, err
 	}
+	relays.Add(1)
 	go func() {
 		lines := bufio.NewScanner(reader)
 		for lines.Scan() {
 			logLine(name, lines.Text())
 		}
+		relays.Done()
+		exitsLock.Lock()
+		delete(outputs, reader)
+		exitsLock.Unlock()
 		reader.Close()
 	}()
 	return child.Process.Pid, done, nil
@@ -637,6 +648,7 @@ func main() {
 	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)
+	allStarted := make(chan struct{})
 	go func() {
 		for _, s := range loaded.Services {
 			started := make(chan error, 1)
@@ -648,9 +660,57 @@ func main() {
 			}
 		}
 		logLine("services", "all started")
+		if loaded.DropPrivileges != nil {
+			close(allStarted)
+		}
 	}()
-	if received := <-signals; received == syscall.SIGUSR1 {
-		stop(syscall.LINUX_REBOOT_CMD_POWER_OFF)
+	select {
+	case received := <-signals:
+		if received == syscall.SIGUSR1 {
+			stop(syscall.LINUX_REBOOT_CMD_POWER_OFF)
+		}
+		stop(syscall.LINUX_REBOOT_CMD_RESTART)
+	case <-allStarted:
 	}
+	// reap waits under this lock, which stays held, so the reaper receives each child that ends from here on.
+	exitsLock.Lock()
+	// The expired deadline ends each relay after the lines it has read, and the reaper reads the rest.
+	for output := range outputs {
+		output.SetReadDeadline(time.Now())
+	}
+	relays.Wait()
+	own, err := os.Executable()
+	command := []string{filepath.Join(filepath.Dir(own), "reaper")}
+	for output, name := range outputs {
+		// A duplicate descriptor stays open across the exec, which closes the descriptor of output.
+		descriptor, failure := syscall.Dup(int(output.Fd()))
+		if failure != nil {
+			err = failure
+		}
+		command = append(command, "output:"+strconv.Itoa(descriptor)+":"+name)
+	}
+	if err == nil && logOutput != os.Stderr {
+		err = syscall.Dup3(int(logOutput.Fd()), 2, 0)
+	}
+	// The prctl call is PR_CAPBSET_DROP, which fails with EINVAL past the kernel's last capability.
+	for capability := uintptr(0); err == nil; capability++ {
+		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 24, capability, 0); errno == syscall.EINVAL {
+			break
+		} else if errno != 0 {
+			err = fmt.Errorf("dropping capability %d from the bounding set: %w", capability, errno)
+		}
+	}
+	if err == nil {
+		// The header names version 3 of the sets and the calling thread. The zeroed data empties the
+		// effective, permitted, and inheritable sets, and the kernel empties the ambient set with them.
+		header, sets := [2]uint32{0x20080522, 0}, [6]uint32{}
+		if _, _, errno := syscall.RawSyscall(syscall.SYS_CAPSET, uintptr(unsafe.Pointer(&header)), uintptr(unsafe.Pointer(&sets)), 0); errno != 0 {
+			err = fmt.Errorf("capset: %w", errno)
+		}
+	}
+	if err == nil {
+		err = launch(launchSettings{confinement: *loaded.DropPrivileges}, command)
+	}
+	logLine("failed", err.Error())
 	stop(syscall.LINUX_REBOOT_CMD_RESTART)
 }
