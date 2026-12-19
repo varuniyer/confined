@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -38,6 +39,7 @@ type step struct {
 	Mount     *mountStep     `json:"mount"`
 	Partition *partitionStep `json:"partition"`
 	Run       []string       `json:"run"`
+	Reexec    bool           `json:"reexec"`
 	Seconds   *int           `json:"seconds"`
 }
 
@@ -180,6 +182,9 @@ func perform(index int, s step) error {
 			syscall.Kill(pid, syscall.SIGKILL)
 			return fmt.Errorf("%v ran past %d seconds", s.Run, seconds)
 		}
+	case s.Reexec:
+		// A new policy gives PID 1 its own domain only at an exec, so the next step starts in a new image.
+		return syscall.Exec("/proc/self/exe", os.Args, append(os.Environ(), "CONFINED_STEP="+strconv.Itoa(index+1)))
 	}
 	return fmt.Errorf("step %d names no action", index)
 }
@@ -206,7 +211,8 @@ func main() {
 	if err == nil {
 		err = json.Unmarshal(content, &loaded)
 	}
-	for index := 0; err == nil && index < len(loaded.Steps); index++ {
+	first, _ := strconv.Atoi(os.Getenv("CONFINED_STEP"))
+	for index := first; err == nil && index < len(loaded.Steps); index++ {
 		if err = perform(index, loaded.Steps[index]); err != nil {
 			err = fmt.Errorf("step %d: %w", index, err)
 		}
