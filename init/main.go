@@ -103,12 +103,18 @@ type service struct {
 	PrivateNetwork *privateNetwork `json:"private_network"`
 }
 
-// DropPrivileges holds the confinement under which the reaper command runs. The reaper ends, and PID 1
-// with it, when a helper or a service with Restart ends.
+// dropPrivileges holds the user, the group, and the confinement under which the reaper command runs. The
+// reaper ends, and PID 1 with it, when a helper or a service with Restart ends.
+type dropPrivileges struct {
+	UserID  *int `json:"user_id"`
+	GroupID *int `json:"group_id"`
+	confinement
+}
+
 type configuration struct {
-	Steps          []step       `json:"steps"`
-	Services       []service    `json:"services"`
-	DropPrivileges *confinement `json:"drop_privileges"`
+	Steps          []step          `json:"steps"`
+	Services       []service       `json:"services"`
+	DropPrivileges *dropPrivileges `json:"drop_privileges"`
 }
 
 var loaded configuration
@@ -660,6 +666,9 @@ func main() {
 		decoder.DisallowUnknownFields()
 		err = decoder.Decode(&loaded)
 	}
+	if drop := loaded.DropPrivileges; err == nil && drop != nil && (drop.UserID == nil || drop.GroupID == nil || *drop.UserID == 0 || *drop.GroupID == 0) {
+		err = fmt.Errorf("drop_privileges needs a user_id and a group_id other than 0")
+	}
 	for _, s := range loaded.Services {
 		if err == nil && loaded.DropPrivileges != nil && s.EverySeconds != nil {
 			err = fmt.Errorf("%s: every_seconds needs an init that keeps its privileges", s.Name)
@@ -736,6 +745,17 @@ func main() {
 			err = fmt.Errorf("dropping capability %d from the bounding set: %w", capability, errno)
 		}
 	}
+	// The kernel empties the effective and permitted sets when the user changes from 0, so the bounding
+	// set goes first, while CAP_SETPCAP is held.
+	if err == nil {
+		err = syscall.Setgroups(nil)
+	}
+	if err == nil {
+		err = syscall.Setresgid(*loaded.DropPrivileges.GroupID, *loaded.DropPrivileges.GroupID, *loaded.DropPrivileges.GroupID)
+	}
+	if err == nil {
+		err = syscall.Setresuid(*loaded.DropPrivileges.UserID, *loaded.DropPrivileges.UserID, *loaded.DropPrivileges.UserID)
+	}
 	if err == nil {
 		// The header names version 3 of the sets and the calling thread. The zeroed data empties the
 		// effective, permitted, and inheritable sets, and the kernel empties the ambient set with them.
@@ -745,7 +765,7 @@ func main() {
 		}
 	}
 	if err == nil {
-		err = launch(launchSettings{confinement: *loaded.DropPrivileges}, command)
+		err = launch(launchSettings{confinement: loaded.DropPrivileges.confinement}, command)
 	}
 	logLine("failed", err.Error())
 	stop(syscall.LINUX_REBOOT_CMD_RESTART)

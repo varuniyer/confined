@@ -93,6 +93,8 @@ syscall SYS_SETGID
 syscall SYS_SETGROUPS
 syscall SYS_SETITIMER
 syscall SYS_SETPGID
+syscall SYS_SETRESGID
+syscall SYS_SETRESUID
 syscall SYS_SETSID
 syscall SYS_SETSOCKOPT
 syscall SYS_SETUID

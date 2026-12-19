@@ -62,6 +62,8 @@ allowed_syscalls = [
   142, # reboot
   144, # setgid
   146, # setuid
+  147, # setresuid
+  149, # setresgid
   154, # setpgid
   157, # setsid
   158, # getgroups

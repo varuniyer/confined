@@ -63,6 +63,8 @@ allowed_syscalls = [
   112, # setsid
   115, # getgroups
   116, # setgroups
+  117, # setresuid
+  119, # setresgid
   125, # capget
   126, # capset
   131, # sigaltstack
