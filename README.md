@@ -54,3 +54,25 @@ for architecture in arm64 amd64; do
   build/allowed-syscalls $architecture generator/init-system-calls/$architecture.list > generator/init-system-calls/$architecture.toml
 done
 ```
+
+## The daily run
+
+`aws/daily-workflow-runs.yaml` is a CloudFormation template. Its stack makes one EventBridge rule for each repository in its `Repositories` parameter, and at 05:40 UTC each rule asks GitHub to start `ci.yml` on `main` of that repository. To deploy it:
+
+1. Create a fine-grained GitHub token that reaches only the listed repositories and holds the Actions permission with read and write access.
+2. Store the token in a Secrets Manager secret. This command reads the token from the terminal, so paste it and press Ctrl-D:
+
+   ```
+   aws secretsmanager create-secret \
+     --name github-workflow-token \
+     --secret-string file:///dev/stdin
+   ```
+
+3. Create the stack with the secret's name:
+
+   ```
+   aws cloudformation deploy --stack-name daily-workflow-runs --template-file aws/daily-workflow-runs.yaml \
+     --parameter-overrides TokenSecretName=github-workflow-token --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND
+   ```
+
+The token expires on the date GitHub gave it, and the daily runs stop then. CloudFormation reads the secret only when it creates or updates the connection, so store the next token in a secret of another name and run the deploy command with that name.
