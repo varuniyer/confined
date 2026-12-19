@@ -33,8 +33,9 @@ func run(architecture string, listPaths []string) error {
 		number, known := architectureNumbers[label]
 		if parsed, err := strconv.ParseInt(numberOrName, 10, 32); err == nil {
 			number, known, label = parsed, true, "number "+numberOrName
+			// Two names can share a number, as fstatat and newfstatat do, and the first in order labels it.
 			for name, named := range architectureNumbers {
-				if named == parsed {
+				if named == parsed && (strings.HasPrefix(label, "number ") || name < label) {
 					label = name
 				}
 			}
