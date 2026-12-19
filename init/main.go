@@ -52,7 +52,8 @@ type step struct {
 	Seconds    *int            `json:"seconds"`
 }
 
-// A service names its system calls by the numbers of the machine's architecture.
+// A service names its system calls by the numbers of the machine's architecture. The init restarts the
+// machine when a started service runs under an SELinux context other than the one it names.
 type service struct {
 	Name            string   `json:"name"`
 	Command         []string `json:"command"`
@@ -63,6 +64,7 @@ type service struct {
 	EverySeconds    *int     `json:"every_seconds"`
 	MemoryMax       *string  `json:"memory_max"`
 	AllowedSyscalls *[]int   `json:"allowed_syscalls"`
+	SELinuxContext  *string  `json:"selinux_context"`
 }
 
 type configuration struct {
@@ -276,6 +278,40 @@ func launch(allowedSyscalls string, command []string) error {
 	return syscall.Exec(command[0], command, os.Environ())
 }
 
+// verify compares what the kernel reports of a started service with its configuration, so it catches a
+// confinement that the init failed to apply. A service that ended before the comparison passes.
+func verify(pid int, s service, cgroup string) error {
+	process := "/proc/" + strconv.Itoa(pid)
+	own, _ := os.Readlink("/proc/self/exe")
+	for deadline := time.Now().Add(5 * time.Second); s.AllowedSyscalls != nil; time.Sleep(10 * time.Millisecond) {
+		// The launch image of the init becomes the service at its exec.
+		if running, err := os.Readlink(process + "/exe"); err != nil || running != own {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s never left the init's image", s.Name)
+		}
+	}
+	status, err := os.ReadFile(process + "/status")
+	if err != nil {
+		return nil
+	}
+	if s.AllowedSyscalls != nil && !(strings.Contains(string(status), "\nNoNewPrivs:\t1\n") && strings.Contains(string(status), "\nSeccomp:\t2\n")) {
+		return fmt.Errorf("%s runs without its system call filter", s.Name)
+	}
+	if content, err := os.ReadFile(process + "/cgroup"); err == nil {
+		if membership := strings.TrimSpace(string(content)); membership != "0::"+strings.TrimPrefix(cgroup, "/sys/fs/cgroup") {
+			return fmt.Errorf("%s runs in cgroup %q", s.Name, membership)
+		}
+	}
+	if content, err := os.ReadFile(process + "/attr/current"); err == nil && s.SELinuxContext != nil {
+		if context := strings.TrimRight(string(content), "\x00\n"); context != *s.SELinuxContext {
+			return fmt.Errorf("%s runs as %q", s.Name, context)
+		}
+	}
+	return nil
+}
+
 // supervise sends to started once, after the first start, or after the first run of a service with Wait.
 func supervise(s service, started chan<- error) {
 	var files []*os.File
@@ -306,7 +342,13 @@ func supervise(s service, started chan<- error) {
 		if s.AllowedSyscalls != nil {
 			command = append([]string{"/proc/self/exe", "launch", strings.Trim(fmt.Sprint(*s.AllowedSyscalls), "[]")}, command...)
 		}
-		_, done, err := start(s.Name, command, s.Environment, files, &cgroup)
+		pid, done, err := start(s.Name, command, s.Environment, files, &cgroup)
+		if err == nil {
+			if mismatch := verify(pid, s, cgroup); mismatch != nil {
+				logLine("failed", mismatch.Error())
+				syscall.Kill(os.Getpid(), syscall.SIGTERM)
+			}
+		}
 		if err == nil && s.MemoryMax != nil {
 			err = os.WriteFile(cgroup+"/memory.max", []byte(*s.MemoryMax), 0o644)
 		}
