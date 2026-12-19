@@ -21,7 +21,7 @@ func TestMain(m *testing.M) {
 // performAsPID1 runs the test binary as PID 1 of a new PID namespace, which bounds the init's signals and
 // its restart. A shell with umask 0 first places the configuration at /etc/confined.json of a new mount
 // namespace. It returns the init's working directory once a step of the configuration has made done there.
-func performAsPID1(t *testing.T, configuration string) string {
+func performAsPID1(t *testing.T, configuration string, arguments ...string) string {
 	if os.Getuid() != 0 {
 		t.Skip("a new PID namespace and a mount take user 0")
 	}
@@ -29,7 +29,7 @@ func performAsPID1(t *testing.T, configuration string) string {
 	if err := os.WriteFile(directory+"/confined.json", []byte(configuration), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	shell := exec.Command("/bin/sh", "-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && exec "$0"`, os.Args[0])
+	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && exec "$0" "$@"`, os.Args[0]}, arguments...)...)
 	shell.Dir = directory
 	shell.Env = []string{"RUN_AS_INIT=1"}
 	shell.Stderr = os.Stderr
@@ -59,6 +59,18 @@ func TestStepInheritsUmask022(t *testing.T) {
 	}
 	if mode := made.Mode().Perm(); mode != 0o644 {
 		t.Errorf("a step under umask 0 at the init's start made a file with mode %o", mode)
+	}
+}
+
+// The argument is a word that a kernel command line can pass to PID 1.
+func TestPID1IgnoresAnArgumentAndContinuesAfterAReexec(t *testing.T) {
+	directory := performAsPID1(t, `{"steps": [{"run": ["/bin/sh", "-c", "echo performed >> first-step"]}, {"reexec": true}, {"run": ["/bin/touch", "done"]}]}`, "no_timer_check")
+	performed, err := os.ReadFile(directory + "/first-step")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(performed) != "performed\n" {
+		t.Errorf("the first step wrote %q", performed)
 	}
 }
 

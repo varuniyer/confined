@@ -301,9 +301,7 @@ func perform(index int, s step) error {
 		}
 	case s.Reexec:
 		// A new policy gives PID 1 its own domain only at an exec, so the next step starts in a new image.
-		// Setenv replaces the value that an earlier reexec set, where a second assignment would lose to it.
-		os.Setenv("CONFINED_STEP", strconv.Itoa(index+1))
-		return syscall.Exec("/proc/self/exe", os.Args, os.Environ())
+		return syscall.Exec("/proc/self/exe", []string{"reexec", strconv.Itoa(index + 1)}, os.Environ())
 	case s.SwitchRoot != nil:
 		root := s.SwitchRoot.Target
 		for _, moved := range []string{"/proc", "/sys", "/dev", "/run"} {
@@ -731,24 +729,23 @@ func main() {
 	// A switch-root from an initrd hands PID 1 a umask of 0, and every step, helper, and service inherits
 	// the init's. No mode that the init states holds a bit of 022.
 	syscall.Umask(0o022)
-	if len(os.Args) > 3 && os.Args[1] == "launch" {
-		var settings launchSettings
-		err := json.Unmarshal([]byte(os.Args[2]), &settings)
-		if err == nil {
-			err = launch(settings, os.Args[3:])
+	// The launch image is always a child of the init.
+	if os.Getpid() != 1 {
+		err := fmt.Errorf("a process other than PID 1 takes the arguments launch <settings> <command>...")
+		if len(os.Args) > 3 && os.Args[1] == "launch" {
+			var settings launchSettings
+			if err = json.Unmarshal([]byte(os.Args[2]), &settings); err == nil {
+				err = launch(settings, os.Args[3:])
+			}
 		}
 		fmt.Fprintln(os.Stderr, "launch:", err)
 		os.Exit(1)
-	}
-	configurationPath := "/etc/confined.json"
-	if len(os.Args) > 1 {
-		configurationPath = os.Args[1]
 	}
 	if console, err := os.OpenFile("/dev/console", os.O_WRONLY, 0); err == nil {
 		logOutput = console
 	}
 	go reap()
-	file, err := os.Open(configurationPath)
+	file, err := os.Open("/etc/confined.json")
 	if err == nil {
 		// A misspelled key would otherwise start its service without the confinement the key names.
 		decoder := json.NewDecoder(file)
@@ -806,7 +803,11 @@ func main() {
 			}
 		}
 	}
-	first, _ := strconv.Atoi(os.Getenv("CONFINED_STEP"))
+	// These are the arguments that a reexec step of perform passes.
+	first := 0
+	if len(os.Args) == 2 && os.Args[0] == "reexec" {
+		first, _ = strconv.Atoi(os.Args[1])
+	}
 	for index := first; err == nil && index < len(loaded.Steps); index++ {
 		if err = perform(index, loaded.Steps[index]); err != nil {
 			err = fmt.Errorf("step %d: %w", index, err)
