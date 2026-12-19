@@ -715,6 +715,9 @@ func init() {
 }
 
 func main() {
+	// A switch-root from an initrd hands PID 1 a umask of 0, and every step, helper, and service inherits
+	// the init's. No mode that the init states holds a bit of 022.
+	syscall.Umask(0o022)
 	if len(os.Args) > 3 && os.Args[1] == "launch" {
 		var settings launchSettings
 		err := json.Unmarshal([]byte(os.Args[2]), &settings)

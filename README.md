@@ -9,6 +9,10 @@ For each program the generator reads the source, finds every operation the progr
 
 The first analyzer covers Go programs.
 
+## How the init starts
+
+The init sets its umask to 022 before anything else, so each step, helper, and service creates its files with no write bit for the group or for other users. A service that needs a stricter umask sets its own.
+
 ## A service's user and group
 
 A service that names a `user_id` and a `group_id` runs as that user and group, with an empty list of supplementary groups. Both are numbers greater than 0, because the init takes each id as the configuration gives it. A service that names neither runs as user 0.

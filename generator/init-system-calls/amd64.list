@@ -108,6 +108,7 @@ syscall SYS_TGKILL
 syscall SYS_TIMER_CREATE
 syscall SYS_TIMER_DELETE
 syscall SYS_TIMER_SETTIME
+syscall SYS_UMASK
 syscall SYS_UNAME
 syscall SYS_UNLINKAT
 syscall SYS_UNSHARE

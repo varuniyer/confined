@@ -1,0 +1,61 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The test binary becomes the init when a test runs it with RUN_AS_INIT.
+func TestMain(m *testing.M) {
+	if os.Getenv("RUN_AS_INIT") != "" {
+		main()
+	}
+	os.Exit(m.Run())
+}
+
+// performAsPID1 runs the test binary as PID 1 of a new PID namespace, which bounds the init's signals and
+// its restart. A shell with umask 0 first places the configuration at /etc/confined.json of a new mount
+// namespace. It returns the init's working directory once a step of the configuration has made done there.
+func performAsPID1(t *testing.T, configuration string) string {
+	if os.Getuid() != 0 {
+		t.Skip("a new PID namespace and a mount take user 0")
+	}
+	directory := t.TempDir()
+	if err := os.WriteFile(directory+"/confined.json", []byte(configuration), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	shell := exec.Command("/bin/sh", "-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && exec "$0"`, os.Args[0])
+	shell.Dir = directory
+	shell.Env = []string{"RUN_AS_INIT=1"}
+	shell.Stderr = os.Stderr
+	shell.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID, Unshareflags: syscall.CLONE_NEWNS}
+	if err := shell.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		shell.Process.Kill()
+		shell.Wait()
+	})
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(directory + "/done"); err == nil {
+			return directory
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the init made no done file")
+		}
+	}
+}
+
+func TestStepInheritsUmask022(t *testing.T) {
+	directory := performAsPID1(t, `{"steps": [{"run": ["/bin/touch", "done"]}]}`)
+	made, err := os.Stat(directory + "/done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := made.Mode().Perm(); mode != 0o644 {
+		t.Errorf("a step under umask 0 at the init's start made a file with mode %o", mode)
+	}
+}
