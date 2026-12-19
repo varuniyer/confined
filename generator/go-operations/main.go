@@ -97,7 +97,7 @@ func main() {
 				arguments := call.Common().Args
 				// Each of these functions takes the system call's number as its first argument.
 				switch callee.Name() {
-				case "Syscall", "Syscall6", "RawSyscall", "RawSyscall6", "SyscallNoError", "RawSyscallNoError", "rawSyscallNoError", "rawVforkSyscall":
+				case "Syscall", "Syscall6", "RawSyscall", "RawSyscall6", "SyscallNoError", "RawSyscallNoError", "rawSyscallNoError", "rawVforkSyscall", "AllThreadsSyscall", "AllThreadsSyscall6":
 					number, isConstant := arguments[0].(*ssa.Const)
 					if !isConstant {
 						unresolved["system call in "+function.String()] = true
