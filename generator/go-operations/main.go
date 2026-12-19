@@ -8,6 +8,8 @@ import (
 	"go/constant"
 	"go/types"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +25,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: go-operations <main package pattern>")
 		os.Exit(2)
 	}
+	// The go command on PATH can pass its work to the Go release that go.mod names, and go/packages asks it
+	// for its version with module mode off, where it answers for itself. That release's own go goes first.
+	selectedRoot, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "go-operations: go env GOROOT:", err)
+		os.Exit(1)
+	}
+	os.Setenv("PATH", filepath.Join(strings.TrimSpace(string(selectedRoot)), "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	loaded, err := packages.Load(&packages.Config{Mode: packages.LoadAllSyntax}, os.Args[1])
 	if err != nil || packages.PrintErrors(loaded) > 0 {
 		fmt.Fprintln(os.Stderr, "go-operations: the package did not load", err)
