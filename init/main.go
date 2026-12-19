@@ -11,11 +11,13 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 type filesystem struct {
@@ -50,15 +52,17 @@ type step struct {
 	Seconds    *int            `json:"seconds"`
 }
 
+// A service names its system calls by the numbers of the machine's architecture.
 type service struct {
-	Name         string   `json:"name"`
-	Command      []string `json:"command"`
-	Environment  []string `json:"environment"`
-	Listen       []string `json:"listen"`
-	Wait         bool     `json:"wait"`
-	Restart      bool     `json:"restart"`
-	EverySeconds *int     `json:"every_seconds"`
-	MemoryMax    *string  `json:"memory_max"`
+	Name            string   `json:"name"`
+	Command         []string `json:"command"`
+	Environment     []string `json:"environment"`
+	Listen          []string `json:"listen"`
+	Wait            bool     `json:"wait"`
+	Restart         bool     `json:"restart"`
+	EverySeconds    *int     `json:"every_seconds"`
+	MemoryMax       *string  `json:"memory_max"`
+	AllowedSyscalls *[]int   `json:"allowed_syscalls"`
 }
 
 type configuration struct {
@@ -239,6 +243,39 @@ func perform(index int, s step) error {
 	return fmt.Errorf("step %d names no action", index)
 }
 
+// launch runs in a second image of the init. It confines its own thread, which the exec turns into the
+// service's only thread, so the filter always admits execve.
+func launch(allowedSyscalls string, command []string) error {
+	architecture, known := map[string]uint32{"arm64": 0xc00000b7, "amd64": 0xc000003e}[runtime.GOARCH]
+	if !known {
+		return fmt.Errorf("no seccomp architecture for %s", runtime.GOARCH)
+	}
+	const loadWord, jumpEqual, returnValue = 0x20, 0x15, 0x06
+	filter := []syscall.SockFilter{
+		{Code: loadWord, K: 4},
+		{Code: jumpEqual, Jt: 1, K: architecture},
+		{Code: returnValue, K: 0x80000000}, // SECCOMP_RET_KILL_PROCESS
+		{Code: loadWord, K: 0},
+	}
+	for _, number := range append(strings.Fields(allowedSyscalls), strconv.Itoa(syscall.SYS_EXECVE)) {
+		parsed, err := strconv.ParseUint(number, 10, 32)
+		if err != nil {
+			return err
+		}
+		filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: uint32(parsed)}, syscall.SockFilter{Code: returnValue, K: 0x7fff0000}) // SECCOMP_RET_ALLOW
+	}
+	filter = append(filter, syscall.SockFilter{Code: returnValue, K: 0x00050000 | uint32(syscall.EPERM)}) // SECCOMP_RET_ERRNO
+	runtime.LockOSThread()
+	// The two prctl calls are PR_SET_NO_NEW_PRIVS and PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
+	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 {
+		return errno
+	}
+	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
+		return errno
+	}
+	return syscall.Exec(command[0], command, os.Environ())
+}
+
 // supervise sends to started once, after the first start, or after the first run of a service with Wait.
 func supervise(s service, started chan<- error) {
 	var files []*os.File
@@ -265,7 +302,11 @@ func supervise(s service, started chan<- error) {
 	}
 	cgroup := "/sys/fs/cgroup/" + s.Name
 	for first := true; ; first = false {
-		_, done, err := start(s.Name, s.Command, s.Environment, files, &cgroup)
+		command := s.Command
+		if s.AllowedSyscalls != nil {
+			command = append([]string{"/proc/self/exe", "launch", strings.Trim(fmt.Sprint(*s.AllowedSyscalls), "[]")}, command...)
+		}
+		_, done, err := start(s.Name, command, s.Environment, files, &cgroup)
 		if err == nil && s.MemoryMax != nil {
 			err = os.WriteFile(cgroup+"/memory.max", []byte(*s.MemoryMax), 0o644)
 		}
@@ -310,6 +351,10 @@ func stop(rebootCommand int) {
 }
 
 func main() {
+	if len(os.Args) > 3 && os.Args[1] == "launch" {
+		fmt.Fprintln(os.Stderr, "launch:", launch(os.Args[2], os.Args[3:]))
+		os.Exit(1)
+	}
 	configurationPath := "/etc/confined.json"
 	if len(os.Args) > 1 {
 		configurationPath = os.Args[1]
