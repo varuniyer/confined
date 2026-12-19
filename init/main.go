@@ -729,6 +729,9 @@ func main() {
 		if err == nil && (s.UserID != nil || s.GroupID != nil) && !s.ids.named() {
 			err = fmt.Errorf("%s: a service names a user_id and a group_id greater than 0 together", s.Name)
 		}
+		if drop := loaded.DropPrivileges; err == nil && drop != nil && s.UserID != nil && *s.UserID == *drop.UserID {
+			err = fmt.Errorf("%s: user_id %d belongs to the reaper", s.Name, *s.UserID)
+		}
 		if err == nil && s.UserID == nil && len(s.OwnedDirectories) > 0 {
 			err = fmt.Errorf("%s: owned_directories needs a user_id and a group_id", s.Name)
 		}
