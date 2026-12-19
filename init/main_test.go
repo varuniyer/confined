@@ -3,24 +3,27 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
 
-// The test binary becomes the init when a test runs it with RUN_AS_INIT.
+// The test binary becomes the init as PID 1, where the shell of performAsPID1 executes it, and as the
+// launch image.
 func TestMain(m *testing.M) {
-	if os.Getenv("RUN_AS_INIT") != "" {
+	if os.Getpid() == 1 || len(os.Args) > 1 && os.Args[1] == "launch" {
 		main()
 	}
 	os.Exit(m.Run())
 }
 
-// performAsPID1 runs the test binary as PID 1 of a new PID namespace, which bounds the signals of an init
-// that fails. A shell with umask 0 first places the configuration at /etc/confined.json of a new mount
-// namespace. It returns the init's working directory once a step of the configuration has made done there.
+// performAsPID1 runs the test binary as PID 1 of new PID and mount namespaces, with the configuration at
+// /etc/confined.json, under umask 0 and an environment as a kernel command line can give. It returns the
+// init's working directory once a step or a service of the configuration has made done there.
 func performAsPID1(t *testing.T, configuration string, arguments ...string) string {
 	if os.Getuid() != 0 {
 		t.Skip("a new PID namespace and a mount take user 0")
@@ -29,10 +32,9 @@ func performAsPID1(t *testing.T, configuration string, arguments ...string) stri
 	if err := os.WriteFile(directory+"/confined.json", []byte(configuration), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && exec setpriv --bounding-set -sys_admin,-sys_boot "$0" "$@"`, os.Args[0]}, arguments...)...)
+	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && mount -t proc proc /proc && exec setpriv --bounding-set -sys_admin,-sys_boot env GODEBUG=gctrace=1 CONFINED_STEP=1 LD_PRELOAD=/hostile.so PATH=/hostile "$0" "$@"`, os.Args[0]}, arguments...)...)
 	// Without CAP_SYS_ADMIN and CAP_SYS_BOOT, an init that fails leaves the root filesystem writable.
 	shell.Dir = directory
-	shell.Env = []string{"RUN_AS_INIT=1"}
 	shell.Stderr = os.Stderr
 	shell.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID, Unshareflags: syscall.CLONE_NEWNS}
 	if err := shell.Start(); err != nil {
@@ -75,10 +77,33 @@ func TestPID1IgnoresAnArgumentAndContinuesAfterAReexec(t *testing.T) {
 	}
 }
 
+// Each process writes the environment that it started with, or that another process started with.
+func TestEveryProcessStartsWithTheStatedEnvironment(t *testing.T) {
+	own, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Dir(own) + "/reaper"); err != nil {
+		t.Skip("the reaper and the connection limiter lie beside the test binary only after go build -o")
+	}
+	everySystemCall := "0"
+	for number := 1; number < 600; number++ {
+		everySystemCall += "," + strconv.Itoa(number)
+	}
+	directory := performAsPID1(t, `{"steps": [{"run": ["/bin/sh", "-c", "cat /proc/$$/environ > step"]}], "services": [{"name": "confined-test", "command": ["/bin/sh", "-c",
+		"cat /proc/$$/environ > service; until grep -qx reaper /proc/1/comm; do sleep 0.01; done; cat /proc/1/environ > reaper; for process in /proc/[0-9]*; do if grep -qx connection-limi $process/comm; then cat $process/environ > helper; fi; done; touch done; sleep 60"],
+		"environment": ["OF_THE_SERVICE=1"], "limited_listen": [{"address": "127.0.0.1:0", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1,
+			"user_id": 2001, "group_id": 2001, "allowed_syscalls": [`+everySystemCall+`]}]}], "drop_privileges": {"user_id": 990, "group_id": 990}}`)
+	for process, expected := range map[string]string{"step": pathAssignment + "\x00", "service": pathAssignment + "\x00OF_THE_SERVICE=1\x00", "helper": pathAssignment + "\x00", "reaper": pathAssignment + "\x00"} {
+		if environment, err := os.ReadFile(directory + "/" + process); err != nil || string(environment) != expected {
+			t.Errorf("the %s started with the environment %q %v", process, environment, err)
+		}
+	}
+}
+
 // launchedStatus returns /proc/self/status of a cat that the launch image of the test binary becomes.
 func launchedStatus(t *testing.T, settings string) string {
 	launched := exec.Command(os.Args[0], "launch", settings, "/bin/cat", "/proc/self/status")
-	launched.Env = []string{"RUN_AS_INIT=1"}
 	launched.Stderr = os.Stderr
 	status, err := launched.Output()
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -726,6 +727,12 @@ func init() {
 }
 
 func main() {
+	// Go's runtime has read the environment that the kernel gave this image, so PID 1 executes itself once
+	// with the environment that every later image of the init starts with.
+	if stated := []string{pathAssignment}; os.Getpid() == 1 && !slices.Equal(os.Environ(), stated) {
+		logLine("failed", fmt.Sprintf("executing %s again: %v", os.Args[0], syscall.Exec(os.Args[0], os.Args, stated)))
+		stop(syscall.LINUX_REBOOT_CMD_RESTART)
+	}
 	// A switch-root from an initrd hands PID 1 a umask of 0, and every step, helper, and service inherits
 	// the init's. No mode that the init states holds a bit of 022.
 	syscall.Umask(0o022)

@@ -15,6 +15,10 @@ The init sets its umask to 022 before anything else, so each step, helper, and s
 
 PID 1 reads `/etc/confined.json` whatever its arguments and its environment hold, because the kernel passes the words of its command line that it leaves unrecognized to the init. A test places its configuration at that path, with a bind mount or in a mount namespace of its own. A process other than PID 1 runs the init's binary only as the launch image of a service or a helper, and it ends with an error under other arguments.
 
+The kernel also gives PID 1 an environment, which holds each `name=value` word of its command line that it leaves unrecognized. PID 1 executes itself once, as its first act, with an environment of `PATH=/usr/sbin:/usr/bin` alone. Every later image of the init starts with that environment, the image after a `reexec` step and the reaper included. A step and a helper start with it too, and a service starts with it and its `environment` entries.
+
+Go's runtime reads `GODEBUG`, `GOTRACEBACK`, `GOGC`, `GOMEMLIMIT`, and `GOMAXPROCS` before the init's code runs. In the first image those five can turn on the runtime's trace output and change its garbage collection and its thread count, until that image executes itself. A release's binary is static, so the kernel alone loads it, whatever a variable such as `LD_PRELOAD` holds.
+
 A `reexec` step executes the init again under the name `reexec`, with the number of the next step as its one argument. The kernel and an initrd's switch-root name the init by its path, so only a `reexec` step gives that name.
 
 In a rootless Podman container, a shell with umask 0 executed the init as PID 1 with the arguments `/etc/other.json` and `no_timer_check`. The init performed the steps of `/etc/confined.json`, and the step after a `reexec` step read `reexec 3` as PID 1's command line. PID 1, each service, and each helper read `Umask` 0022. A service as user 1001 made a file with mode 644 and a directory with mode 755. `/run/confined` kept mode 711, and the limiter's socket kept mode 600 (kernel 7.3.9, 2026-12-19).

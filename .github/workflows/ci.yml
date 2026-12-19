@@ -23,8 +23,14 @@ jobs:
           for module in $MODULES; do
             (cd $module && test -z "$(gofmt -l .)" && go vet ./... && go test ./...)
           done
-      # The init's tests that make a PID namespace skip without user 0, so the run repeats them as user 0.
-      - run: (cd init && go test -c -o "$RUNNER_TEMP/init.test" . && sudo "$RUNNER_TEMP/init.test")
+      # The init's tests that make a PID namespace skip without user 0 or without the commands beside the
+      # test binary, so the run repeats them with both and fails when one skips.
+      - run: |
+          cd init
+          go build -o "$RUNNER_TEMP/commands/" ./...
+          go test -c -o "$RUNNER_TEMP/commands/init.test" .
+          sudo "$RUNNER_TEMP/commands/init.test" -test.v | tee "$RUNNER_TEMP/tests.log"
+          ! grep -e '--- SKIP' "$RUNNER_TEMP/tests.log"
       - run: |
           for module in $MODULES; do
             (cd $module && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
