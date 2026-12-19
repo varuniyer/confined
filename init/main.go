@@ -49,8 +49,17 @@ type step struct {
 	Seconds    *int            `json:"seconds"`
 }
 
+type service struct {
+	Name        string   `json:"name"`
+	Command     []string `json:"command"`
+	Environment []string `json:"environment"`
+	Wait        bool     `json:"wait"`
+	Restart     bool     `json:"restart"`
+}
+
 type configuration struct {
-	Steps []step `json:"steps"`
+	Steps    []step    `json:"steps"`
+	Services []service `json:"services"`
 }
 
 const pathAssignment = "PATH=/usr/sbin:/usr/bin"
@@ -95,13 +104,13 @@ func reap() {
 }
 
 // The channel that start returns receives exactly one wait status, from reap.
-func start(name string, command []string) (int, chan syscall.WaitStatus, error) {
+func start(name string, command, environment []string) (int, chan syscall.WaitStatus, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return 0, nil, err
 	}
 	child := exec.Command(command[0], command[1:]...)
-	child.Env = []string{pathAssignment}
+	child.Env = append([]string{pathAssignment}, environment...)
 	child.Stdout, child.Stderr = writer, writer
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	done := make(chan syscall.WaitStatus, 1)
@@ -174,7 +183,7 @@ func perform(index int, s step) error {
 		}
 		return mount(device, s.Partition.filesystem)
 	case len(s.Run) > 0:
-		pid, done, err := start(s.Run[0], s.Run)
+		pid, done, err := start(s.Run[0], s.Run, nil)
 		if err != nil {
 			return err
 		}
@@ -215,6 +224,35 @@ func perform(index int, s step) error {
 	return fmt.Errorf("step %d names no action", index)
 }
 
+// supervise sends to started once, after the first start, or after the first run of a service with Wait.
+func supervise(s service, started chan<- error) {
+	for first := true; ; first = false {
+		_, done, err := start(s.Name, s.Command, s.Environment)
+		var status syscall.WaitStatus
+		if err == nil && (s.Wait || !first) {
+			status = <-done
+			done = nil
+		}
+		if first {
+			if err == nil && s.Wait && status.ExitStatus() != 0 {
+				err = fmt.Errorf("%s ended with status %d", s.Name, status.ExitStatus())
+			}
+			started <- err
+		}
+		if err != nil {
+			logLine(s.Name, err.Error())
+		}
+		if done != nil {
+			status = <-done
+		}
+		logLine(s.Name, fmt.Sprintf("ended with status %d", status.ExitStatus()))
+		if !s.Restart {
+			return
+		}
+		time.Sleep(5 * time.Second)
+	}
+}
+
 // The read-only remount in stop closes the root filesystem's journal before the machine restarts.
 func stop(rebootCommand int) {
 	syscall.Kill(-1, syscall.SIGTERM)
@@ -249,6 +287,18 @@ func main() {
 	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)
+	go func() {
+		for _, s := range loaded.Services {
+			started := make(chan error, 1)
+			go supervise(s, started)
+			if err := <-started; err != nil && s.Wait {
+				logLine("failed", err.Error())
+				signals <- syscall.SIGTERM
+				return
+			}
+		}
+		logLine("services", "all started")
+	}()
 	if received := <-signals; received == syscall.SIGUSR1 {
 		stop(syscall.LINUX_REBOOT_CMD_POWER_OFF)
 	}
