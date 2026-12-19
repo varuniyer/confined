@@ -1,5 +1,5 @@
 // The connection-limiter command accepts TCP connections on file descriptor 3 and joins each allowed one
-// to the Unix socket of a service. It refuses a source outside the allowed prefixes, and it blocks a
+// to a service, at the path of its Unix socket or at its TCP address. It refuses a source outside the allowed prefixes, and it blocks a
 // source that passes a limit, so every service behind it gets the same limits.
 package main
 
@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -23,7 +24,7 @@ type source struct {
 
 func main() {
 	if len(os.Args) < 7 {
-		fmt.Fprintln(os.Stderr, "usage: connection-limiter <service socket> <connections per minute> <open connections> <block seconds> <proxy-protocol|plain> <allowed prefix>...")
+		fmt.Fprintln(os.Stderr, "usage: connection-limiter <service socket or address> <connections per minute> <open connections> <block seconds> <proxy-protocol|plain> <allowed prefix>...")
 		os.Exit(2)
 	}
 	perMinute, errPerMinute := strconv.Atoi(os.Args[2])
@@ -98,7 +99,11 @@ func main() {
 				state.open--
 				lock.Unlock()
 			}()
-			service, err := net.Dial("unix", os.Args[1])
+			network := "tcp4"
+			if strings.HasPrefix(os.Args[1], "/") {
+				network = "unix"
+			}
+			service, err := net.Dial(network, os.Args[1])
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "connection-limiter:", err)
 				return
@@ -111,7 +116,7 @@ func main() {
 			// Each direction ends with a half-close, so the other direction still delivers what is in flight.
 			go func() {
 				io.Copy(service, accepted)
-				service.(*net.UnixConn).CloseWrite()
+				service.(interface{ CloseWrite() error }).CloseWrite()
 			}()
 			io.Copy(accepted, service)
 			accepted.(*net.TCPConn).CloseWrite()
