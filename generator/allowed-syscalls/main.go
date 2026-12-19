@@ -1,8 +1,8 @@
 //go:generate go run generate.go
 
 // The allowed-syscalls command turns lists of system calls into the allowed_syscalls entry of a service,
-// as TOML on standard output. A list line reads "syscall <name or number>", and a name is resolved for
-// the architecture in the first argument. A "libc" line stops it.
+// as TOML on standard output, with names resolved for the architecture in the first argument. A "libc"
+// line takes the system calls of that function's "row" line, which a libc-table file gives.
 package main
 
 import (
@@ -22,8 +22,29 @@ func run(architecture string, listPaths []string) error {
 	if !known {
 		return fmt.Errorf("numbers.go holds no architecture named %s", architecture)
 	}
+	// A row gives the fields of a libc-table line after the function's name.
+	rows, libcFunctions := map[string][]string{}, map[string]string{}
 	// A label is the name a list gave a number, or "number N" while no list has named it.
 	labels := map[int64]string{}
+	add := func(path, numberOrName string) error {
+		label := strings.ToLower(strings.TrimPrefix(numberOrName, "SYS_"))
+		number, known := architectureNumbers[label]
+		if parsed, err := strconv.ParseInt(numberOrName, 10, 32); err == nil {
+			number, known, label = parsed, true, "number "+numberOrName
+			for name, named := range architectureNumbers {
+				if named == parsed {
+					label = name
+				}
+			}
+		}
+		if !known {
+			return fmt.Errorf("%s: %s has no system call named %s", path, architecture, numberOrName)
+		}
+		if earlier, listed := labels[number]; !listed || strings.HasPrefix(earlier, "number ") {
+			labels[number] = label
+		}
+		return nil
+	}
 	for _, path := range listPaths {
 		file, err := os.Open(path)
 		if err != nil {
@@ -33,32 +54,52 @@ func run(architecture string, listPaths []string) error {
 		lines := bufio.NewScanner(file)
 		for lines.Scan() {
 			fields := strings.Fields(lines.Text())
-			if len(fields) == 2 && fields[0] == "libc" {
-				return fmt.Errorf("%s: the libc function %s needs a table of its system calls", path, fields[1])
-			}
-			if len(fields) != 2 || fields[0] != "syscall" {
-				continue
-			}
-			label := strings.ToLower(strings.TrimPrefix(fields[1], "SYS_"))
-			number, known := architectureNumbers[label]
-			if parsed, err := strconv.ParseInt(fields[1], 10, 32); err == nil {
-				number, known, label = parsed, true, "number "+fields[1]
-				for name, named := range architectureNumbers {
-					if named == parsed {
-						label = name
-					}
+			switch {
+			case len(fields) == 2 && fields[0] == "architecture":
+				if map[string]string{"aarch64": "arm64", "x86_64": "amd64"}[fields[1]] != architecture {
+					return fmt.Errorf("%s: the table is for %s", path, fields[1])
 				}
-			}
-			if !known {
-				return fmt.Errorf("%s: %s has no system call named %s", path, architecture, fields[1])
-			}
-			if earlier, listed := labels[number]; !listed || strings.HasPrefix(earlier, "number ") {
-				labels[number] = label
+			case len(fields) >= 2 && fields[0] == "row":
+				rows[fields[1]] = fields[2:]
+			case len(fields) == 2 && fields[0] == "libc":
+				libcFunctions[fields[1]] = path
+			case len(fields) == 2 && fields[0] == "syscall":
+				if err := add(path, fields[1]); err != nil {
+					return err
+				}
 			}
 		}
 		if err := lines.Err(); err != nil {
 			return err
 		}
+	}
+	// libc runs a program's main from __libc_start_main, so a program that calls libc takes that row too.
+	if len(libcFunctions) > 0 {
+		libcFunctions["__libc_start_main"] = "the tables"
+	}
+	for pending := libcFunctions; len(pending) > 0; {
+		next := map[string]string{}
+		for function, path := range pending {
+			row, tabled := rows[function]
+			if !tabled {
+				return fmt.Errorf("%s: the libc function %s needs a row in a table", path, function)
+			}
+			for _, field := range row {
+				if needed, isNeed := strings.CutPrefix(field, "needs:"); isNeed {
+					if _, seen := libcFunctions[needed]; !seen {
+						next[needed] = "the row of " + function
+					}
+				} else if field == "unresolved" {
+					return fmt.Errorf("%s: the libc function %s reaches a system call with a variable number", path, function)
+				} else if err := add("the row of "+function, field); err != nil {
+					return err
+				}
+			}
+		}
+		for function, path := range next {
+			libcFunctions[function] = path
+		}
+		pending = next
 	}
 	if len(labels) == 0 {
 		return fmt.Errorf("the lists hold no system call")
@@ -78,7 +119,7 @@ func run(architecture string, listPaths []string) error {
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: allowed-syscalls <arm64|amd64> <list file>...")
+		fmt.Fprintln(os.Stderr, "usage: allowed-syscalls <arm64|amd64> <list or table file>...")
 		os.Exit(2)
 	}
 	if err := run(os.Args[1], os.Args[2:]); err != nil {
