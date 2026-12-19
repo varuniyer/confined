@@ -2,7 +2,7 @@
 
 // The allowed-syscalls command turns lists of system calls into the allowed_syscalls entry of a service,
 // as TOML on standard output. A list line reads "syscall <name or number>", and a name is resolved for
-// the architecture in the first argument.
+// the architecture in the first argument. A "libc" line stops it.
 package main
 
 import (
@@ -33,6 +33,9 @@ func run(architecture string, listPaths []string) error {
 		lines := bufio.NewScanner(file)
 		for lines.Scan() {
 			fields := strings.Fields(lines.Text())
+			if len(fields) == 2 && fields[0] == "libc" {
+				return fmt.Errorf("%s: the libc function %s needs a table of its system calls", path, fields[1])
+			}
 			if len(fields) != 2 || fields[0] != "syscall" {
 				continue
 			}
