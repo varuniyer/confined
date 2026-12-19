@@ -415,54 +415,62 @@ func launch(c launchSettings, command []string) error {
 }
 
 // verify compares what the kernel reports of a started service with its configuration, so it catches a
-// confinement that the init failed to apply. A service that ended before the comparison passes.
-func verify(pid int, s service, cgroup string, launched bool, networkNamespace *os.File) error {
-	process := "/proc/" + strconv.Itoa(pid)
-	own, _ := os.Readlink("/proc/self/exe")
-	for deadline := time.Now().Add(5 * time.Second); launched; time.Sleep(10 * time.Millisecond) {
-		// The launch image of the init becomes the service at its exec.
-		if running, err := os.Readlink(process + "/exe"); err != nil || running != own {
-			break
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%s never left the init's image", s.Name)
-		}
-	}
-	status, err := os.ReadFile(process + "/status")
-	if err != nil {
-		return nil
-	}
-	if s.confinement != (confinement{}) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
-		return fmt.Errorf("%s runs without no-new-privileges", s.Name)
-	}
-	if s.AllowedSyscalls != nil && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
-		return fmt.Errorf("%s runs without its system call filter", s.Name)
-	}
-	if s.UserID != nil {
-		// Each line holds the real, effective, saved, and filesystem id.
-		for line, id := range map[string]int{"Uid": *s.UserID, "Gid": *s.GroupID} {
-			if !strings.Contains(string(status), fmt.Sprintf("\n%s:\t%d\t%d\t%d\t%d\n", line, id, id, id, id)) {
-				return fmt.Errorf("%s runs with another %s than %d", s.Name, line, id)
+// confinement that the init failed to apply. A service that ended before the comparison passes. On a
+// mismatch the machine stops and verify stays in its call, so the init starts no later service.
+func verify(pid int, s service, cgroup string, launched bool, networkNamespace *os.File) {
+	mismatch := func() error {
+		process := "/proc/" + strconv.Itoa(pid)
+		own, _ := os.Readlink("/proc/self/exe")
+		for deadline := time.Now().Add(5 * time.Second); launched; time.Sleep(10 * time.Millisecond) {
+			// The launch image of the init becomes the service at its exec.
+			if running, err := os.Readlink(process + "/exe"); err != nil || running != own {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("%s never left the init's image", s.Name)
 			}
 		}
-	}
-	if content, err := os.ReadFile(process + "/cgroup"); err == nil {
-		if membership := strings.TrimSpace(string(content)); membership != "0::"+strings.TrimPrefix(cgroup, "/sys/fs/cgroup") {
-			return fmt.Errorf("%s runs in cgroup %q", s.Name, membership)
+		status, err := os.ReadFile(process + "/status")
+		if err != nil {
+			return nil
 		}
-	}
-	if networkNamespace != nil {
-		expected, _ := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(networkNamespace.Fd())))
-		if running, err := os.Readlink(process + "/ns/net"); err == nil && running != expected {
-			return fmt.Errorf("%s runs in network namespace %s", s.Name, running)
+		if s.confinement != (confinement{}) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
+			return fmt.Errorf("%s runs without no-new-privileges", s.Name)
 		}
-	}
-	if content, err := os.ReadFile(process + "/attr/current"); err == nil && s.SELinuxContext != nil {
-		if context := strings.TrimRight(string(content), "\x00\n"); context != *s.SELinuxContext {
-			return fmt.Errorf("%s runs as %q", s.Name, context)
+		if s.AllowedSyscalls != nil && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
+			return fmt.Errorf("%s runs without its system call filter", s.Name)
 		}
+		if s.UserID != nil {
+			// Each line holds the real, effective, saved, and filesystem id.
+			for line, id := range map[string]int{"Uid": *s.UserID, "Gid": *s.GroupID} {
+				if !strings.Contains(string(status), fmt.Sprintf("\n%s:\t%d\t%d\t%d\t%d\n", line, id, id, id, id)) {
+					return fmt.Errorf("%s runs with another %s than %d", s.Name, line, id)
+				}
+			}
+		}
+		if content, err := os.ReadFile(process + "/cgroup"); err == nil {
+			if membership := strings.TrimSpace(string(content)); membership != "0::"+strings.TrimPrefix(cgroup, "/sys/fs/cgroup") {
+				return fmt.Errorf("%s runs in cgroup %q", s.Name, membership)
+			}
+		}
+		if networkNamespace != nil {
+			expected, _ := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(networkNamespace.Fd())))
+			if running, err := os.Readlink(process + "/ns/net"); err == nil && running != expected {
+				return fmt.Errorf("%s runs in network namespace %s", s.Name, running)
+			}
+		}
+		if content, err := os.ReadFile(process + "/attr/current"); err == nil && s.SELinuxContext != nil {
+			if context := strings.TrimRight(string(content), "\x00\n"); context != *s.SELinuxContext {
+				return fmt.Errorf("%s runs as %q", s.Name, context)
+			}
+		}
+		return nil
+	}()
+	if mismatch != nil {
+		logLine("failed", mismatch.Error())
+		syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		select {}
 	}
-	return nil
 }
 
 // throughLaunch returns the command and files that start a command through the launch image of the init.
@@ -638,12 +646,7 @@ func supervise(s service, started chan<- error) {
 	for first := true; ; first = false {
 		pid, done, err := start(s.Name, command, s.Environment, files, &cgroup, s.Restart)
 		if err == nil {
-			if mismatch := verify(pid, s, cgroup, launched, networkNamespace); mismatch != nil {
-				logLine("failed", mismatch.Error())
-				syscall.Kill(os.Getpid(), syscall.SIGTERM)
-				// The start stays unfinished, so the init starts no later service and keeps its privileges.
-				select {}
-			}
+			verify(pid, s, cgroup, launched, networkNamespace)
 		}
 		if err == nil && s.MemoryMax != nil {
 			err = os.WriteFile(cgroup+"/memory.max", []byte(*s.MemoryMax), 0o644)
