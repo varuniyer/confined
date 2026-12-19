@@ -58,6 +58,7 @@ type service struct {
 	Wait         bool     `json:"wait"`
 	Restart      bool     `json:"restart"`
 	EverySeconds *int     `json:"every_seconds"`
+	MemoryMax    *string  `json:"memory_max"`
 }
 
 type configuration struct {
@@ -107,7 +108,7 @@ func reap() {
 }
 
 // The channel that start returns receives exactly one wait status, from reap.
-func start(name string, command, environment []string, files []*os.File) (int, chan syscall.WaitStatus, error) {
+func start(name string, command, environment []string, files []*os.File, cgroup *string) (int, chan syscall.WaitStatus, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return 0, nil, err
@@ -116,6 +117,17 @@ func start(name string, command, environment []string, files []*os.File) (int, c
 	child.Env = append([]string{pathAssignment}, environment...)
 	child.Stdout, child.Stderr, child.ExtraFiles = writer, writer, files
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if cgroup != nil {
+		if err := os.MkdirAll(*cgroup, 0o755); err != nil {
+			return 0, nil, err
+		}
+		directory, err := os.Open(*cgroup)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer directory.Close()
+		child.SysProcAttr.UseCgroupFD, child.SysProcAttr.CgroupFD = true, int(directory.Fd())
+	}
 	done := make(chan syscall.WaitStatus, 1)
 	exitsLock.Lock()
 	err = child.Start()
@@ -186,7 +198,7 @@ func perform(index int, s step) error {
 		}
 		return mount(device, s.Partition.filesystem)
 	case len(s.Run) > 0:
-		pid, done, err := start(s.Run[0], s.Run, nil, nil)
+		pid, done, err := start(s.Run[0], s.Run, nil, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -251,8 +263,12 @@ func supervise(s service, started chan<- error) {
 		}
 		files = append(files, file)
 	}
+	cgroup := "/sys/fs/cgroup/" + s.Name
 	for first := true; ; first = false {
-		_, done, err := start(s.Name, s.Command, s.Environment, files)
+		_, done, err := start(s.Name, s.Command, s.Environment, files, &cgroup)
+		if err == nil && s.MemoryMax != nil {
+			err = os.WriteFile(cgroup+"/memory.max", []byte(*s.MemoryMax), 0o644)
+		}
 		var status syscall.WaitStatus
 		if err == nil && (s.Wait || !first) {
 			status = <-done
