@@ -125,6 +125,9 @@ type service struct {
 	PrivateNetwork *privateNetwork `json:"private_network"`
 }
 
+// PID 1 moves into this cgroup, where each step and the reaper run too.
+const initCgroup = "/sys/fs/cgroup/init"
+
 // A helper's cgroup carries its service's name and one of these endings, the limiter's with its table's index.
 const limiterCgroupEnding, proxyCgroupEnding = "-limiter-", "-proxy"
 
@@ -236,6 +239,9 @@ func (c configuration) refusal() error {
 		}
 		if names[s.Name] {
 			return fmt.Errorf("service %d: the name %s belongs to an earlier service", index, s.Name)
+		}
+		if s.Name == filepath.Base(initCgroup) {
+			return fmt.Errorf("service %d: the name %s is the cgroup of the init", index, s.Name)
 		}
 		names[s.Name] = true
 		if len(s.Command) == 0 {
@@ -1221,7 +1227,12 @@ func main() {
 	}
 	// A cgroup holds the files of a controller only once its parent's cgroup.subtree_control names it.
 	if len(loaded.Services) > 0 {
-		if err := os.WriteFile("/sys/fs/cgroup/cgroup.subtree_control", []byte("+memory +pids +cpu"), 0); err != nil {
+		os.Mkdir(initCgroup, 0o755)
+		err := os.WriteFile(initCgroup+"/cgroup.procs", []byte("1"), 0)
+		if err == nil {
+			err = os.WriteFile("/sys/fs/cgroup/cgroup.subtree_control", []byte("+memory +pids +cpu"), 0)
+		}
+		if err != nil {
 			logLine("failed", "enabling the memory, pids, and cpu controllers: "+err.Error())
 			stop(syscall.LINUX_REBOOT_CMD_RESTART)
 		}

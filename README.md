@@ -16,9 +16,9 @@ You need Go, and Podman to run the init as PID 1 of a container.
    {"services": [{"name": "hello", "command": ["/usr/bin/sh", "-c", "echo hello from user $(id -u); exec sleep infinity"], "user_id": 1001, "group_id": 1001}]}
    EOF
    ```
-3. Run the init as PID 1 with that configuration (see [How the init starts](docs/init-start.md)). It logs the service's line, and Ctrl-C stops it:
+3. Run the init as PID 1 with that configuration (see [How the init starts](docs/init-start.md)). It logs the service's line, and Ctrl-C stops it. The container holds `CAP_SYS_ADMIN`, with which the init makes the service's IPC namespace:
    ```
-   podman run --rm --systemd=always -v ./build:/usr/lib/confined:ro,Z -v ./build/confined.json:/etc/confined.json:ro,Z registry.fedoraproject.org/fedora:45 /usr/lib/confined/init
+   podman run --rm --systemd=always --cap-add=sys_admin -v ./build:/usr/lib/confined:ro,Z -v ./build/confined.json:/etc/confined.json:ro,Z registry.fedoraproject.org/fedora:45 /usr/lib/confined/init
    ```
 4. Derive the system call filter of a program, here the reaper's (see [An init that drops its privileges](docs/privilege-drop.md)):
    ```
