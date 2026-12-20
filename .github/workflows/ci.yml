@@ -24,13 +24,15 @@ jobs:
             (cd $module && test -z "$(gofmt -l .)" && go vet ./... && go test ./...)
           done
       # The init's tests that make a PID namespace skip without user 0 or without the commands beside the
-      # test binary, so the run repeats them with both and fails when one skips.
+      # test binary, so the run repeats them with both and fails when one skips. Every user reaches /tmp,
+      # where a helper executes its command as its own user.
       - run: |
+          set -o pipefail
           cd init
-          go build -o "$RUNNER_TEMP/commands/" ./...
-          go test -c -o "$RUNNER_TEMP/commands/init.test" .
-          sudo "$RUNNER_TEMP/commands/init.test" -test.v | tee "$RUNNER_TEMP/tests.log"
-          ! grep -e '--- SKIP' "$RUNNER_TEMP/tests.log"
+          go build -o /tmp/commands/ ./...
+          go test -c -o /tmp/commands/init.test .
+          sudo /tmp/commands/init.test -test.v | tee /tmp/tests.log
+          if grep -e '--- SKIP' /tmp/tests.log; then exit 1; fi
       - run: |
           for module in $MODULES; do
             (cd $module && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)

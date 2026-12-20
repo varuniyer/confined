@@ -54,7 +54,8 @@ func performAsPID1(t *testing.T, configuration string, arguments ...string) stri
 			return directory
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the init made no done file")
+			output, _ := os.ReadFile(directory + "/logged")
+			t.Fatalf("the init made no done file and logged %q", output)
 		}
 	}
 }
