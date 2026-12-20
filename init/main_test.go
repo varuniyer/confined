@@ -102,9 +102,19 @@ func TestMain(m *testing.M) {
 			fmt.Sscan(string(pauses), &first, &longest)
 			firstPause, longestPause = time.Duration(first)*time.Second, time.Duration(longest)*time.Second
 		}
-		// A test's step makes the file under which a child has one second to reach its exec.
-		if _, err := os.Stat("exec-wait-of-one-second"); err == nil {
-			execWait = time.Second
+		// Under this argument PID 1 keeps one processor of those it may run on. The mask belongs to the
+		// thread, which the exec under the name reexec keeps, so the runtime of that image counts one.
+		if os.Getpid() == 1 && slices.Contains(os.Args, "one-processor") {
+			var processors [128]uint64
+			syscall.RawSyscall(syscall.SYS_SCHED_GETAFFINITY, 0, unsafe.Sizeof(processors), uintptr(unsafe.Pointer(&processors)))
+			for index, word := range processors {
+				if word != 0 {
+					processors = [128]uint64{}
+					processors[index] = word & -word
+					break
+				}
+			}
+			syscall.RawSyscall(syscall.SYS_SCHED_SETAFFINITY, 0, unsafe.Sizeof(processors), uintptr(unsafe.Pointer(&processors)))
 		}
 		main()
 	}
@@ -524,13 +534,30 @@ func TestInitKillsALaunchImageThatNeverExecutesItsCommand(t *testing.T) {
 	}
 }
 
-func TestInitEndsAChildThatAFrozenCgroupKeepsFromItsExec(t *testing.T) {
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "touch exec-wait-of-one-second && mkdir /sys/fs/cgroup/confined-test-frozen && echo 1 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze"]}, {"reexec": true}],
-		"services": [{"name": "confined-test-frozen", "command": ["/bin/true"]},
-		{"name": "last", "wait": true, "command": ["/bin/sh", "-c", "echo 0 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze; rmdir /sys/fs/cgroup/confined-test-frozen; touch done"]}]}`)
+func TestInitOnOneProcessorReapsAndLogsWhileAFrozenCgroupHoldsALaunchImage(t *testing.T) {
+	// The process that the step leaves thaws the cgroup after 15 seconds, so an init that waits for the thaw ends the test too.
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "mkdir /sys/fs/cgroup/confined-test-frozen && echo 1 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze && cat /proc/uptime > began; (sleep 15; touch thawed; echo 0 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze) > thaw 2>&1 &"]}],
+		"services": [{"name": "early", "command": ["/bin/sh", "-c", "sleep 1; echo a line of early"]},
+		{"name": "confined-test-frozen", "command": ["/bin/true"]},
+		{"name": "last", "wait": true, "command": ["/bin/sh", "-c", "cat /proc/uptime > failed; grep Cpus_allowed_list /proc/1/status > processors; for file in thawed /sys/fs/cgroup/confined-test-frozen; do [ -e $file ] && echo $file; done > left; touch done"]}]}`, "one-processor")
 	logged, err := os.ReadFile(directory + "/logged")
-	if lines := "confined: confined-test-frozen: the child reached no exec within 1s, so the init ends the processes of its cgroup\nconfined: confined-test-frozen: ended with status -1\n"; err != nil || !strings.HasPrefix(string(logged), lines) {
+	if lines := "confined: early: a line of early\nconfined: early: ended with status 0\nconfined: confined-test-frozen: the first start failed: the launch image never executed the command\n"; err != nil || !strings.HasPrefix(string(logged), lines) {
 		t.Errorf("the init logged %q %v, which starts with other lines than %q", logged, err, lines)
+	}
+	if processors, err := os.ReadFile(directory + "/processors"); err != nil || !regexp.MustCompile(`^Cpus_allowed_list:\t\d+\n$`).Match(processors) {
+		t.Errorf("PID 1 ran on %q %v, which is other than one processor", processors, err)
+	}
+	var began, failed float64
+	for file, uptime := range map[string]*float64{"began": &began, "failed": &failed} {
+		content, _ := os.ReadFile(directory + "/" + file)
+		fmt.Sscan(string(content), uptime)
+	}
+	// verify gives the launch image five seconds and the removal of the cgroup one more.
+	if seconds := failed - began; began == 0 || seconds < 5 || seconds > 10 {
+		t.Errorf("the service after the frozen one ran %.2f seconds after the step, outside the 5 to 10 seconds of an init that keeps running", seconds)
+	}
+	if left, err := os.ReadFile(directory + "/left"); err != nil || len(left) != 0 {
+		t.Errorf("the service after the failed start found %q %v, the thaw or the cgroup", left, err)
 	}
 }
 

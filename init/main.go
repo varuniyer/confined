@@ -84,10 +84,11 @@ func setsNoNewPrivileges(i ids, c confinement, joinsPrivateNetwork bool) bool {
 	return i.UserID != nil || c != (confinement{}) || joinsPrivateNetwork
 }
 
-// launchSettings is what the init passes to its launch image: the ids to take, the confinement to apply,
-// and the number of the descriptor that holds the network namespace to join. The init sets
-// opensCommandAlone for the reaper, whose one file is its command.
+// launchSettings is what the init passes to its launch image: the cgroup to enter, the ids to take, the
+// confinement to apply, and the number of the descriptor that holds the network namespace to join. The
+// init sets opensCommandAlone for the reaper, whose one file is its command.
 type launchSettings struct {
+	Cgroup *string `json:"cgroup"`
 	ids
 	confinement
 	NetworkNamespaceDescriptor *int `json:"network_namespace_descriptor"`
@@ -537,9 +538,6 @@ func reap() {
 	}
 }
 
-// execWait is the time that start gives a child in a cgroup to reach its exec.
-var execWait = 30 * time.Second
-
 // The channel that start returns receives the child's wait status once the relay has logged every line of
 // the child's output. It receives the status a second after the child ended while a process still holds
 // the output's pipe open, and the relay goes on logging until the init's next image.
@@ -568,23 +566,12 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 				return 0, nil, err
 			}
 		}
-		directory, err := os.Open(*cgroup)
-		if err != nil {
-			return 0, nil, err
-		}
-		defer directory.Close()
-		child.SysProcAttr.UseCgroupFD, child.SysProcAttr.CgroupFD = true, int(directory.Fd())
-		// Start returns once the child reaches its exec, and a child in a frozen cgroup stays short of it.
-		unexecuted := time.AfterFunc(execWait, func() {
-			logLine(name, fmt.Sprintf("the child reached no exec within %v, so the init ends the processes of its cgroup", execWait))
-			os.WriteFile(*cgroup+"/cgroup.kill", []byte("1"), 0)
-		})
-		defer unexecuted.Stop()
 		// System V objects and POSIX message queues live in the IPC namespace, which ends with its last process.
 		child.SysProcAttr.Cloneflags = syscall.CLONE_NEWIPC
 	}
 	ended, relayed, done := make(chan syscall.WaitStatus, 1), make(chan struct{}), make(chan syscall.WaitStatus, 1)
 	exitsLock.Lock()
+	// The child starts in the init's cgroup, which its launch image leaves for the cgroup of its settings.
 	err = child.Start()
 	var pid int
 	if err == nil {
@@ -760,6 +747,12 @@ func systemCallFilter(allowed []int, numbers architectureNumbers) []syscall.Sock
 // service's only thread, so the filter always admits execve.
 func launch(c launchSettings, command []string) error {
 	runtime.LockOSThread()
+	// A write of 0 moves the writing process, so the launch image enters the cgroup ahead of every other act.
+	if c.Cgroup != nil {
+		if err := os.WriteFile(*c.Cgroup+"/cgroup.procs", []byte("0"), 0); err != nil {
+			return err
+		}
+	}
 	if c.NetworkNamespaceDescriptor != nil {
 		if _, _, errno := syscall.RawSyscall(setnsNumber, uintptr(*c.NetworkNamespaceDescriptor), syscall.CLONE_NEWNET, 0); errno != 0 {
 			return fmt.Errorf("setns: %w", errno)
@@ -939,6 +932,13 @@ func verify(pid int, s service, cgroup string, networkNamespace *os.File) error 
 	}
 	if mismatch == errNeverExecuted {
 		os.WriteFile(cgroup+"/cgroup.kill", []byte("1"), 0)
+		// A launch image that has yet to enter the cgroup ends by its number, which stays its own until
+		// reap has waited for it.
+		exitsLock.Lock()
+		if _, running := exits[pid]; running {
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+		exitsLock.Unlock()
 		// The next start makes the directory anew, because some kernels end at once each process
 		// that starts in a cgroup after its cgroup.kill was written.
 		for deadline := time.Now().Add(time.Second); os.Remove(cgroup) != nil && time.Now().Before(deadline); {
@@ -954,9 +954,10 @@ func verify(pid int, s service, cgroup string, networkNamespace *os.File) error 
 	return nil
 }
 
-// throughLaunch returns the command and files that start a command through the launch image of the init.
-// The network namespace becomes the last file, whose descriptor number the launch image receives.
-func throughLaunch(command []string, files []*os.File, settings launchSettings, networkNamespace *os.File) ([]string, []*os.File) {
+// throughLaunch returns the command and files that start a command through the launch image of the init,
+// which enters the cgroup. The network namespace becomes the last file, whose descriptor number the launch image receives.
+func throughLaunch(command []string, files []*os.File, settings launchSettings, networkNamespace *os.File, cgroup string) ([]string, []*os.File) {
+	settings.Cgroup = &cgroup
 	if networkNamespace != nil {
 		files = append(files, networkNamespace)
 		descriptor := 2 + len(files)
@@ -999,7 +1000,7 @@ func waitBeforeStart(name string, pause time.Duration, ending <-chan struct{}) b
 // it and removes its cgroup. An init that keeps its privileges starts the helper again a restartPause
 // after each time it ends, and an init that drops them returns the error of the one start.
 func startHelper(name string, command []string, settings launchSettings, networkNamespace *os.File, cgroup string, files ...*os.File) (func(), error) {
-	command, files = throughLaunch(command, files, settings, networkNamespace)
+	command, files = throughLaunch(command, files, settings, networkNamespace, cgroup)
 	var began time.Time
 	startVerified := func() (chan syscall.WaitStatus, error) {
 		began = time.Now()
@@ -1235,7 +1236,7 @@ func supervise(s service, started chan<- error) {
 					command[0] = path
 				}
 				// Every service starts through the launch image, which makes the service's Landlock domain.
-				command, files = throughLaunch(command, files, launchSettings{ids: s.ids, confinement: s.confinement}, networkNamespace)
+				command, files = throughLaunch(command, files, launchSettings{ids: s.ids, confinement: s.confinement}, networkNamespace, cgroup)
 			} else {
 				for _, release := range slices.Backward(releases) {
 					release()
