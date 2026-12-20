@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -204,6 +205,14 @@ func (c configuration) refusal() error {
 		// A filter of execve alone answers the write and the exit of its process with an error.
 		if confined.AllowedSyscalls != nil && len(*confined.AllowedSyscalls) == 0 {
 			return fmt.Errorf("%s: allowed_syscalls needs one number or more", confined.name)
+		}
+		if confined.AllowedSyscalls != nil {
+			for _, number := range *confined.AllowedSyscalls {
+				// The filter compares 32 bits, in which a number past them equals another call's.
+				if number < 0 || number > math.MaxInt32 {
+					return fmt.Errorf("%s: the system call number %d is outside 0 to %d", confined.name, number, math.MaxInt32)
+				}
+			}
 		}
 		var ports []int
 		for _, list := range []*[]int{confined.ConnectTCPPorts, confined.BindTCPPorts} {

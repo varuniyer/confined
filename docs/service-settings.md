@@ -42,7 +42,7 @@ A service with a `private_network` table runs in a network namespace of its own,
 
 A service, a `limited_listen` table, a `private_network` table with a `proxy_port`, and the `drop_privileges` table each take these three settings:
 
-- `allowed_syscalls` lists the numbers of the system calls that the process may make, on the machine's architecture, as a list of one number or more. Without the setting, the process runs without a system call filter. The init adds `execve`. Another call fails with "Operation not permitted", and a call of another architecture ends the process.
+- `allowed_syscalls` lists the numbers of the system calls that the process may make, on the machine's architecture, as a list of one number or more, each from 0 to 2147483647. Without the setting, the process runs without a system call filter. The init adds `execve`. Another call fails with "Operation not permitted", and a call of another architecture ends the process.
 - `connect_tcp_ports` lists the ports, each from 0 to 65535, to which the process may open TCP connections, and an empty list permits none.
 - `bind_tcp_ports` lists the ports, each from 0 to 65535, on which the process may bind a TCP socket, and an empty list permits none.
 
