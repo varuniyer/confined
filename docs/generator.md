@@ -1,6 +1,6 @@
 # The generator
 
-For each program the generator reads the source, finds every operation the program can perform on the kernel, and writes the program's confinement: the settings the init applies when it starts the service, and an SELinux module (`.te` and `.fc`). A small configuration for each program supplies the facts its source lacks: the path of its binary, its directories and what each is for, its ports, and any feature the binary contains that the program should be denied.
+The generator derives the most constrained settings and SELinux policy under which a given program still does its work. For each program the generator reads the source, finds every operation the program can perform on the kernel, and writes the program's confinement: the settings the init applies when it starts the service, and an SELinux module (`.te` and `.fc`). A small configuration for each program supplies the facts its source lacks: the path of its binary, its directories and what each is for, its ports, and any feature the binary contains that the program should be denied.
 
 The first analyzer covers Go programs.
 

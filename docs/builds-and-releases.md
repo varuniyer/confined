@@ -1,12 +1,12 @@
 # Builds and releases
 
-`.github/workflows/ci.yml` tests `main` on each push and on each run that a request to GitHub's API starts, and it releases each tag. `aws/daily-workflow-runs.yaml` sends that request once a day. Every run first takes the newest version of every module that `init/` and `generator/` require, under the Go release that `go.mod` names. Go's checksum database checks each download. The same update runs locally in each of the two directories:
+`.github/workflows/ci.yml` tests `main` on each push and on each run that a request to GitHub's API starts (see [The daily run](#the-daily-run)), and it releases each tag. Every run first takes the newest version of every module that `init/` and `generator/` require, under the Go release that `go.mod` names. Go's checksum database checks each download. The same update runs locally in each of the two directories:
 
 ```
 go get -u -t ./... && go mod tidy
 ```
 
-Each run also runs `govulncheck` on both modules and fails when their code reaches a known vulnerability.
+Each run also runs `govulncheck` on both modules and fails when their code reaches a known vulnerability. Each run lists the packages that the commands of `init/` compile in on each architecture and fails when one comes from another module.
 
 A release holds every command for arm64 and amd64. It also holds `generator-go.mod` and `generator-go.sum`, the module versions that the release was built from. A build with those two files in place of `generator/go.mod` and `generator/go.sum` takes the same versions.
 
@@ -27,7 +27,7 @@ done
 
 ## The daily run
 
-`aws/daily-workflow-runs.yaml` is a CloudFormation template. Its stack makes one EventBridge rule for each repository in its `Repositories` parameter, and at 05:40 UTC each rule asks GitHub to start `ci.yml` on `main` of that repository. To deploy it:
+`aws/daily-workflow-runs.yaml` is a CloudFormation template. Its stack makes one EventBridge rule for each repository in its `Repositories` parameter, and each rule asks GitHub once a day, at 05:40 UTC, to start `ci.yml` on `main` of that repository. To deploy it:
 
 1. Create a fine-grained GitHub token that reaches only the listed repositories and holds the Actions permission with read and write access.
 2. Store the token in a Secrets Manager secret. This command reads the token from the terminal, so paste it and press Ctrl-D:
