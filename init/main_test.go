@@ -94,8 +94,7 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 	if err := os.WriteFile(directory+"/confined.json", []byte(configuration), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && mount -t proc proc /proc && touch /etc/null && mount --bind /dev/null /etc/null && mount -t tmpfs tmpfs /dev && touch /dev/null && mount --bind /etc/null /dev/null && exec setpriv --bounding-set -sys_admin,-sys_boot env GODEBUG=gctrace=1 CONFINED_STEP=1 LD_PRELOAD=/hostile.so PATH=/hostile "$0" "$@"`, binary}, arguments...)...)
-	// Without CAP_SYS_ADMIN and CAP_SYS_BOOT, an init that fails leaves the root filesystem writable.
+	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && mount -t proc proc /proc && touch /etc/null && mount --bind /dev/null /etc/null && mount -t tmpfs tmpfs /dev && touch /dev/null && mount --bind /etc/null /dev/null && exec env GODEBUG=gctrace=1 CONFINED_STEP=1 LD_PRELOAD=/hostile.so PATH=/hostile "$0" "$@"`, binary}, arguments...)...)
 	shell.Dir = directory
 	// The /dev of the shell holds null alone, so the init logs to its standard error.
 	logged, err := os.Create(directory + "/logged")
@@ -103,7 +102,20 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 		t.Fatal(err)
 	}
 	shell.Stderr = logged
-	shell.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID, Unshareflags: syscall.CLONE_NEWNS}
+	// The user namespace maps every id of the test's own to itself. The init holds each capability inside
+	// it alone, so an init that fails leaves the root filesystem writable and the machine running.
+	ownIDs, err := os.ReadFile("/proc/self/uid_map")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var everyID []syscall.SysProcIDMap
+	for _, extent := range strings.Split(strings.TrimSpace(string(ownIDs)), "\n") {
+		var first, outside, count int
+		fmt.Sscan(extent, &first, &outside, &count)
+		everyID = append(everyID, syscall.SysProcIDMap{ContainerID: first, HostID: first, Size: count})
+	}
+	shell.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWUSER, Unshareflags: syscall.CLONE_NEWNS,
+		UidMappings: everyID, GidMappings: everyID, GidMappingsEnableSetgroups: true}
 	if err := shell.Start(); err != nil {
 		t.Fatal(err)
 	}
