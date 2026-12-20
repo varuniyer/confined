@@ -494,3 +494,26 @@ func TestInitCutsALongLineReplacesControlCharactersAndDropsAFlood(t *testing.T) 
 		t.Errorf("the init logged a forged line or %d bytes", len(logged))
 	}
 }
+
+func TestInitWritesTheLimitsOfAServiceAndAHelperBeforeEachStarts(t *testing.T) {
+	everySystemCall := "0"
+	for number := 1; number < 600; number++ {
+		everySystemCall += "," + strconv.Itoa(number)
+	}
+	// The first service reads its own limits at its start, and the second reads those of the first one's limiter.
+	directory := performAsPID1(t, os.Args[0], `{"services": [
+		{"name": "limited", "memory_max": "64M", "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited/memory.max /sys/fs/cgroup/limited/pids.max > service; sleep 30"],
+			"limited_listen": [{"address": "127.0.0.1:48216", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_id": 2001, "group_id": 2001, "allowed_syscalls": [`+everySystemCall+`]}]},
+		{"name": "reading", "wait": true, "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited-limiter-0/memory.max /sys/fs/cgroup/limited-limiter-0/pids.max > helper; cat /sys/fs/cgroup/cgroup.subtree_control > controllers; touch done"]}]}`)
+	for file, expected := range map[string]string{"service": "67108864\n4096\n", "helper": "268435456\n256\n"} {
+		if limits, err := os.ReadFile(directory + "/" + file); err != nil || string(limits) != expected {
+			t.Errorf("memory.max and pids.max of the %s read %q %v in place of %q", file, limits, err, expected)
+		}
+	}
+	controllers, err := os.ReadFile(directory + "/controllers")
+	for _, controller := range []string{"memory", "pids", "cpu"} {
+		if !slices.Contains(strings.Fields(string(controllers)), controller) {
+			t.Errorf("cgroup.subtree_control holds %q %v, which lacks %s", controllers, err, controller)
+		}
+	}
+}

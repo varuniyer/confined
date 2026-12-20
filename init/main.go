@@ -396,7 +396,7 @@ func reap() {
 // The channel that start returns receives the child's wait status once the relay has logged every line of
 // the child's output. It receives the status a second after the child ended while a process still holds
 // the output's pipe open, and the relay goes on logging until the init's next image.
-func start(name string, command, environment []string, files []*os.File, cgroup *string, mustKeepRunning bool) (int, chan syscall.WaitStatus, error) {
+func start(name string, command, environment []string, files []*os.File, cgroup *string, limits map[string]string, mustKeepRunning bool) (int, chan syscall.WaitStatus, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return 0, nil, err
@@ -408,6 +408,12 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 	if cgroup != nil {
 		if err := os.MkdirAll(*cgroup, 0o755); err != nil {
 			return 0, nil, err
+		}
+		// Each limit is a file of the cgroup and its content, written before the child exists.
+		for file, content := range limits {
+			if err := os.WriteFile(*cgroup+"/"+file, []byte(content), 0o644); err != nil {
+				return 0, nil, err
+			}
 		}
 		directory, err := os.Open(*cgroup)
 		if err != nil {
@@ -502,7 +508,7 @@ func perform(index int, s step) error {
 		}
 		return mount(device, s.Partition.filesystem)
 	case len(s.Run) > 0:
-		pid, done, err := start(s.Run[0], s.Run, nil, nil, nil, false)
+		pid, done, err := start(s.Run[0], s.Run, nil, nil, nil, nil, false)
 		if err != nil {
 			return err
 		}
@@ -768,7 +774,7 @@ func startHelper(name string, command []string, settings launchSettings, network
 	var began time.Time
 	startVerified := func() (chan syscall.WaitStatus, error) {
 		began = time.Now()
-		pid, done, err := start(name, command, nil, files, &cgroup, true)
+		pid, done, err := start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", "pids.max": "256"}, true)
 		if err == nil {
 			if err = verify(pid, service{Name: name, ids: settings.ids, confinement: settings.confinement}, cgroup, true, networkNamespace); err != nil {
 				<-done
@@ -1013,7 +1019,11 @@ func supervise(s service, started chan<- error) {
 		var done chan syscall.WaitStatus
 		began := time.Now()
 		if err == nil {
-			pid, done, err = start(s.Name, command, s.Environment, files, &cgroup, s.Restart)
+			limits := map[string]string{"pids.max": "4096"}
+			if s.MemoryMax != nil {
+				limits["memory.max"] = *s.MemoryMax
+			}
+			pid, done, err = start(s.Name, command, s.Environment, files, &cgroup, limits, s.Restart)
 		}
 		if done != nil {
 			if err = verify(pid, s, cgroup, launched, networkNamespace); err != nil {
@@ -1023,9 +1033,6 @@ func supervise(s service, started chan<- error) {
 		}
 		// Only a command that started has a run, whose end and status the lines below wait for and log.
 		ran := done != nil
-		if err == nil && s.MemoryMax != nil {
-			err = os.WriteFile(cgroup+"/memory.max", []byte(*s.MemoryMax), 0o644)
-		}
 		var status syscall.WaitStatus
 		if err == nil && (s.Wait || !first) {
 			status = <-done
@@ -1135,6 +1142,13 @@ func main() {
 	if err != nil {
 		logLine("failed", err.Error())
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
+	}
+	// A cgroup holds the files of a controller only once its parent's cgroup.subtree_control names it.
+	if len(loaded.Services) > 0 {
+		if err := os.WriteFile("/sys/fs/cgroup/cgroup.subtree_control", []byte("+memory +pids +cpu"), 0); err != nil {
+			logLine("failed", "enabling the memory, pids, and cpu controllers: "+err.Error())
+			stop(syscall.LINUX_REBOOT_CMD_RESTART)
+		}
 	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)

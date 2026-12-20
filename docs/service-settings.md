@@ -10,11 +10,15 @@ Each table of the configuration's `services` list holds the settings of one serv
 - `wait`, set to `true`, makes the init wait for the service's end before it starts the next service. A first run that ends with a status other than 0 then counts as a start that failed.
 - `restart`, set to `true`, makes the init start the service again after each end and after each start that failed, whatever part of the start failed. The pause before a restart is five seconds at first and doubles with each restart up to five minutes, and a run of five minutes or more starts it over. The init logs each pause longer than five seconds.
 - `every_seconds`, 1 or more, makes the init start the service again that many seconds after each end, whatever `restart` holds. After a start that failed, the init waits the pause of a `restart` service where that pause is the longer one.
-- `memory_max` holds the text that the init writes to `memory.max` of the service's cgroup after each start: `max`, or a number of bytes with at most one suffix of `K`, `M`, `G`, `T`, `P`, and `E`, such as `512M`.
+- `memory_max` holds the text that the init writes to `memory.max` of the service's cgroup before each start: `max`, or a number of bytes with at most one suffix of `K`, `M`, `G`, `T`, `P`, and `E`, such as `512M`.
 - `user_id` and `group_id` name the user and the group that the service runs as (see [A service's user and group](service-user-and-group.md)).
 - `owned_directories` lists the directories that the init makes before the start and gives to the service's user and group with mode 0700. It needs a `user_id` and a `group_id`. Each entry is an absolute path without `.`, `..`, and a doubled or last slash, and it lies outside every owned directory of another service. The init opens each component of the path as a directory beneath the one before it, so a start fails where a component is a symbolic link.
 
 When the start of a service with `wait` fails, the init restarts the machine. After a failed first start of another service, the init logs the service's name and the error and goes on to the next service. A start that failed closes the sockets and the private network that it made. It ends the helpers that it started and removes their cgroups and the Unix sockets under `/run/confined`. The init logs each later start that failed with its error (see [An init that drops its privileges](privilege-drop.md) for an init with a `drop_privileges` table).
+
+## The cgroups
+
+Before the first service, the init writes `+memory +pids +cpu` to `/sys/fs/cgroup/cgroup.subtree_control`, so each cgroup below holds the files of those three controllers, and the kernel divides processor time among the cgroups by their equal `cpu.weight`. The init restarts the machine when that write fails. It makes the cgroup of a service or a helper and writes the cgroup's limits before the process starts. A service's `pids.max` is 4096. A connection limiter and an outbound proxy each get a `memory.max` of 256M and a `pids.max` of 256: with 1024 open connections that all carried data, a limiter held 49 MB and 6 threads on 4 processors (kernel 7.3.9, 2026-12-19).
 
 ## The output
 
