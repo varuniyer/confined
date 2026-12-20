@@ -3,15 +3,13 @@ description: Takes the newest version of every module that the modules in MODULE
 runs:
   using: composite
   steps:
-    # GITHUB_ENV gives the job's later steps the same GOTOOLCHAIN, the newest stable Go release, whose
-    # name is the first line of go.dev's answer. The step fails unless that release is the Go that runs.
+    # The first line of go.dev's answer names the newest stable Go release. The test stops a run whose Go
+    # is another release, which a failed request to go.dev leaves.
     - shell: bash
       run: |
-        newest=$(curl --fail --silent --show-error 'https://go.dev/VERSION?m=text')
-        export GOTOOLCHAIN=${newest%%$'\n'*}
+        export GOTOOLCHAIN=$(curl --fail --silent --show-error 'https://go.dev/VERSION?m=text' | head -n 1)
         echo "GOTOOLCHAIN=$GOTOOLCHAIN" >> "$GITHUB_ENV"
-        running=$(go env GOVERSION)
-        test "$running" = "$GOTOOLCHAIN"
+        test "$(go env GOVERSION)" = "$GOTOOLCHAIN"
         for module in $MODULES; do
           (cd $module && go get -u -t ./... && go mod tidy)
         done
