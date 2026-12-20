@@ -1,6 +1,6 @@
 # The configuration's steps
 
-`/etc/confined.json` holds one JSON object with three members, each of which the configuration may leave out: `steps`, a list of steps, `services`, a list of services, and `drop_privileges`, a table (see [An init that drops its privileges](privilege-drop.md)). That file is JSON written by hand, which the init reads with the standard library's decoder. The init accepts only the keys that these pages name, in every table.
+`/etc/confined.json` holds one JSON object with three members, each of which the configuration may leave out: `steps`, a list of steps, `services`, a list of services (see [A service's settings](service-settings.md)), and `drop_privileges`, a table (see [An init that drops its privileges](privilege-drop.md)). That file is JSON written by hand, which the init reads with the standard library's decoder. The init accepts only the keys that these pages name, in every table.
 
 The init performs the steps in order, then starts and watches the services. When the init refuses the configuration or a step fails, it logs the failure and restarts the machine.
 

@@ -1,0 +1,57 @@
+# A service's settings
+
+Each table of the configuration's `services` list holds the settings of one service (see [The configuration's steps](steps.md)). The init starts the services in the list's order, each once the service before it has started.
+
+## The command and its runs
+
+- `name` names the service in the log and its cgroup, `/sys/fs/cgroup/<name>`.
+- `command` holds the program and its arguments as a list.
+- `environment` lists the `NAME=value` entries that the service starts with (see [How the init starts](init-start.md)).
+- `wait`, set to `true`, makes the init wait for the service's end before it starts the next service. A first run that ends with a status other than 0 then counts as a start that failed.
+- `restart`, set to `true`, makes the init start the service again five seconds after each end.
+- `every_seconds` makes the init start the service again that many seconds after each end, whatever `restart` holds.
+- `memory_max` holds the text that the init writes to `memory.max` of the service's cgroup after each start.
+- `user_id` and `group_id` name the user and the group that the service runs as (see [A service's user and group](service-user-and-group.md)).
+- `owned_directories` lists the directories that the init makes before the start and gives to the service's user and group with mode 0700. It needs a `user_id` and a `group_id`.
+
+When the start of a service with `wait` fails, the init restarts the machine. After a failed start of another service, the init goes on to the next service (see [An init that drops its privileges](privilege-drop.md) for an init with a `drop_privileges` table).
+
+## The sockets
+
+`listen` lists sockets that the init binds and passes to the service as file descriptors from 3 on, in the list's order. The entry `udp:<port>` is a UDP socket on that port, and `tcp:<port>` is a listening TCP socket on that port. The init takes an entry with any prefix other than `udp` as a TCP one.
+
+`limited_listen` lists tables, each of which puts a connection limiter in front of the service. The limiter holds the listening TCP socket and joins each connection that it admits to the service. The service receives a listening Unix socket, `/run/confined/<name>-<index>.sock`, as the next file descriptor after those of `listen`. Each table holds:
+
+- `address` holds the IPv4 address and port of the TCP socket.
+- `sources` lists one or more prefixes, such as `192.0.2.0/24`, and the limiter closes a connection from an address outside them.
+- `connections_per_minute` and `open_connections` limit the connections that the limiter admits from one address within a minute and at one time.
+- `block_seconds` sets how long the limiter closes every connection from an address after a connection of that address passed a limit.
+- `proxy_protocol`, set to `true`, makes the limiter send a line of version 1 of the PROXY protocol, with the client's address and port, ahead of each connection's data.
+- `service_address` holds an IPv4 address and port that the service binds itself inside its private network. The limiter then joins that network and connects to the address in place of a Unix socket. The start of a service fails where a table holds a `service_address` and the service has no `private_network`.
+- The limiter takes the table's `user_id`, `group_id`, and settings of [the confinement](#the-confinement).
+
+An init that keeps its privileges starts a connection limiter or an outbound proxy again five seconds after it ends.
+
+## The private network
+
+A service with a `private_network` table runs in a network namespace of its own, which holds a loopback interface alone. With a `proxy_port` in the table, an outbound proxy outside the namespace listens on that port of the namespace's address 127.0.0.1. It is an HTTP CONNECT proxy. It connects only to the entries of the table's `destinations` list, each a `host:port`, and only at a public IPv4 address, whatever a destination's name resolves to. The proxy takes the table's `user_id`, `group_id`, and settings of [the confinement](#the-confinement).
+
+## The confinement
+
+A service, a `limited_listen` table, a `private_network` table with a `proxy_port`, and the `drop_privileges` table each take these three settings:
+
+- `allowed_syscalls` lists the numbers of the system calls that the process may make, on the machine's architecture. The init adds `execve`. Another call fails with "Operation not permitted", and a call of another architecture ends the process.
+- `connect_tcp_ports` lists the ports to which the process may open TCP connections, and an empty list permits none.
+- `bind_tcp_ports` lists the ports on which the process may bind a TCP socket, and an empty list permits none.
+
+The init sets no-new-privileges on a service that names ids, one of these three settings, or a `private_network`, and on every helper.
+
+Each helper runs under a system call filter: a `limited_listen` table and a `private_network` table with a `proxy_port` each name the `allowed_syscalls` of their helper, and the init refuses a configuration that leaves one out. The generator derives each helper's entry (see [The system call filter of a Go program](generator.md#the-system-call-filter-of-a-go-program)), and the repository holds it for each architecture (see [The system call lists of the init's commands](builds-and-releases.md#the-system-call-lists-of-the-inits-commands)).
+
+An empty `connect_tcp_ports` list keeps a limiter that forwards to a Unix socket from every TCP connection, and a proxy's list holds the ports of its destinations.
+
+Landlock's port rules pass every MPTCP socket, so a port list holds only where `net.mptcp.enabled` reads 0. The init writes that value in each private network it makes, and the machine's configuration sets it for the network that the init starts in. The launch stops with an error where a process with a port list would run with MPTCP on.
+
+`selinux_context` names the SELinux context of the service. The init compares what the kernel reports for each service and helper that it started with the configuration: no-new-privileges, the system call filter, the ids, the capability sets, the cgroup, the network namespace, and the SELinux context. It restarts the machine on a difference.
+
+In a rootless Podman container whose PID 1 was the init, a service inside a private network with `connect_tcp_ports` of 3128 and `bind_tcp_ports` of 8080 reached its proxy, bound port 8080, and got "permission denied" for a bind of port 8082 and a connection to port 8080 (kernel 7.3.9, 2026-12-19).
