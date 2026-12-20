@@ -56,7 +56,7 @@ A service, a `limited_listen` table, a `private_network` table with a `proxy_por
 - `connect_tcp_ports` lists the ports, each from 0 to 65535, to which the process may open TCP connections, and an empty list permits none.
 - `bind_tcp_ports` lists the ports, each from 0 to 65535, on which the process may bind a TCP socket, and an empty list permits none.
 
-The init sets no-new-privileges on a service that names ids, one of these three settings, or a `private_network`, and on every helper.
+The init sets no-new-privileges on a service that names ids, one of these three settings, or a `private_network`, and on every helper. Each of those processes also starts in a Landlock domain of its own, which its children share. It sends signals to the processes of its domain alone and connects to the abstract Unix sockets that a process of its domain bound, and the kernel answers each other attempt with "Operation not permitted". An init that keeps its privileges stands outside every such domain, so it signals each service and helper. The reaper runs in a domain of its own and sends no signal. PID 1 restarts the machine at its start where the kernel's Landlock is older than version 6, which Linux 6.12 added.
 
 Each helper runs under a system call filter: a `limited_listen` table and a `private_network` table with a `proxy_port` each name the `allowed_syscalls` of their helper, and the init refuses a configuration that leaves one out. The generator derives each helper's entry (see [The system call filter of a Go program](generator.md#the-system-call-filter-of-a-go-program)), and the repository holds it for each architecture (see [The system call lists of the init's commands](builds-and-releases.md#the-system-call-lists-of-the-inits-commands)).
 

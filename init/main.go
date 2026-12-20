@@ -601,6 +601,11 @@ func launch(c launchSettings, command []string) error {
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 {
 		return errno
 	}
+	// The ruleset's three words are the handled filesystem accesses, the handled network accesses, and
+	// the scopes. Scope 1 is LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET and scope 2 is LANDLOCK_SCOPE_SIGNAL, so
+	// the process connects to abstract sockets and sends signals inside its own domain alone.
+	handled := [3]uint64{2: 1 | 2}
+	rules := [][2]uint64{}
 	if c.ConnectTCPPorts != nil || c.BindTCPPorts != nil {
 		// Landlock's port rules pass every MPTCP socket, so a port list holds only where MPTCP is off or
 		// absent. The kernel lacks MPTCP where /proc/sys/net holds its ipv4 directory and no mptcp directory.
@@ -610,10 +615,7 @@ func launch(c launchSettings, command []string) error {
 		if strings.TrimSpace(string(enabled)) != "0" && !(os.IsNotExist(errMPTCP) && errIPv4 == nil) {
 			return fmt.Errorf("a TCP port list needs net.mptcp.enabled=0, which read %q %v", enabled, err)
 		}
-		// The ruleset's two words are the handled filesystem and network accesses. Access 1 is
-		// LANDLOCK_ACCESS_NET_BIND_TCP and access 2 is LANDLOCK_ACCESS_NET_CONNECT_TCP.
-		handled := [2]uint64{}
-		rules := [][2]uint64{}
+		// Access 1 is LANDLOCK_ACCESS_NET_BIND_TCP and access 2 is LANDLOCK_ACCESS_NET_CONNECT_TCP.
 		for access, ports := range map[uint64]*[]int{1: c.BindTCPPorts, 2: c.ConnectTCPPorts} {
 			if ports != nil {
 				handled[1] |= access
@@ -622,20 +624,20 @@ func launch(c launchSettings, command []string) error {
 				}
 			}
 		}
-		// The three calls are landlock_create_ruleset, landlock_add_rule with LANDLOCK_RULE_NET_PORT, and
-		// landlock_restrict_self, whose numbers every architecture shares.
-		ruleset, _, errno := syscall.Syscall(444, uintptr(unsafe.Pointer(&handled)), unsafe.Sizeof(handled), 0)
-		if errno != 0 {
-			return fmt.Errorf("landlock_create_ruleset: %w", errno)
+	}
+	// The three calls are landlock_create_ruleset, landlock_add_rule with LANDLOCK_RULE_NET_PORT, and
+	// landlock_restrict_self, whose numbers every architecture shares.
+	ruleset, _, errno := syscall.Syscall(444, uintptr(unsafe.Pointer(&handled)), unsafe.Sizeof(handled), 0)
+	if errno != 0 {
+		return fmt.Errorf("landlock_create_ruleset: %w", errno)
+	}
+	for _, rule := range rules {
+		if _, _, errno := syscall.Syscall6(445, ruleset, 2, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
+			return fmt.Errorf("landlock_add_rule: %w", errno)
 		}
-		for _, rule := range rules {
-			if _, _, errno := syscall.Syscall6(445, ruleset, 2, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
-				return fmt.Errorf("landlock_add_rule: %w", errno)
-			}
-		}
-		if _, _, errno := syscall.Syscall(446, ruleset, 0, 0); errno != 0 {
-			return fmt.Errorf("landlock_restrict_self: %w", errno)
-		}
+	}
+	if _, _, errno := syscall.Syscall(446, ruleset, 0, 0); errno != 0 {
+		return fmt.Errorf("landlock_restrict_self: %w", errno)
 	}
 	if c.AllowedSyscalls != nil {
 		architecture, known := map[string]uint32{"arm64": 0xc00000b7, "amd64": 0xc000003e}[runtime.GOARCH]
@@ -1109,6 +1111,12 @@ func main() {
 	// of every system call filter that the init installs.
 	if _, _, errno := syscall.RawSyscall6(syscall.SYS_PRCTL, 65, 1, 0, 0, 0, 0); errno != 0 && os.Getpid() == 1 {
 		logLine("failed", fmt.Sprintf("refusing writable and executable memory, which takes Linux 6.3: %v", errno))
+		stop(syscall.LINUX_REBOOT_CMD_RESTART)
+	}
+	// The call is landlock_create_ruleset with LANDLOCK_CREATE_RULESET_VERSION. Version 6, which Linux
+	// 6.12 added, holds the scopes of the domain that the launch image makes for each process.
+	if version, _, errno := syscall.Syscall(444, 0, 0, 1); (errno != 0 || version < 6) && os.Getpid() == 1 {
+		logLine("failed", fmt.Sprintf("confining signals and abstract sockets, which takes Landlock of Linux 6.12: version %d, %v", version, errno))
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
 	}
 	// Every process inherits both limits. A descriptor limit of 1024 serves a program that calls select,

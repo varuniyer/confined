@@ -17,6 +17,16 @@ import (
 	"unsafe"
 )
 
+// everySystemCall is an allowed_syscalls list of each number from 0 to 599, under which a process runs
+// through the launch image and its filter allows each call.
+var everySystemCall = func() string {
+	numbers := "0"
+	for number := 1; number < 600; number++ {
+		numbers += "," + strconv.Itoa(number)
+	}
+	return numbers
+}()
+
 // The test binary becomes the init as PID 1, where the shell of performAsPID1 executes it, and as the
 // launch image.
 func TestMain(m *testing.M) {
@@ -30,6 +40,19 @@ func TestMain(m *testing.M) {
 		command := exec.Command(os.Args[2], os.Args[3:]...)
 		command.Stdout, command.Stderr = os.Stdout, os.Stderr
 		fmt.Println(command.Run(), command.ProcessState)
+		os.Exit(0)
+	}
+	// The test binary under this argument sends a signal and connects to an abstract socket, each inside
+	// and outside the domain that the launch image made, and writes the four errors to the file.
+	if len(os.Args) > 3 && os.Args[1] == "signals-and-abstract-sockets" {
+		child := exec.Command("/bin/sleep", "30")
+		child.Start()
+		own, _ := net.Listen("unix", "@confined-test-inside-"+os.Args[3])
+		inside, errInside := net.Dial("unix", own.Addr().String())
+		_, errOutside := net.Dial("unix", "@confined-test-outside-"+os.Args[3])
+		os.WriteFile(os.Args[2], []byte(fmt.Sprintf("a signal to its child: %v\na signal to PID 1: %v\na connection to its own abstract socket: %v\na connection to an abstract socket of another process: %v\n",
+			child.Process.Signal(syscall.SIGTERM), syscall.Kill(1, 0), errInside, errOutside)), 0o644)
+		inside.Close()
 		os.Exit(0)
 	}
 	// A test's step makes the file under which the launch image stays as it is.
@@ -162,10 +185,6 @@ func TestEveryProcessStartsWithTheStatedEnvironment(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(own) + "/reaper"); err != nil {
 		t.Skip("the reaper and the connection limiter lie beside the test binary only after go build -o")
 	}
-	everySystemCall := "0"
-	for number := 1; number < 600; number++ {
-		everySystemCall += "," + strconv.Itoa(number)
-	}
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "cat /proc/$$/environ > step"]}], "services": [{"name": "confined-test", "command": ["/bin/sh", "-c",
 		"cat /proc/$$/environ > service; until grep -qx reaper /proc/1/comm; do sleep 0.01; done; cat /proc/1/environ > reaper; for process in /proc/[0-9]*; do if grep -qx connection-limi $process/comm; then cat $process/environ > helper; fi; done; touch done; sleep 60"],
 		"environment": ["OF_THE_SERVICE=1"], "limited_listen": [{"address": "127.0.0.1:48211", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1,
@@ -288,10 +307,6 @@ func TestInitEndsTheLimiterOfAnAttemptWhoseNextSocketFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.AfterFunc(3500*time.Millisecond, func() { held.Close() })
-	everySystemCall := "0"
-	for number := 1; number < 600; number++ {
-		everySystemCall += "," + strconv.Itoa(number)
-	}
 	limited := `"sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1, "group_id": 2001, "allowed_syscalls": [` + everySystemCall + `]`
 	// With these pauses, the init tries at its start and 1, 3, and 7 seconds later, when the address is free.
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "echo 1 4 > restart-pauses"]}, {"reexec": true}],
@@ -369,10 +384,6 @@ func TestInitDoublesThePauseOfAHelperThatKeepsFailing(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatal(err)
-	}
-	everySystemCall := "0"
-	for number := 1; number < 600; number++ {
-		everySystemCall += "," + strconv.Itoa(number)
 	}
 	directory := performAsPID1(t, binary, `{"steps": [{"run": ["/bin/sh", "-c", "echo 1 4 > restart-pauses"]}, {"reexec": true}],
 		"services": [{"name": "first", "command": ["/bin/sh", "-c", "sleep 8; touch done"],
@@ -496,10 +507,6 @@ func TestInitCutsALongLineReplacesControlCharactersAndDropsAFlood(t *testing.T) 
 }
 
 func TestInitWritesTheLimitsOfAServiceAndAHelperBeforeEachStarts(t *testing.T) {
-	everySystemCall := "0"
-	for number := 1; number < 600; number++ {
-		everySystemCall += "," + strconv.Itoa(number)
-	}
 	// The first service reads its own limits at its start, and the second reads those of the first one's limiter.
 	directory := performAsPID1(t, os.Args[0], `{"services": [
 		{"name": "limited", "memory_max": "64M", "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited/memory.max /sys/fs/cgroup/limited/pids.max > service; sleep 30"],
@@ -542,5 +549,23 @@ func TestLaunchRefusesAPortListWhereItCannotReadWhetherMPTCPIsOn(t *testing.T) {
 		if expected := "launch: a TCP port list needs net.mptcp.enabled=0, which read \"\" open /proc/sys/net/mptcp/enabled: no such file or directory\n"; err == nil || string(output) != expected {
 			t.Errorf("with %s hidden, the launch gave %q %v in place of %q", hidden, output, err, expected)
 		}
+	}
+}
+
+func TestLaunchedProcessSignalsAndReachesAbstractSocketsInItsOwnDomainAlone(t *testing.T) {
+	// The harness shares the network namespace of the test, which holds the socket outside the domain.
+	suffix := strconv.Itoa(os.Getpid())
+	outside, err := net.Listen("unix", "@confined-test-outside-"+suffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outside.Close()
+	directory := performAsPID1(t, os.Args[0], `{"services": [
+		{"name": "launched", "wait": true, "command": ["`+os.Args[0]+`", "signals-and-abstract-sockets", "launched", "`+suffix+`"], "allowed_syscalls": [`+everySystemCall+`]},
+		{"name": "last", "wait": true, "command": ["/bin/touch", "done"]}]}`)
+	expected := "a signal to its child: <nil>\na signal to PID 1: operation not permitted\na connection to its own abstract socket: <nil>\n" +
+		"a connection to an abstract socket of another process: dial unix @confined-test-outside-" + suffix + ": connect: operation not permitted\n"
+	if errors, err := os.ReadFile(directory + "/launched"); err != nil || string(errors) != expected {
+		t.Errorf("the launched process wrote %q %v in place of %q", errors, err, expected)
 	}
 }
