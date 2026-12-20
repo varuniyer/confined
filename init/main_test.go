@@ -446,7 +446,7 @@ func TestInitFailsAStartWhoseOwnedDirectoryIsASymbolicLink(t *testing.T) {
 	// The first service plants the link in a directory that every user writes, the second names the link, and the third reads the directory behind it.
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c",
 		"rm -rf /tmp/confined-test-owned && mkdir -p -m 700 /tmp/confined-test-owned/victim && mkdir -m 777 /tmp/confined-test-owned/open && chmod 711 /tmp/confined-test-owned"]}], "services": [
-		{"name": "first", "command": ["/bin/ln", "-s", "/tmp/confined-test-owned/victim", "/tmp/confined-test-owned/open/link"], "user_id": 1001, "group_id": 1001, "wait": true},
+		{"name": "first", "command": ["/bin/sh", "-c", "ln -s /tmp/confined-test-owned/victim /tmp/confined-test-owned/open/link; echo the link command ended with status $?"], "user_id": 1001, "group_id": 1001, "wait": true},
 		{"name": "second", "command": ["/bin/true"], "user_id": 1002, "group_id": 1002, "owned_directories": ["/tmp/confined-test-owned/open/link"]},
 		{"name": "third", "command": ["/bin/sh", "-c", "stat -c %u:%a /tmp/confined-test-owned/victim > victim; rm -rf /tmp/confined-test-owned; touch done"], "wait": true}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
