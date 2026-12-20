@@ -15,6 +15,16 @@ allowed-syscalls arm64 reaper.list
 
 `allowed-syscalls` derives the entry from the list of `go-operations` and prints a JSON object whose one member is `allowed_syscalls`, a list of system call numbers. The `.list` file that `go-operations` printed holds each call under the name that the program's source gives it, or under the first in sorted order of the names that the standard library's `syscall` package and `golang.org/x/sys/unix` give a number with several names. The same two commands derive the entry of the connection limiter from `./connection-limiter` and the entry of the outbound proxy from `./outbound-proxy`.
 
+### One binary with several commands
+
+A binary that holds a long-running server and a short command, such as one that hashes a password typed at a terminal, reaches the system calls of both from its `main` function. `-never-called` derives the list of the runs that skip every function it names. The names are functions of the main package, separated by commas:
+
+```
+go-operations -never-called hashCommand . > server.list
+```
+
+`go-operations` then skips every call that a named function makes, in its body or in a function literal inside it. Every function that a run executes lies on a chain of calls from `main` or from a package's initialization. In a run that skips the named functions, every such chain lies outside them, so the list holds each system call of that run that the list without the flag holds. The list therefore fits a filter that the init applies before it starts the program, for a service whose arguments keep the program out of the named functions. A run that does call one makes system calls outside the list, and the filter ends it.
+
 ## Reference cases
 
 `generator/reference/` holds, for each program, a confinement written by hand and tested on a running system. The generator's output for that program is compared with it.

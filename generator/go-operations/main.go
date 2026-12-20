@@ -4,6 +4,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"go/constant"
 	"go/types"
@@ -21,8 +22,10 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: go-operations <main package pattern>")
+	neverCalled := flag.String("never-called", "", "functions of the main package that the listed runs of the program skip, separated by commas")
+	flag.Parse()
+	if flag.NArg() != 1 {
+		fmt.Fprintln(os.Stderr, "usage: go-operations [-never-called function,...] <main package pattern>")
 		os.Exit(2)
 	}
 	// The go command on PATH can pass its work to the Go release that GOTOOLCHAIN or go.mod names, and
@@ -34,7 +37,7 @@ func main() {
 		os.Exit(1)
 	}
 	os.Setenv("PATH", filepath.Join(strings.TrimSpace(string(selectedRoot)), "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
-	loaded, err := packages.Load(&packages.Config{Mode: packages.LoadAllSyntax}, os.Args[1])
+	loaded, err := packages.Load(&packages.Config{Mode: packages.LoadAllSyntax}, flag.Arg(0))
 	if err != nil || packages.PrintErrors(loaded) > 0 {
 		fmt.Fprintln(os.Stderr, "go-operations: the package did not load", err)
 		os.Exit(1)
@@ -44,6 +47,15 @@ func main() {
 	var roots []*ssa.Function
 	for _, mainPackage := range ssautil.MainPackages(initial) {
 		roots = append(roots, mainPackage.Func("main"), mainPackage.Func("init"))
+		// The analysis reads a function without blocks as one without calls, so it skips every call that only that function makes.
+		for _, name := range strings.FieldsFunc(*neverCalled, func(separator rune) bool { return separator == ',' }) {
+			function := mainPackage.Func(name)
+			if function == nil {
+				fmt.Fprintln(os.Stderr, "go-operations: the main package has no function named", name)
+				os.Exit(1)
+			}
+			function.Blocks = nil
+		}
 	}
 	if len(roots) == 0 {
 		fmt.Fprintln(os.Stderr, "go-operations: the pattern names no main package")
