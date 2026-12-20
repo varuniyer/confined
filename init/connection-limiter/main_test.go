@@ -95,8 +95,11 @@ func TestLimiterGoesOnAfterItRanOutOfDescriptors(t *testing.T) {
 	for _, client := range clients {
 		client.Close()
 	}
-	if !sendsBack(address) {
-		t.Error("the limiter joined no connection after 32 clients held it at 24 descriptors")
+	// The limiter closes its side of each of the 32 connections some time after the client's side.
+	for deadline := time.Now().Add(5 * time.Second); !sendsBack(address); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the limiter joined no connection in the 5 seconds after 32 clients held it at 24 descriptors")
+		}
 	}
 }
 
