@@ -125,6 +125,9 @@ type service struct {
 	PrivateNetwork *privateNetwork `json:"private_network"`
 }
 
+// A helper's cgroup carries its service's name and one of these endings, the limiter's with its table's index.
+const limiterCgroupEnding, proxyCgroupEnding = "-limiter-", "-proxy"
+
 // dropPrivileges holds the user, the group, and the confinement under which the reaper command runs. The
 // reaper ends, and PID 1 with it, when a helper or a service with Restart ends.
 type dropPrivileges struct {
@@ -322,11 +325,19 @@ func (c configuration) refusal() error {
 	}
 	for _, s := range c.Services {
 		var helpers []launchSettings
-		for _, limited := range s.LimitedListen {
+		var cgroupEndings []string
+		for index, limited := range s.LimitedListen {
 			helpers = append(helpers, launchSettings{ids: limited.ids, confinement: limited.confinement})
+			cgroupEndings = append(cgroupEndings, limiterCgroupEnding+strconv.Itoa(index))
 		}
 		if s.PrivateNetwork != nil && s.PrivateNetwork.ProxyPort != nil {
 			helpers = append(helpers, launchSettings{ids: s.PrivateNetwork.ids, confinement: s.PrivateNetwork.confinement})
+			cgroupEndings = append(cgroupEndings, proxyCgroupEnding)
+		}
+		for _, other := range c.Services {
+			if ending, cut := strings.CutPrefix(other.Name, s.Name); cut && slices.Contains(cgroupEndings, ending) {
+				return fmt.Errorf("%s: the name is the cgroup of a helper of the service %s", other.Name, s.Name)
+			}
 		}
 		for _, helper := range helpers {
 			if !helper.named() {
@@ -903,7 +914,7 @@ func supervise(s service, started chan<- error) {
 			if proxyListener != nil {
 				var endProxy func()
 				endProxy, err = startHelper(s.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, s.PrivateNetwork.Destinations...),
-					launchSettings{ids: s.PrivateNetwork.ids, confinement: s.PrivateNetwork.confinement}, nil, cgroup+"-proxy", proxyListener)
+					launchSettings{ids: s.PrivateNetwork.ids, confinement: s.PrivateNetwork.confinement}, nil, cgroup+proxyCgroupEnding, proxyListener)
 				releases = append(releases, endProxy)
 			}
 			if err != nil {
@@ -912,7 +923,7 @@ func supervise(s service, started chan<- error) {
 		}
 		for index, limited := range s.LimitedListen {
 			socketPath := "/run/confined/" + s.Name + "-" + strconv.Itoa(index) + ".sock"
-			limiterCgroup := cgroup + "-limiter-" + strconv.Itoa(index)
+			limiterCgroup := cgroup + limiterCgroupEnding + strconv.Itoa(index)
 			own, err := os.Executable()
 			var tcp, unix net.Listener
 			var tcpFile, unixFile *os.File
