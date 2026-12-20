@@ -393,11 +393,15 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 	ended, relayed, done := make(chan syscall.WaitStatus, 1), make(chan struct{}), make(chan syscall.WaitStatus, 1)
 	exitsLock.Lock()
 	err = child.Start()
+	var pid int
 	if err == nil {
-		exits[child.Process.Pid] = ended
+		pid = child.Process.Pid
+		// reap waits for every child by its number, so the descriptor that Start opened for this one goes.
+		child.Process.Release()
+		exits[pid] = ended
 		outputs[reader] = name
 		if mustKeepRunning && loaded.DropPrivileges != nil {
-			childrenThatMustKeepRunning[child.Process.Pid] = name
+			childrenThatMustKeepRunning[pid] = name
 		}
 	}
 	exitsLock.Unlock()
@@ -427,7 +431,7 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		}
 		done <- status
 	}()
-	return child.Process.Pid, done, nil
+	return pid, done, nil
 }
 
 func mount(source string, onto filesystem) error {

@@ -210,3 +210,16 @@ func TestInitLogsNoStatusForACommandThatFailedToStart(t *testing.T) {
 		t.Errorf("the init logged %q, with a status of the command that failed to start", logged)
 	}
 }
+
+func TestInitKeepsNoDescriptorOfAChildThatEnded(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"services": [{"name": "first", "every_seconds": 1, "command": ["/bin/sh", "-c",
+		"if [ -e ran ]; then ls -l /proc/1/fd > descriptors; touch done; fi; touch ran"]}]}`)
+	descriptors, err := os.ReadFile(directory + "/descriptors")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The second run's list holds one descriptor of a process for each child that the init still refers to.
+	if strings.Contains(string(descriptors), "pidfd") {
+		t.Errorf("the init holds %s", descriptors)
+	}
+}
