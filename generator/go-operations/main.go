@@ -25,8 +25,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: go-operations <main package pattern>")
 		os.Exit(2)
 	}
-	// The go command on PATH can pass its work to the Go release that go.mod names, and go/packages asks it
-	// for its version with module mode off, where it answers for itself. That release's own go goes first.
+	// The go command on PATH can pass its work to the Go release that GOTOOLCHAIN or go.mod names, and
+	// go/packages asks it for its version with module mode off, where it answers for itself. That release's
+	// own go goes first.
 	selectedRoot, err := exec.Command("go", "env", "GOROOT").Output()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "go-operations: go env GOROOT:", err)

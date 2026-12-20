@@ -19,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/update-modules
-      # The step runs the gofmt of the Go release that init/go.mod names, because the alignment of a
+      # The step runs the gofmt of the Go release that GOTOOLCHAIN names, because the alignment of a
       # table's rows depends on the release.
       - run: |
           gofmt=$(go env GOROOT)/bin/gofmt
@@ -48,7 +48,8 @@ jobs:
             echo "$outside"
             test -z "$outside"
           done
-      # A changed list shows that a module update changed what the generator prints for the init, the reaper, or a helper.
+      # A changed list shows that a module update or a new Go release changed what the generator prints
+      # for the init, the reaper, or a helper.
       - run: |
           (cd generator && go build -o "$RUNNER_TEMP" ./go-operations ./allowed-syscalls)
           for command in . reaper connection-limiter outbound-proxy; do
@@ -57,7 +58,10 @@ jobs:
               "$RUNNER_TEMP/allowed-syscalls" $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.json
             done
           done
-          git diff --exit-code generator/init-system-calls
+          if ! git diff --exit-code generator/init-system-calls; then
+            echo "::error::The lists in generator/init-system-calls differ from the ones this run wrote under $GOTOOLCHAIN and the newest modules. Write them again with the commands in docs/builds-and-releases.md under that Go release and commit them."
+            exit 1
+          fi
   release:
     if: github.ref_type == 'tag'
     needs: test
@@ -81,6 +85,7 @@ jobs:
               mv $binary dist/$(basename $binary)-linux-$architecture
             done
           done
+          (cd generator && go mod edit -toolchain="$GOTOOLCHAIN")
           cp generator/go.mod dist/generator-go.mod
           cp generator/go.sum dist/generator-go.sum
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
