@@ -432,6 +432,8 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		}
 		defer directory.Close()
 		child.SysProcAttr.UseCgroupFD, child.SysProcAttr.CgroupFD = true, int(directory.Fd())
+		// System V objects and POSIX message queues live in the IPC namespace, which ends with its last process.
+		child.SysProcAttr.Cloneflags = syscall.CLONE_NEWIPC
 	}
 	ended, relayed, done := make(chan syscall.WaitStatus, 1), make(chan struct{}), make(chan syscall.WaitStatus, 1)
 	exitsLock.Lock()
@@ -742,6 +744,11 @@ func verify(pid int, s service, cgroup string, launched bool, networkNamespace *
 		if content, err := os.ReadFile(process + "/cgroup"); err == nil {
 			if membership := strings.TrimSpace(string(content)); membership != "0::"+strings.TrimPrefix(cgroup, "/sys/fs/cgroup") {
 				return fmt.Errorf("%s runs in cgroup %q", s.Name, membership)
+			}
+		}
+		if initIPC, err := os.Readlink("/proc/self/ns/ipc"); err == nil {
+			if running, err := os.Readlink(process + "/ns/ipc"); err == nil && running == initIPC {
+				return fmt.Errorf("%s runs in the init's IPC namespace", s.Name)
 			}
 		}
 		if networkNamespace != nil {

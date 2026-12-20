@@ -604,3 +604,21 @@ func TestFilterRefusesNamespaceAndTerminalInputCallsThatItsListNames(t *testing.
 		t.Errorf("the filtered process wrote %q %v in place of %q", errors, err, expected)
 	}
 }
+
+func TestEachServiceAndHelperRunsInAnIPCNamespaceOfItsOwn(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "readlink /proc/self/ns/ipc > step"]}], "services": [
+		{"name": "first", "command": ["/bin/sh", "-c", "readlink /proc/self/ns/ipc > first; sleep 30"],
+			"limited_listen": [{"address": "127.0.0.1:48217", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_id": 2001, "group_id": 2001, "allowed_syscalls": [`+everySystemCall+`]}]},
+		{"name": "second", "wait": true, "command": ["/bin/sh", "-c", "readlink /proc/self/ns/ipc > second; for process in $(cat /sys/fs/cgroup/first-limiter-0/cgroup.procs); do readlink /proc/$process/ns/ipc > helper; done; touch done"]}]}`)
+	namespaces := map[string]bool{}
+	for _, file := range []string{"step", "first", "second", "helper"} {
+		namespace, err := os.ReadFile(directory + "/" + file)
+		if err != nil || !strings.HasPrefix(string(namespace), "ipc:[") {
+			t.Errorf("the IPC namespace of %s read %q %v", file, namespace, err)
+		}
+		namespaces[string(namespace)] = true
+	}
+	if len(namespaces) != 4 {
+		t.Errorf("the step, two services, and a helper run in %d IPC namespaces: %v", len(namespaces), namespaces)
+	}
+}
