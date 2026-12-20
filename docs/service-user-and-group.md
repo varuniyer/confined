@@ -1,6 +1,6 @@
 # A service's user and group
 
-A service that names a `user_id` and a `group_id` runs as that user and group, with an empty list of supplementary groups and with every capability set empty, the bounding set included. Both are numbers greater than 0, because the init takes each id as the configuration gives it. A service that names neither runs as user 0 with the capabilities and the bounding set of the init, which the DHCP client needs.
+A service that names a `user_id` and a `group_id` runs as that user and group, with an empty list of supplementary groups and with every capability set empty: the bounding, effective, permitted, inheritable, and ambient sets. Both are numbers greater than 0, because the init takes each id as the configuration gives it. A service that names neither runs as user 0 with the capabilities and the bounding set of the init, which the DHCP client needs.
 
 The init binds the sockets of a service and of its helpers, places each process in its cgroup, and joins its network namespace before the process takes its ids. A service or a connection limiter as another user therefore still receives a socket on a port below 1024. `owned_directories` lists the directories that the init makes before the start and gives to the service's user and group with mode 0700.
 
