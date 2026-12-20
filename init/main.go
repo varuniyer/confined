@@ -559,6 +559,53 @@ func perform(index int, s step) error {
 	return syscall.Exec(s.SwitchRoot.Init, []string{s.SwitchRoot.Init}, []string{pathAssignment})
 }
 
+// architectureNumbers holds an architecture's seccomp value and the numbers of the system calls that
+// every filter names. The generator reads the launch image's own setns call from the constant
+// setnsNumber, which a test compares with this table.
+type architectureNumbers struct {
+	architecture, clone, clone3, unshare, setns, ioctl, execve, write, exitGroup uint32
+}
+
+var systemCallNumbers = map[string]architectureNumbers{
+	"arm64": {architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, execve: 221, write: 64, exitGroup: 94},
+	"amd64": {architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, execve: 59, write: 1, exitGroup: 231},
+}
+
+// systemCallFilter returns the seccomp program of an allowed_syscalls list. Its fixed rules come ahead
+// of the list, so they hold for a call that the list names.
+func systemCallFilter(allowed []int, numbers architectureNumbers) []syscall.SockFilter {
+	// The return value 0x00050000 is SECCOMP_RET_ERRNO, which fails the call with the error in its low bits.
+	const loadWord, jumpEqual, returnValue, failWith = 0x20, 0x15, 0x06, 0x00050000
+	// The kernel's data holds the call's number at offset 0, the architecture at 4, and the low word of
+	// argument i at 16+8*i. The kernel reads the flags of clone and the request of ioctl from that word.
+	loadNumber := syscall.SockFilter{Code: loadWord, K: 0}
+	refuse := syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.EPERM)}
+	// A rule's instructions run for its call alone, and one that ends in loadNumber goes on to the list.
+	rule := func(number uint32, instructions ...syscall.SockFilter) []syscall.SockFilter {
+		return append([]syscall.SockFilter{{Code: jumpEqual, Jf: uint8(len(instructions)), K: number}}, instructions...)
+	}
+	// The mask holds CLONE_NEWTIME, CLONE_NEWNS, CLONE_NEWCGROUP, CLONE_NEWUTS, CLONE_NEWIPC,
+	// CLONE_NEWUSER, CLONE_NEWPID, and CLONE_NEWNET, and the code 0x45 jumps where a bit of it is set.
+	withoutNamespace := []syscall.SockFilter{{Code: loadWord, K: 16}, {Code: 0x45, Jf: 1, K: 0x7e020080}, refuse, loadNumber}
+	filter := []syscall.SockFilter{
+		{Code: loadWord, K: 4},
+		{Code: jumpEqual, Jt: 1, K: numbers.architecture},
+		{Code: returnValue, K: 0x80000000}, // SECCOMP_RET_KILL_PROCESS
+		loadNumber,
+	}
+	filter = append(filter, rule(numbers.clone, withoutNamespace...)...)
+	filter = append(filter, rule(numbers.unshare, withoutNamespace...)...)
+	filter = append(filter, rule(numbers.setns, refuse)...)
+	filter = append(filter, rule(numbers.clone3, syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.ENOSYS)})...)
+	// TIOCSTI and TIOCLINUX put input into a terminal.
+	filter = append(filter, rule(numbers.ioctl, syscall.SockFilter{Code: loadWord, K: 24}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 0x5412}, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x541c}, refuse, loadNumber)...)
+	// With write and exit_group, an image whose execve failed reports the error and ends.
+	for _, number := range append(allowed, int(numbers.execve), int(numbers.write), int(numbers.exitGroup)) {
+		filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: uint32(number)}, syscall.SockFilter{Code: returnValue, K: 0x7fff0000}) // SECCOMP_RET_ALLOW
+	}
+	return append(filter, refuse)
+}
+
 // launch runs in a second image of the init. It confines its own thread, which the exec turns into the
 // service's only thread, so the filter always admits execve.
 func launch(c launchSettings, command []string) error {
@@ -640,22 +687,11 @@ func launch(c launchSettings, command []string) error {
 		return fmt.Errorf("landlock_restrict_self: %w", errno)
 	}
 	if c.AllowedSyscalls != nil {
-		architecture, known := map[string]uint32{"arm64": 0xc00000b7, "amd64": 0xc000003e}[runtime.GOARCH]
+		numbers, known := systemCallNumbers[runtime.GOARCH]
 		if !known {
-			return fmt.Errorf("no seccomp architecture for %s", runtime.GOARCH)
+			return fmt.Errorf("no system call numbers for %s", runtime.GOARCH)
 		}
-		const loadWord, jumpEqual, returnValue = 0x20, 0x15, 0x06
-		filter := []syscall.SockFilter{
-			{Code: loadWord, K: 4},
-			{Code: jumpEqual, Jt: 1, K: architecture},
-			{Code: returnValue, K: 0x80000000}, // SECCOMP_RET_KILL_PROCESS
-			{Code: loadWord, K: 0},
-		}
-		// With write and exit_group, an image whose execve failed reports the error and ends.
-		for _, number := range append(*c.AllowedSyscalls, syscall.SYS_EXECVE, syscall.SYS_WRITE, syscall.SYS_EXIT_GROUP) {
-			filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: uint32(number)}, syscall.SockFilter{Code: returnValue, K: 0x7fff0000}) // SECCOMP_RET_ALLOW
-		}
-		filter = append(filter, syscall.SockFilter{Code: returnValue, K: 0x00050000 | uint32(syscall.EPERM)}) // SECCOMP_RET_ERRNO
+		filter := systemCallFilter(*c.AllowedSyscalls, numbers)
 		// The prctl call is PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
 			return errno

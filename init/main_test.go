@@ -55,6 +55,18 @@ func TestMain(m *testing.M) {
 		inside.Close()
 		os.Exit(0)
 	}
+	// The test binary under this argument makes the calls of the filter's fixed rules and writes their errors.
+	if len(os.Args) > 2 && os.Args[1] == "namespace-and-terminal-calls" {
+		numbers := systemCallNumbers[runtime.GOARCH]
+		var character, attributes [64]byte
+		_, _, errSetns := syscall.RawSyscall(uintptr(numbers.setns), 0, 0, 0)
+		_, _, errClone3 := syscall.RawSyscall(uintptr(numbers.clone3), 0, 0, 0)
+		_, _, errInput := syscall.RawSyscall(syscall.SYS_IOCTL, 0, 0x5412, uintptr(unsafe.Pointer(&character)))
+		_, _, errAttributes := syscall.RawSyscall(syscall.SYS_IOCTL, 0, 0x5401, uintptr(unsafe.Pointer(&attributes)))
+		os.WriteFile(os.Args[2], []byte(fmt.Sprintf("unshare with CLONE_NEWNET: %v\nunshare with CLONE_FS: %v\nsetns: %v\nclone3: %v\nioctl with TIOCSTI: %v\nioctl with TCGETS: %v\na child process: %v\n",
+			syscall.Unshare(syscall.CLONE_NEWNET), syscall.Unshare(syscall.CLONE_FS), errSetns, errClone3, errInput, errAttributes, exec.Command("/bin/true").Run())), 0o644)
+		os.Exit(0)
+	}
 	// A test's step makes the file under which the launch image stays as it is.
 	if _, err := os.Stat("launch-never-executes"); err == nil && len(os.Args) > 1 && os.Args[1] == "launch" {
 		time.Sleep(time.Hour)
@@ -567,5 +579,16 @@ func TestLaunchedProcessSignalsAndReachesAbstractSocketsInItsOwnDomainAlone(t *t
 		"a connection to an abstract socket of another process: dial unix @confined-test-outside-" + suffix + ": connect: operation not permitted\n"
 	if errors, err := os.ReadFile(directory + "/launched"); err != nil || string(errors) != expected {
 		t.Errorf("the launched process wrote %q %v in place of %q", errors, err, expected)
+	}
+}
+
+func TestFilterRefusesNamespaceAndTerminalInputCallsThatItsListNames(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"services": [
+		{"name": "filtered", "wait": true, "command": ["`+os.Args[0]+`", "namespace-and-terminal-calls", "filtered"], "allowed_syscalls": [`+everySystemCall+`]},
+		{"name": "last", "wait": true, "command": ["/bin/touch", "done"]}]}`)
+	expected := "unshare with CLONE_NEWNET: operation not permitted\nunshare with CLONE_FS: <nil>\nsetns: operation not permitted\nclone3: function not implemented\n" +
+		"ioctl with TIOCSTI: operation not permitted\nioctl with TCGETS: inappropriate ioctl for device\na child process: <nil>\n"
+	if errors, err := os.ReadFile(directory + "/filtered"); err != nil || string(errors) != expected {
+		t.Errorf("the filtered process wrote %q %v in place of %q", errors, err, expected)
 	}
 }
