@@ -5,10 +5,6 @@ confined is an init program that confines the services it starts, and a generato
 - `init/` holds the init, which runs as PID 1. It performs the steps of `/etc/confined.json` in order, then starts and watches the services. That file is JSON written by hand, which the init reads with the standard library's decoder. It imports only Go's standard library, and `init/go.mod` lists no requirement. Each run of `.github/workflows/ci.yml` lists the packages that the module's commands compile in on each architecture and fails when one comes from another module. `init/dhcp-client/` holds the DHCP client it starts for the network. `init/reaper/` holds the command that takes its place under `drop_privileges`.
 - `generator/` holds the generator, which derives the most constrained settings and SELinux policy under which a given program still does its work. It is a Go module of its own, because it reads programs through `golang.org/x/tools`.
 
-For each program the generator reads the source, finds every operation the program can perform on the kernel, and writes the program's confinement: the settings the init applies when it starts the service, and an SELinux module (`.te` and `.fc`). A small configuration for each program supplies the facts its source does not hold: the path of its binary, its directories and what each is for, its ports, and any feature the binary contains that the program should be denied.
-
-The first analyzer covers Go programs.
-
 ## How the init starts
 
 The init sets its umask to 022 before anything else, so each step, helper, and service creates its files with no write bit for the group or for other users. A service that needs a stricter umask sets its own.
@@ -83,12 +79,7 @@ The `.list` file that `go-operations` printed holds each call under the name tha
 
 In a rootless Podman container whose PID 1 was the init, `/proc/1/status` read the table's ids on the `Uid` and `Gid` lines and an empty `Groups` line once the reaper ran. It read zero for `CapInh`, `CapPrm`, `CapEff`, `CapBnd`, and `CapAmb`, `NoNewPrivs` 1, and `Seccomp` 2, under the 79 system calls that the generator listed for arm64. The reaper logged the services' lines, left no zombie of children that ran as user 0 and as another user, and ended with status 1 when a service with `restart` ended and when a connection limiter was killed (kernel 7.3.9, 2026-12-19).
 
-## Reference cases
-
-`generator/reference/` holds, for each program, a confinement written by hand and tested on a running system. The generator's output for that program is compared with it.
-
-- `generator/reference/wireguard-go/` holds the module and sandbox settings under which wireguard-go 0.0.20250522 created its interface, took a key, port, and peer from `wg`, completed a handshake, carried traffic, took an MTU change and a port change, and removed its socket on stop, with zero denials logged (Fedora 45, selinux-policy 45.33, enforcing, hidden denials shown, 2026-12-18).
-
 ## Documentation
 
+- [The generator](docs/generator.md) covers what the generator derives and its reference cases.
 - [Builds and releases](docs/builds-and-releases.md) covers the CI runs, the releases, the committed system call lists, and the daily run.
