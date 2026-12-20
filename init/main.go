@@ -537,6 +537,9 @@ func reap() {
 	}
 }
 
+// execWait is the time that start gives a child in a cgroup to reach its exec.
+var execWait = 30 * time.Second
+
 // The channel that start returns receives the child's wait status once the relay has logged every line of
 // the child's output. It receives the status a second after the child ended while a process still holds
 // the output's pipe open, and the relay goes on logging until the init's next image.
@@ -571,6 +574,12 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		}
 		defer directory.Close()
 		child.SysProcAttr.UseCgroupFD, child.SysProcAttr.CgroupFD = true, int(directory.Fd())
+		// Start returns once the child reaches its exec, and a child in a frozen cgroup stays short of it.
+		unexecuted := time.AfterFunc(execWait, func() {
+			logLine(name, fmt.Sprintf("the child reached no exec within %v, so the init ends the processes of its cgroup", execWait))
+			os.WriteFile(*cgroup+"/cgroup.kill", []byte("1"), 0)
+		})
+		defer unexecuted.Stop()
 		// System V objects and POSIX message queues live in the IPC namespace, which ends with its last process.
 		child.SysProcAttr.Cloneflags = syscall.CLONE_NEWIPC
 	}

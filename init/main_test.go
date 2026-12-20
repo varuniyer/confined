@@ -102,6 +102,10 @@ func TestMain(m *testing.M) {
 			fmt.Sscan(string(pauses), &first, &longest)
 			firstPause, longestPause = time.Duration(first)*time.Second, time.Duration(longest)*time.Second
 		}
+		// A test's step makes the file under which a child has one second to reach its exec.
+		if _, err := os.Stat("exec-wait-of-one-second"); err == nil {
+			execWait = time.Second
+		}
 		main()
 	}
 	os.Exit(m.Run())
@@ -517,6 +521,16 @@ func TestInitKillsALaunchImageThatNeverExecutesItsCommand(t *testing.T) {
 	}
 	if cgroup, err := os.ReadFile(directory + "/cgroup"); err != nil || len(cgroup) != 0 {
 		t.Errorf("the init left the cgroup of the service: %q %v", cgroup, err)
+	}
+}
+
+func TestInitEndsAChildThatAFrozenCgroupKeepsFromItsExec(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "touch exec-wait-of-one-second && mkdir /sys/fs/cgroup/confined-test-frozen && echo 1 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze"]}, {"reexec": true}],
+		"services": [{"name": "confined-test-frozen", "command": ["/bin/true"]},
+		{"name": "last", "wait": true, "command": ["/bin/sh", "-c", "echo 0 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze; rmdir /sys/fs/cgroup/confined-test-frozen; touch done"]}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if lines := "confined: confined-test-frozen: the child reached no exec within 1s, so the init ends the processes of its cgroup\nconfined: confined-test-frozen: ended with status -1\n"; err != nil || !strings.HasPrefix(string(logged), lines) {
+		t.Errorf("the init logged %q %v, which starts with other lines than %q", logged, err, lines)
 	}
 }
 
