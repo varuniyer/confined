@@ -436,7 +436,7 @@ func TestLaunchImageReportsACommandThatFailedToExecuteUnderAnyFilter(t *testing.
 func TestInitKillsALaunchImageThatNeverExecutesItsCommand(t *testing.T) {
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/touch", "launch-never-executes"]}], "services": [
 		{"name": "first", "command": ["/bin/true"], "user_id": 1001, "group_id": 1001},
-		{"name": "second", "command": ["/bin/sh", "-c", "sleep 1; cp /sys/fs/cgroup/first/cgroup.procs members; touch done"], "wait": true}]}`)
+		{"name": "second", "command": ["/bin/sh", "-c", "sleep 1; ls -d /sys/fs/cgroup/first > cgroup 2>/dev/null; touch done"], "wait": true}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil {
 		t.Fatal(err)
@@ -444,8 +444,8 @@ func TestInitKillsALaunchImageThatNeverExecutesItsCommand(t *testing.T) {
 	if line := "confined: first: the first start failed: the launch image never executed the command\n"; !strings.HasPrefix(string(logged), line) || strings.Contains(string(logged), "first: ended") {
 		t.Errorf("the init logged %q, which starts with another line than %q", logged, line)
 	}
-	if members, err := os.ReadFile(directory + "/members"); err != nil || len(members) != 0 {
-		t.Errorf("the cgroup of the service holds the processes %q %v", members, err)
+	if cgroup, err := os.ReadFile(directory + "/cgroup"); err != nil || len(cgroup) != 0 {
+		t.Errorf("the init left the cgroup of the service: %q %v", cgroup, err)
 	}
 }
 

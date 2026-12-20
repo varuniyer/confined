@@ -706,6 +706,11 @@ func verify(pid int, s service, cgroup string, launched bool, networkNamespace *
 	}
 	if mismatch == errNeverExecuted {
 		os.WriteFile(cgroup+"/cgroup.kill", []byte("1"), 0)
+		// The next start makes the directory anew, because some kernels end at once each process
+		// that starts in a cgroup after its cgroup.kill was written.
+		for deadline := time.Now().Add(time.Second); os.Remove(cgroup) != nil && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
 		return mismatch
 	}
 	if mismatch != nil {
