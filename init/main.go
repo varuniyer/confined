@@ -5,6 +5,7 @@ package main
 import (
 	"confined/init/relay"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -123,6 +124,107 @@ type service struct {
 	confinement
 	SELinuxContext *string         `json:"selinux_context"`
 	PrivateNetwork *privateNetwork `json:"private_network"`
+}
+
+// A kernelSetting is a sysctl and the value that the init writes to it. With highestAccepted, the value
+// is the highest number that the init tries, and it goes down by one while the kernel answers that the
+// number is invalid.
+type kernelSetting struct {
+	name, value     string
+	highestAccepted bool
+}
+
+// A kernel built without the option lacks the sysctl.
+var kernelBuildOption = map[string]string{
+	"kernel.perf_event_paranoid":                "CONFIG_PERF_EVENTS",
+	"kernel.kexec_load_disabled":                "CONFIG_KEXEC_CORE",
+	"kernel.sysrq":                              "CONFIG_MAGIC_SYSRQ",
+	"kernel.unprivileged_bpf_disabled":          "CONFIG_BPF_SYSCALL",
+	"kernel.yama.ptrace_scope":                  "CONFIG_SECURITY_YAMA",
+	"kernel.io_uring_disabled":                  "CONFIG_IO_URING",
+	"user.max_user_namespaces":                  "CONFIG_USER_NS",
+	"dev.tty.ldisc_autoload":                    "CONFIG_TTY",
+	"dev.tty.legacy_tiocsti":                    "CONFIG_TTY",
+	"vm.unprivileged_userfaultfd":               "CONFIG_USERFAULTFD",
+	"vm.mmap_rnd_bits":                          "CONFIG_HAVE_ARCH_MMAP_RND_BITS",
+	"net.core.bpf_jit_harden":                   "CONFIG_BPF_JIT",
+	"net.mptcp.enabled":                         "CONFIG_MPTCP",
+	"net.ipv6.conf.all.accept_redirects":        "CONFIG_IPV6",
+	"net.ipv6.conf.default.accept_redirects":    "CONFIG_IPV6",
+	"net.ipv6.conf.all.accept_source_route":     "CONFIG_IPV6",
+	"net.ipv6.conf.default.accept_source_route": "CONFIG_IPV6",
+	"kernel.modules_disabled":                   "CONFIG_MODULES",
+}
+
+var kernelSettings = []kernelSetting{
+	{name: "fs.protected_symlinks", value: "1"},
+	{name: "fs.protected_hardlinks", value: "1"},
+	{name: "fs.protected_fifos", value: "2"},
+	{name: "fs.protected_regular", value: "2"},
+	{name: "fs.suid_dumpable", value: "0"},
+	{name: "kernel.kptr_restrict", value: "2"},
+	{name: "kernel.dmesg_restrict", value: "1"},
+	{name: "kernel.perf_event_paranoid", value: "3"},
+	{name: "kernel.kexec_load_disabled", value: "1"},
+	{name: "kernel.sysrq", value: "0"},
+	{name: "kernel.unprivileged_bpf_disabled", value: "2"},
+	{name: "kernel.yama.ptrace_scope", value: "2"},
+	{name: "kernel.io_uring_disabled", value: "2"},
+	{name: "user.max_user_namespaces", value: "0"},
+	{name: "dev.tty.ldisc_autoload", value: "0"},
+	{name: "dev.tty.legacy_tiocsti", value: "0"},
+	{name: "vm.unprivileged_userfaultfd", value: "0"},
+	{name: "vm.mmap_rnd_bits", value: "33", highestAccepted: true},
+	{name: "net.core.bpf_jit_harden", value: "2"},
+	{name: "net.mptcp.enabled", value: "0"},
+	{name: "net.ipv4.tcp_rfc1337", value: "1"},
+	{name: "net.ipv4.conf.all.accept_redirects", value: "0"},
+	{name: "net.ipv4.conf.default.accept_redirects", value: "0"},
+	{name: "net.ipv4.conf.all.send_redirects", value: "0"},
+	{name: "net.ipv4.conf.default.send_redirects", value: "0"},
+	{name: "net.ipv4.conf.all.accept_source_route", value: "0"},
+	{name: "net.ipv4.conf.default.accept_source_route", value: "0"},
+	{name: "net.ipv6.conf.all.accept_redirects", value: "0"},
+	{name: "net.ipv6.conf.default.accept_redirects", value: "0"},
+	{name: "net.ipv6.conf.all.accept_source_route", value: "0"},
+	{name: "net.ipv6.conf.default.accept_source_route", value: "0"},
+}
+
+// writeKernelSettings writes each setting under /proc/sys. It logs and passes over a setting that the
+// kernel's build left out, and one that the kernel keeps from an init inside a user namespace, which
+// the machine around a container sets.
+func writeKernelSettings(settings []kernelSetting) error {
+	// The first user namespace maps every id to itself in one extent.
+	idMap, _ := os.ReadFile("/proc/self/uid_map")
+	keptFromUserNamespace := 0
+	for _, setting := range settings {
+		number, _ := strconv.Atoi(setting.value)
+		var err error = syscall.EINVAL
+		for ; errors.Is(err, syscall.EINVAL) && number >= 0; number-- {
+			var file *os.File
+			if file, err = os.OpenFile("/proc/sys/"+strings.ReplaceAll(setting.name, ".", "/"), os.O_WRONLY, 0); err == nil {
+				_, err = file.WriteString(strconv.Itoa(number))
+				file.Close()
+			}
+			if !setting.highestAccepted {
+				break
+			}
+		}
+		buildOption, dependsOnBuild := kernelBuildOption[setting.name]
+		switch {
+		case err == nil:
+		case os.IsNotExist(err) && dependsOnBuild:
+			logLine("kernel settings", fmt.Sprintf("passed over %s, which is absent, as in a kernel without %s", setting.name, buildOption))
+		case len(idMap) > 0 && !slices.Equal(strings.Fields(string(idMap)), []string{"0", "0", "4294967295"}) && (errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EROFS)):
+			keptFromUserNamespace++
+		default:
+			return fmt.Errorf("writing %s to %s: %w", setting.value, setting.name, err)
+		}
+	}
+	if keptFromUserNamespace > 0 {
+		logLine("kernel settings", fmt.Sprintf("passed over %d of %d, which the kernel keeps from a user namespace", keptFromUserNamespace, len(settings)))
+	}
+	return nil
 }
 
 // Each process outside a service or a helper runs in this cgroup, so the cgroup above holds none.
@@ -1216,10 +1318,25 @@ func main() {
 	os.Clearenv()
 	os.Setenv(name, value)
 	first, _ := strconv.Atoi(os.Args[1])
+	// The settings precede the first command that this image runs, and the lock on modules follows the last.
+	settingsWritten := false
 	for index := first; err == nil && index < len(loaded.Steps); index++ {
-		if err = perform(index, loaded.Steps[index]); err != nil {
+		if len(loaded.Steps[index].Run) > 0 && !settingsWritten {
+			settingsWritten = true
+			err = writeKernelSettings(kernelSettings)
+		}
+		if err == nil {
+			err = perform(index, loaded.Steps[index])
+		}
+		if err != nil {
 			err = fmt.Errorf("step %d: %w", index, err)
 		}
+	}
+	if err == nil && !settingsWritten {
+		err = writeKernelSettings(kernelSettings)
+	}
+	if err == nil {
+		err = writeKernelSettings([]kernelSetting{{name: "kernel.modules_disabled", value: "1"}})
 	}
 	if err != nil {
 		logLine("failed", err.Error())

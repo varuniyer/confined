@@ -29,7 +29,7 @@ You need Go, and Podman to run the init as PID 1 of a container.
 
 ## Documentation
 
-- [How the init starts](docs/init-start.md) covers the umask, the configuration's path, the environment, the `reexec` step, and the steps' output.
+- [How the init starts](docs/init-start.md) covers the umask, the configuration's path, the environment, the `reexec` step, the steps' output, and the kernel settings.
 - [The configuration's steps](docs/steps.md) covers the members of `/etc/confined.json` and each step.
 - [A service's settings](docs/service-settings.md) covers each setting of a service, its connection limiters, its private network, and its confinement.
 - [A service's user and group](docs/service-user-and-group.md) covers the ids of a service and of each helper.

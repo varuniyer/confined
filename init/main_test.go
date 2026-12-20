@@ -94,7 +94,17 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 	if err := os.WriteFile(directory+"/confined.json", []byte(configuration), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && mount -t proc proc /proc && touch /etc/null && mount --bind /dev/null /etc/null && mount -t tmpfs tmpfs /dev && touch /dev/null && mount --bind /etc/null /dev/null && exec env GODEBUG=gctrace=1 CONFINED_STEP=1 LD_PRELOAD=/hostile.so PATH=/hostile "$0" "$@"`, binary}, arguments...)...)
+	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && mount -t proc proc /proc && mount --bind sys /proc/sys && touch /etc/null && mount --bind /dev/null /etc/null && mount -t tmpfs tmpfs /dev && touch /dev/null && mount --bind /etc/null /dev/null && exec env GODEBUG=gctrace=1 CONFINED_STEP=1 LD_PRELOAD=/hostile.so PATH=/hostile "$0" "$@"`, binary}, arguments...)...)
+	// The init writes its kernel settings into files of the test, so the testing machine keeps its own.
+	for _, setting := range append([]kernelSetting{{name: "kernel.modules_disabled"}}, kernelSettings...) {
+		file := directory + "/sys/" + strings.ReplaceAll(setting.name, ".", "/")
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	shell.Dir = directory
 	// The /dev of the shell holds null alone, so the init logs to its standard error.
 	logged, err := os.Create(directory + "/logged")
@@ -626,5 +636,39 @@ func TestEachServiceAndHelperRunsInAnIPCNamespaceOfItsOwn(t *testing.T) {
 	}
 	if len(namespaces) != 4 {
 		t.Errorf("the step, two services, and a helper run in %d IPC namespaces: %v", len(namespaces), namespaces)
+	}
+}
+
+func TestInitWritesTheKernelSettingsBeforeTheFirstCommandAndLocksModulesAfterTheLast(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "cat /proc/sys/user/max_user_namespaces > at-step; cat /proc/sys/kernel/modules_disabled > modules-at-step"]}], "services": [
+		{"name": "first", "wait": true, "command": ["/bin/sh", "-c", "cat /proc/sys/kernel/modules_disabled > modules-at-service; touch done"]}]}`)
+	for file, expected := range map[string]string{
+		"at-step": "0", "modules-at-step": "", "modules-at-service": "1",
+		"sys/fs/protected_symlinks": "1", "sys/fs/protected_hardlinks": "1", "sys/fs/protected_fifos": "2", "sys/fs/protected_regular": "2", "sys/fs/suid_dumpable": "0",
+		"sys/kernel/kptr_restrict": "2", "sys/kernel/dmesg_restrict": "1", "sys/kernel/perf_event_paranoid": "3", "sys/kernel/kexec_load_disabled": "1", "sys/kernel/sysrq": "0",
+		"sys/kernel/unprivileged_bpf_disabled": "2", "sys/kernel/yama/ptrace_scope": "2", "sys/kernel/io_uring_disabled": "2", "sys/kernel/modules_disabled": "1",
+		"sys/user/max_user_namespaces": "0", "sys/dev/tty/ldisc_autoload": "0", "sys/dev/tty/legacy_tiocsti": "0", "sys/vm/unprivileged_userfaultfd": "0", "sys/vm/mmap_rnd_bits": "33",
+		"sys/net/core/bpf_jit_harden": "2", "sys/net/mptcp/enabled": "0", "sys/net/ipv4/tcp_rfc1337": "1",
+		"sys/net/ipv4/conf/all/accept_redirects": "0", "sys/net/ipv4/conf/default/accept_redirects": "0", "sys/net/ipv4/conf/all/send_redirects": "0", "sys/net/ipv4/conf/default/send_redirects": "0",
+		"sys/net/ipv4/conf/all/accept_source_route": "0", "sys/net/ipv4/conf/default/accept_source_route": "0",
+		"sys/net/ipv6/conf/all/accept_redirects": "0", "sys/net/ipv6/conf/default/accept_redirects": "0", "sys/net/ipv6/conf/all/accept_source_route": "0", "sys/net/ipv6/conf/default/accept_source_route": "0",
+	} {
+		if content, err := os.ReadFile(directory + "/" + file); err != nil || string(content) != expected {
+			t.Errorf("%s reads %q %v in place of %q", file, content, err, expected)
+		}
+	}
+}
+
+func TestWriteKernelSettingsFailsOnAnAbsentSettingThatEveryBuildHolds(t *testing.T) {
+	if err := writeKernelSettings([]kernelSetting{{name: "net.mptcp.absent", value: "1"}}); err == nil || err.Error() != "writing 1 to net.mptcp.absent: open /proc/sys/net/mptcp/absent: no such file or directory" {
+		t.Errorf("an absent setting without a build option gave %v", err)
+	}
+}
+
+func TestInitPassesOverAnAbsentKernelSettingOfABuildOption(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/rm", "/proc/sys/kernel/modules_disabled"]}], "services": [{"name": "first", "wait": true, "command": ["/bin/touch", "done"]}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil || !strings.HasPrefix(string(logged), "confined: kernel settings: passed over kernel.modules_disabled, which is absent, as in a kernel without CONFIG_MODULES\n") {
+		t.Errorf("the init logged %q %v", logged, err)
 	}
 }

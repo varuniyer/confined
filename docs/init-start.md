@@ -23,3 +23,25 @@ In a rootless Podman container, a shell with umask 0 executed the init as PID 1 
 In such a container, the init started with `GODEBUG`, `CONFINED_STEP`, `LD_PRELOAD`, and `PATH=/hostile` in its environment. A step, the image after a `reexec` step, each helper, and the reaper each read `PATH=/usr/sbin:/usr/bin` alone in their `environ` file, and a service read it with its own entry. The init logged all 20000 lines of a step before the `reexec` step that followed it (kernel 7.3.9, 2026-12-19).
 
 In such a container, the init's file carried the set-group-ID bit of another group, so each exec of it was a secure one. The init performed its steps across a `reexec` step, started its services, and dropped its privileges. A step, the image after the `reexec` step, and the reaper each read `PATH=/usr/sbin:/usr/bin` alone, and a service and each helper read `GOTRACEBACK=none` beside it (kernel 7.3.9, 2026-12-19).
+
+## The kernel settings
+
+PID 1 writes a fixed list of kernel settings under `/proc/sys` before the first `run` step that an image of the init performs, or after the image's last step where every step is of another kind. A configuration therefore mounts `/proc` in a step ahead of its first `run` step. The init restarts the machine when a write fails, with two exceptions that it logs. It passes over a setting that is absent and that depends on an option of the kernel's build. Inside a user namespace, as in a rootless container, it passes over each setting that the kernel keeps from that namespace, because the machine around the container sets it.
+
+- `user.max_user_namespaces=0` makes the kernel refuse each new user namespace.
+- `kernel.io_uring_disabled=2` makes the kernel refuse each new io_uring.
+- `kernel.unprivileged_bpf_disabled=2` and `net.core.bpf_jit_harden=2` keep `bpf` to processes with `CAP_BPF` or `CAP_SYS_ADMIN` and harden the code of every BPF program.
+- `kernel.yama.ptrace_scope=2` keeps tracing to processes with `CAP_SYS_PTRACE`.
+- `kernel.perf_event_paranoid=3` and `vm.unprivileged_userfaultfd=0` keep kernel profiling and the handling of kernel page faults to privileged processes. A kernel without the distributions' patch reads 3 as 2.
+- `kernel.kptr_restrict=2` and `kernel.dmesg_restrict=1` hide kernel addresses from every process and the kernel log from processes without `CAP_SYSLOG`.
+- `kernel.kexec_load_disabled=1` makes the kernel refuse to load another kernel.
+- `kernel.sysrq=0` turns the SysRq key off.
+- `dev.tty.ldisc_autoload=0` and `dev.tty.legacy_tiocsti=0` keep a process from loading a line discipline module and from putting input into a terminal.
+- `fs.protected_symlinks=1`, `fs.protected_hardlinks=1`, `fs.protected_fifos=2`, and `fs.protected_regular=2` keep a process from following a link, linking a file, or opening a FIFO or a file that another user placed in a sticky directory that others write.
+- `fs.suid_dumpable=0` keeps a process that changed its ids from a core dump.
+- `vm.mmap_rnd_bits` takes the highest number up to 33 that the kernel accepts, the most random bits of a mapping's address.
+- `net.mptcp.enabled=0` turns MPTCP off in the network that the init starts in (see [The confinement](service-settings.md#the-confinement)).
+- `net.ipv4.tcp_rfc1337=1` makes a closed connection in its wait state ignore a reset.
+- `accept_redirects=0`, `send_redirects=0`, and `accept_source_route=0` under `net.ipv4.conf.all` and `net.ipv4.conf.default`, and the first and the third under `net.ipv6.conf.all` and `net.ipv6.conf.default`, make the machine ignore ICMP redirects and source-routed packets and stop sending redirects.
+
+After its last step and before its first service, PID 1 writes `kernel.modules_disabled=1`, after which the kernel refuses every module until the machine restarts. A `run` step therefore loads each module that a service needs later, by name, such as with `modprobe`, because the kernel then also refuses the modules that it would load on a first use: a filesystem type, a network protocol, or a packet filter expression.
