@@ -213,7 +213,7 @@ func TestInitLogsTheFailedFirstStartOfAServiceWithoutWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if line := "confined: first: the first start failed: mkdir /dev/null: not a directory\n"; !strings.Contains(string(logged), line) {
+	if line := "confined: first: the first start failed: /dev/null/first: not a directory\n"; !strings.Contains(string(logged), line) {
 		t.Errorf("the init logged %q, which lacks %q", logged, line)
 	}
 }
@@ -439,5 +439,24 @@ func TestInitKillsALaunchImageThatNeverExecutesItsCommand(t *testing.T) {
 	}
 	if members, err := os.ReadFile(directory + "/members"); err != nil || len(members) != 0 {
 		t.Errorf("the cgroup of the service holds the processes %q %v", members, err)
+	}
+}
+
+func TestInitFailsAStartWhoseOwnedDirectoryIsASymbolicLink(t *testing.T) {
+	// The first service plants the link in a directory that every user writes, the second names the link, and the third reads the directory behind it.
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c",
+		"rm -rf /tmp/confined-test-owned && mkdir -p -m 700 /tmp/confined-test-owned/victim && mkdir -m 777 /tmp/confined-test-owned/open && chmod 711 /tmp/confined-test-owned"]}], "services": [
+		{"name": "first", "command": ["/bin/ln", "-s", "/tmp/confined-test-owned/victim", "/tmp/confined-test-owned/open/link"], "user_id": 1001, "group_id": 1001, "wait": true},
+		{"name": "second", "command": ["/bin/true"], "user_id": 1002, "group_id": 1002, "owned_directories": ["/tmp/confined-test-owned/open/link"]},
+		{"name": "third", "command": ["/bin/sh", "-c", "stat -c %u:%a /tmp/confined-test-owned/victim > victim; rm -rf /tmp/confined-test-owned; touch done"], "wait": true}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line := "confined: second: the first start failed: /tmp/confined-test-owned/open/link: not a directory\n"; !strings.Contains(string(logged), line) {
+		t.Errorf("the init logged %q, which lacks %q", logged, line)
+	}
+	if victim, err := os.ReadFile(directory + "/victim"); err != nil || string(victim) != "0:700\n" {
+		t.Errorf("the directory behind the link has the owner and mode %q %v", victim, err)
 	}
 }

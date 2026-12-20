@@ -295,6 +295,18 @@ func (c configuration) refusal() error {
 		if (s.UserID != nil || s.GroupID != nil) && !s.ids.named() {
 			return fmt.Errorf("%s: a service names a user_id and a group_id greater than 0 together", s.Name)
 		}
+		for _, directory := range s.OwnedDirectories {
+			if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory || directory == "/" {
+				return fmt.Errorf("%s: the owned directory %q is other than an absolute path below / without '.', '..', and a doubled or last slash", s.Name, directory)
+			}
+			for _, other := range c.Services {
+				for _, outer := range other.OwnedDirectories {
+					if other.Name != s.Name && (directory == outer || strings.HasPrefix(directory, outer+"/")) {
+						return fmt.Errorf("%s: the owned directory %s lies in the owned directory %s of %s", s.Name, directory, outer, other.Name)
+					}
+				}
+			}
+		}
 		if s.UserID == nil && len(s.OwnedDirectories) > 0 {
 			return fmt.Errorf("%s: owned_directories needs a user_id and a group_id", s.Name)
 		}
@@ -944,15 +956,31 @@ func supervise(s service, started chan<- error) {
 			}
 		}
 		for _, directory := range s.OwnedDirectories {
-			err := os.MkdirAll(directory, 0o755)
-			if err == nil {
-				err = os.Chown(directory, *s.UserID, *s.GroupID)
+			// Each component opens as a directory beneath the one before it, so a symbolic link that
+			// another service left on the path fails the start.
+			descriptor, err := syscall.Open("/", syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+			for _, component := range strings.Split(directory[1:], "/") {
+				if err == nil {
+					if err = syscall.Mkdirat(descriptor, component, 0o755); err == syscall.EEXIST {
+						err = nil
+					}
+				}
+				if err == nil {
+					var beneath int
+					beneath, err = syscall.Openat(descriptor, component, syscall.O_NOFOLLOW|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+					syscall.Close(descriptor)
+					descriptor = beneath
+				}
 			}
 			if err == nil {
-				err = os.Chmod(directory, 0o700)
+				err = syscall.Fchown(descriptor, *s.UserID, *s.GroupID)
 			}
+			if err == nil {
+				err = syscall.Fchmod(descriptor, 0o700)
+			}
+			syscall.Close(descriptor)
 			if err != nil {
-				return err
+				return fmt.Errorf("%s: %w", directory, err)
 			}
 		}
 		return nil
