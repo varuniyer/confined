@@ -577,11 +577,16 @@ func TestEveryProcessInheritsTheDescriptorLimitAndACoreLimitOf0(t *testing.T) {
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "(`+limits+`) > step"]}], "services": [
 		{"name": "first", "wait": true, "command": ["/bin/sh", "-c", "(`+limits+`) > first"]},
 		{"name": "second", "wait": true, "command": ["/bin/sh", "-c", "(`+limits+`) > /tmp/confined-test-limits"], "user_id": 1001, "group_id": 1001},
-		{"name": "last", "wait": true, "command": ["/bin/sh", "-c", "mv /tmp/confined-test-limits second; touch done"]}]}`)
+		{"name": "crashing", "command": ["/bin/sh", "-c", "kill -SEGV $$"]},
+		{"name": "last", "wait": true, "command": ["/bin/sh", "-c", "mv /tmp/confined-test-limits second; until grep -q crashing: logged; do sleep 0.01; done; ls > files; touch done"]}]}`)
 	for _, file := range []string{"step", "first", "second"} {
 		if printed, err := os.ReadFile(directory + "/" + file); err != nil || string(printed) != "1024\n524288\n0\n0\n" {
 			t.Errorf("the limits of %s read %q %v", file, printed, err)
 		}
+	}
+	// The shell and the crashing service share the init's working directory, where a core pattern that names a file puts its file.
+	if files, err := os.ReadFile(directory + "/files"); err != nil || string(files) != "confined.json\nfiles\nfirst\nlogged\nsecond\nstep\nsys\n" {
+		t.Errorf("after a service that a SIGSEGV ended, the working directory held %q %v", files, err)
 	}
 }
 
@@ -647,10 +652,12 @@ func TestEachServiceAndHelperRunsInAnIPCNamespaceOfItsOwn(t *testing.T) {
 }
 
 func TestInitWritesTheKernelSettingsBeforeTheFirstCommandAndLocksModulesAfterTheLast(t *testing.T) {
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "cat /proc/sys/user/max_user_namespaces > at-step; cat /proc/sys/kernel/modules_disabled > modules-at-step"]}], "services": [
-		{"name": "first", "wait": true, "command": ["/bin/sh", "-c", "cat /proc/sys/kernel/modules_disabled > modules-at-service; touch done"]}]}`)
+	// The step reads the core pattern that the init wrote and leaves a pattern that names a command.
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c",
+		"cat /proc/sys/user/max_user_namespaces > at-step; cat /proc/sys/kernel/modules_disabled > modules-at-step; cat /proc/sys/kernel/core_pattern > core-pattern-at-step; echo '|/bin/false' > /proc/sys/kernel/core_pattern"]}], "services": [
+		{"name": "first", "wait": true, "command": ["/bin/sh", "-c", "cat /proc/sys/kernel/modules_disabled > modules-at-service; cat /proc/sys/kernel/core_pattern > core-pattern-at-service; touch done"]}]}`)
 	for file, expected := range map[string]string{
-		"at-step": "0", "modules-at-step": "", "modules-at-service": "1",
+		"at-step": "0", "modules-at-step": "", "modules-at-service": "1", "core-pattern-at-step": "core", "core-pattern-at-service": "core",
 		"sys/fs/protected_symlinks": "1", "sys/fs/protected_hardlinks": "1", "sys/fs/protected_fifos": "2", "sys/fs/protected_regular": "2", "sys/fs/suid_dumpable": "0",
 		"sys/kernel/kptr_restrict": "2", "sys/kernel/dmesg_restrict": "1", "sys/kernel/perf_event_paranoid": "3", "sys/kernel/kexec_load_disabled": "1", "sys/kernel/sysrq": "0",
 		"sys/kernel/unprivileged_bpf_disabled": "2", "sys/kernel/yama/ptrace_scope": "2", "sys/kernel/io_uring_disabled": "2", "sys/kernel/modules_disabled": "1",

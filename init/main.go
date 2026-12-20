@@ -130,8 +130,8 @@ type service struct {
 }
 
 // A kernelSetting is a sysctl and the value that the init writes to it. With highestAccepted, the value
-// is the highest number that the init tries, and it goes down by one while the kernel answers that the
-// number is invalid.
+// is the highest number that the init tries, and it goes down by one to 0 while the kernel answers that
+// the number is invalid.
 type kernelSetting struct {
 	name, value     string
 	highestAccepted bool
@@ -139,6 +139,7 @@ type kernelSetting struct {
 
 // A kernel built without the option lacks the sysctl.
 var kernelBuildOption = map[string]string{
+	"kernel.core_pattern":                       "CONFIG_COREDUMP",
 	"kernel.perf_event_paranoid":                "CONFIG_PERF_EVENTS",
 	"kernel.kexec_load_disabled":                "CONFIG_KEXEC_CORE",
 	"kernel.sysrq":                              "CONFIG_MAGIC_SYSRQ",
@@ -159,7 +160,12 @@ var kernelBuildOption = map[string]string{
 	"kernel.modules_disabled":                   "CONFIG_MODULES",
 }
 
+// Under a pattern that names a file, the kernel skips the core dump of a process whose core limit is 0.
+// Under one that names a command, the kernel starts that command as user 0 whatever the limit is.
+var corePattern = kernelSetting{name: "kernel.core_pattern", value: "core"}
+
 var kernelSettings = []kernelSetting{
+	corePattern,
 	{name: "fs.protected_symlinks", value: "1"},
 	{name: "fs.protected_hardlinks", value: "1"},
 	{name: "fs.protected_fifos", value: "2"},
@@ -201,17 +207,18 @@ func writeKernelSettings(settings []kernelSetting) error {
 	idMap, _ := os.ReadFile("/proc/self/uid_map")
 	keptFromUserNamespace := 0
 	for _, setting := range settings {
-		number, _ := strconv.Atoi(setting.value)
-		var err error = syscall.EINVAL
-		for ; errors.Is(err, syscall.EINVAL) && number >= 0; number-- {
+		var err error
+		for value := setting.value; ; {
 			var file *os.File
-			if file, err = os.OpenFile("/proc/sys/"+strings.ReplaceAll(setting.name, ".", "/"), os.O_WRONLY, 0); err == nil {
-				_, err = file.WriteString(strconv.Itoa(number))
+			if file, err = os.OpenFile("/proc/sys/"+strings.ReplaceAll(setting.name, ".", "/"), os.O_WRONLY|os.O_TRUNC, 0); err == nil {
+				_, err = file.WriteString(value)
 				file.Close()
 			}
-			if !setting.highestAccepted {
+			number, _ := strconv.Atoi(value)
+			if !setting.highestAccepted || !errors.Is(err, syscall.EINVAL) || number == 0 {
 				break
 			}
+			value = strconv.Itoa(number - 1)
 		}
 		buildOption, dependsOnBuild := kernelBuildOption[setting.name]
 		switch {
@@ -1343,7 +1350,8 @@ func main() {
 	os.Clearenv()
 	os.Setenv(name, value)
 	first, _ := strconv.Atoi(os.Args[1])
-	// The settings precede the first command that this image runs, and the lock on modules follows the last.
+	// The settings precede the first command that this image runs. The lock on modules follows the last
+	// step, and so does a second write of the core pattern, which a step's command can have changed.
 	settingsWritten := false
 	for index := first; err == nil && index < len(loaded.Steps); index++ {
 		if len(loaded.Steps[index].Run) > 0 && !settingsWritten {
@@ -1361,7 +1369,7 @@ func main() {
 		err = writeKernelSettings(kernelSettings)
 	}
 	if err == nil {
-		err = writeKernelSettings([]kernelSetting{{name: "kernel.modules_disabled", value: "1"}})
+		err = writeKernelSettings([]kernelSetting{corePattern, {name: "kernel.modules_disabled", value: "1"}})
 	}
 	if err != nil {
 		logLine("failed", err.Error())
