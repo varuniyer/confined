@@ -10,7 +10,7 @@ You need Go, and Podman to run the init as PID 1 of a container.
    ```
    (cd init && CGO_ENABLED=0 go build -o ../build/ ./...)
    ```
-2. Write a configuration with one service that runs as a user of its own (see [A service's user and group](docs/service-user-and-group.md)):
+2. Write a configuration with one service that runs as a user of its own (see [A service's settings](docs/service-settings.md)):
    ```
    cat > build/confined.json <<'EOF'
    {"services": [{"name": "hello", "command": ["/usr/bin/sh", "-c", "echo hello from user $(id -u); exec sleep infinity"], "user_id": 1001, "group_id": 1001}]}
