@@ -1,0 +1,46 @@
+# Builds and releases
+
+`.github/workflows/ci.yml` tests `main` on each push and on each run that a request to GitHub's API starts, and it releases each tag. `aws/daily-workflow-runs.yaml` sends that request once a day. Every run first takes the newest version of every module that `init/` and `generator/` require, under the Go release that `go.mod` names. Go's checksum database checks each download. The same update runs locally in each of the two directories:
+
+```
+go get -u -t ./... && go mod tidy
+```
+
+Each run also runs `govulncheck` on both modules and fails when their code reaches a known vulnerability.
+
+A release holds every command for arm64 and amd64. It also holds `generator-go.mod` and `generator-go.sum`, the module versions that the release was built from. A build with those two files in place of `generator/go.mod` and `generator/go.sum` takes the same versions.
+
+`generator/init-system-calls/` holds what the generator prints for the init, the reaper, the connection limiter, and the outbound proxy on each architecture: the list of `go-operations` in a `.list` file, and the `allowed_syscalls` entry that `allowed-syscalls` derives from it in a `.json` file. The init's files lie in the directory itself and each other command's in a directory of its name. Each run writes the files again after the module update and fails with their diff when one changed. A module update that changes the generator's output therefore shows in the run. After a change to one of the four commands, these commands write the files again:
+
+```
+export CGO_ENABLED=0
+(cd generator && go build -o ../build/ ./go-operations ./allowed-syscalls)
+for command in . reaper connection-limiter outbound-proxy; do
+  for architecture in arm64 amd64; do
+    (cd init && GOARCH=$architecture ../build/go-operations ./$command > ../generator/init-system-calls/$command/$architecture.list)
+    build/allowed-syscalls $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.json
+  done
+done
+```
+
+## The daily run
+
+`aws/daily-workflow-runs.yaml` is a CloudFormation template. Its stack makes one EventBridge rule for each repository in its `Repositories` parameter, and at 05:40 UTC each rule asks GitHub to start `ci.yml` on `main` of that repository. To deploy it:
+
+1. Create a fine-grained GitHub token that reaches only the listed repositories and holds the Actions permission with read and write access.
+2. Store the token in a Secrets Manager secret. This command reads the token from the terminal, so paste it and press Ctrl-D:
+
+   ```
+   aws secretsmanager create-secret \
+     --name github-workflow-token \
+     --secret-string file:///dev/stdin
+   ```
+
+3. Create the stack with the secret's name:
+
+   ```
+   aws cloudformation deploy --stack-name daily-workflow-runs --template-file aws/daily-workflow-runs.yaml \
+     --parameter-overrides TokenSecretName=github-workflow-token --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND
+   ```
+
+The token expires on the date GitHub gave it, and the daily runs stop then. CloudFormation reads the secret only when it creates or updates the connection, so store the next token in a secret of another name and run the deploy command with that name.
