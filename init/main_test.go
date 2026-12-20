@@ -25,6 +25,13 @@ func TestMain(m *testing.M) {
 		os.WriteFile(os.Args[2], []byte(executableMemory()), 0o644)
 		os.Exit(0)
 	}
+	// The init logs only a status for a service, and this line adds the signal that ended the command.
+	if len(os.Args) > 2 && os.Args[1] == "print-end" {
+		command := exec.Command(os.Args[2], os.Args[3:]...)
+		command.Stdout, command.Stderr = os.Stdout, os.Stderr
+		fmt.Println(command.Run(), command.ProcessState)
+		os.Exit(0)
+	}
 	// A test's step makes the file under which the launch image stays as it is.
 	if _, err := os.Stat("launch-never-executes"); err == nil && len(os.Args) > 1 && os.Args[1] == "launch" {
 		time.Sleep(time.Hour)
@@ -446,7 +453,7 @@ func TestInitFailsAStartWhoseOwnedDirectoryIsASymbolicLink(t *testing.T) {
 	// The first service plants the link in a directory that every user writes, the second names the link, and the third reads the directory behind it.
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c",
 		"rm -rf /tmp/confined-test-owned && mkdir -p -m 700 /tmp/confined-test-owned/victim && mkdir -m 777 /tmp/confined-test-owned/open && chmod 711 /tmp/confined-test-owned"]}], "services": [
-		{"name": "first", "command": ["/bin/sh", "-c", "ln -s /tmp/confined-test-owned/victim /tmp/confined-test-owned/open/link; echo the link command ended with status $?"], "user_id": 1001, "group_id": 1001, "wait": true},
+		{"name": "first", "command": ["`+os.Args[0]+`", "print-end", "/bin/ln", "-s", "/tmp/confined-test-owned/victim", "/tmp/confined-test-owned/open/link"], "user_id": 1001, "group_id": 1001, "wait": true},
 		{"name": "second", "command": ["/bin/true"], "user_id": 1002, "group_id": 1002, "owned_directories": ["/tmp/confined-test-owned/open/link"]},
 		{"name": "third", "command": ["/bin/sh", "-c", "stat -c %u:%a /tmp/confined-test-owned/victim > victim; rm -rf /tmp/confined-test-owned; touch done"], "wait": true}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
