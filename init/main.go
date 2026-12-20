@@ -136,6 +136,61 @@ type configuration struct {
 
 var loaded configuration
 
+// refusal returns the reason for which the init refuses the configuration, or nil for one that it accepts.
+func (c configuration) refusal() error {
+	if drop := c.DropPrivileges; drop != nil && !drop.ids.named() {
+		return fmt.Errorf("drop_privileges needs a user_id and a group_id greater than 0")
+	}
+	// users names the holder of each user id that is taken. The services join it after their own loop,
+	// because two services can share a user, and each helper joins it at its own check.
+	users, serviceUsers := map[int]string{}, map[int]string{}
+	if c.DropPrivileges != nil {
+		users[*c.DropPrivileges.UserID] = "the reaper"
+	}
+	for _, s := range c.Services {
+		if c.DropPrivileges != nil && s.EverySeconds != nil {
+			return fmt.Errorf("%s: every_seconds needs an init that keeps its privileges", s.Name)
+		}
+		if (s.UserID != nil || s.GroupID != nil) && !s.ids.named() {
+			return fmt.Errorf("%s: a service names a user_id and a group_id greater than 0 together", s.Name)
+		}
+		if s.UserID == nil && len(s.OwnedDirectories) > 0 {
+			return fmt.Errorf("%s: owned_directories needs a user_id and a group_id", s.Name)
+		}
+		if s.UserID != nil {
+			if holder, held := users[*s.UserID]; held {
+				return fmt.Errorf("%s: user_id %d belongs to %s", s.Name, *s.UserID, holder)
+			}
+			serviceUsers[*s.UserID] = "the service " + s.Name
+		}
+	}
+	for user, holder := range serviceUsers {
+		users[user] = holder
+	}
+	for _, s := range c.Services {
+		var helpers []launchSettings
+		for _, limited := range s.LimitedListen {
+			helpers = append(helpers, launchSettings{ids: limited.ids, confinement: limited.confinement})
+		}
+		if s.PrivateNetwork != nil && s.PrivateNetwork.ProxyPort != nil {
+			helpers = append(helpers, launchSettings{ids: s.PrivateNetwork.ids, confinement: s.PrivateNetwork.confinement})
+		}
+		for _, helper := range helpers {
+			if !helper.named() {
+				return fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names a user_id and a group_id greater than 0", s.Name)
+			}
+			if helper.AllowedSyscalls == nil {
+				return fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names the allowed_syscalls of its helper", s.Name)
+			}
+			if holder, held := users[*helper.UserID]; held {
+				return fmt.Errorf("%s: the user_id %d of a helper belongs to %s", s.Name, *helper.UserID, holder)
+			}
+			users[*helper.UserID] = "a helper of the service " + s.Name
+		}
+	}
+	return nil
+}
+
 const pathAssignment = "PATH=/usr/sbin:/usr/bin"
 
 var mountFlags = map[string]uintptr{
@@ -769,56 +824,8 @@ func main() {
 		decoder.DisallowUnknownFields()
 		err = decoder.Decode(&loaded)
 	}
-	if drop := loaded.DropPrivileges; err == nil && drop != nil && !drop.ids.named() {
-		err = fmt.Errorf("drop_privileges needs a user_id and a group_id greater than 0")
-	}
-	// users names the holder of each user id that is taken. The services join it after their own loop,
-	// because two services can share a user, and each helper joins it at its own check.
-	users, serviceUsers, helpers := map[int]string{}, map[int]string{}, map[string][]launchSettings{}
-	if err == nil && loaded.DropPrivileges != nil {
-		users[*loaded.DropPrivileges.UserID] = "the reaper"
-	}
-	for _, s := range loaded.Services {
-		if err == nil && loaded.DropPrivileges != nil && s.EverySeconds != nil {
-			err = fmt.Errorf("%s: every_seconds needs an init that keeps its privileges", s.Name)
-		}
-		if err == nil && (s.UserID != nil || s.GroupID != nil) && !s.ids.named() {
-			err = fmt.Errorf("%s: a service names a user_id and a group_id greater than 0 together", s.Name)
-		}
-		if err == nil && s.UserID == nil && len(s.OwnedDirectories) > 0 {
-			err = fmt.Errorf("%s: owned_directories needs a user_id and a group_id", s.Name)
-		}
-		if err == nil && s.UserID != nil {
-			if holder, held := users[*s.UserID]; held {
-				err = fmt.Errorf("%s: user_id %d belongs to %s", s.Name, *s.UserID, holder)
-			}
-			serviceUsers[*s.UserID] = "the service " + s.Name
-		}
-		for _, limited := range s.LimitedListen {
-			helpers[s.Name] = append(helpers[s.Name], launchSettings{ids: limited.ids, confinement: limited.confinement})
-		}
-		if s.PrivateNetwork != nil && s.PrivateNetwork.ProxyPort != nil {
-			helpers[s.Name] = append(helpers[s.Name], launchSettings{ids: s.PrivateNetwork.ids, confinement: s.PrivateNetwork.confinement})
-		}
-	}
-	for user, holder := range serviceUsers {
-		users[user] = holder
-	}
-	for name, ofService := range helpers {
-		for _, helper := range ofService {
-			if err != nil {
-				break
-			}
-			if !helper.named() {
-				err = fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names a user_id and a group_id greater than 0", name)
-			} else if helper.AllowedSyscalls == nil {
-				err = fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names the allowed_syscalls of its helper", name)
-			} else if holder, held := users[*helper.UserID]; held {
-				err = fmt.Errorf("%s: the user_id %d of a helper belongs to %s", name, *helper.UserID, holder)
-			} else {
-				users[*helper.UserID] = "a helper of the service " + name
-			}
-		}
+	if err == nil {
+		err = loaded.refusal()
 	}
 	// Go's runtime adds GOTRACEBACK=none to the environment of an image that a secure exec started, as an
 	// exec into another SELinux domain is, so the image states its environment again.
