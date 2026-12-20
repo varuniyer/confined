@@ -1096,6 +1096,16 @@ func main() {
 		logLine("failed", fmt.Sprintf("refusing writable and executable memory, which takes Linux 6.3: %v", errno))
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
 	}
+	// Every process inherits both limits. A descriptor limit of 1024 serves a program that calls select,
+	// and one that needs more raises its own up to the hard limit. No process writes a core file.
+	if os.Getpid() == 1 {
+		for resource, limit := range map[int]syscall.Rlimit{syscall.RLIMIT_NOFILE: {Cur: 1024, Max: 524288}, syscall.RLIMIT_CORE: {}} {
+			if err := syscall.Setrlimit(resource, &limit); err != nil {
+				logLine("failed", fmt.Sprintf("setting the resource limit %d: %v", resource, err))
+				stop(syscall.LINUX_REBOOT_CMD_RESTART)
+			}
+		}
+	}
 	// The kernel and a switch-root name the init by its path, so that image executes itself once under
 	// the name reexec, with the environment that every later image of the init starts with.
 	if os.Getpid() == 1 && (len(os.Args) != 2 || os.Args[0] != "reexec") {

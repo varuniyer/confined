@@ -517,3 +517,16 @@ func TestInitWritesTheLimitsOfAServiceAndAHelperBeforeEachStarts(t *testing.T) {
 		}
 	}
 }
+
+func TestEveryProcessInheritsTheDescriptorLimitAndACoreLimitOf0(t *testing.T) {
+	limits := "ulimit -S -n; ulimit -H -n; ulimit -S -c; ulimit -H -c"
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "(`+limits+`) > step"]}], "services": [
+		{"name": "first", "wait": true, "command": ["/bin/sh", "-c", "(`+limits+`) > first"]},
+		{"name": "second", "wait": true, "command": ["/bin/sh", "-c", "(`+limits+`) > /tmp/confined-test-limits"], "user_id": 1001, "group_id": 1001},
+		{"name": "last", "wait": true, "command": ["/bin/sh", "-c", "mv /tmp/confined-test-limits second; touch done"]}]}`)
+	for _, file := range []string{"step", "first", "second"} {
+		if printed, err := os.ReadFile(directory + "/" + file); err != nil || string(printed) != "1024\n524288\n0\n0\n" {
+			t.Errorf("the limits of %s read %q %v", file, printed, err)
+		}
+	}
+}
