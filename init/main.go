@@ -156,6 +156,18 @@ func (c configuration) refusal() error {
 		if set := s.actions(); len(set) != 1 {
 			return fmt.Errorf("step %d sets the actions %v, and a step sets exactly one", index, set)
 		}
+		var flags []string
+		if s.Mount != nil {
+			flags = s.Mount.Flags
+		}
+		if s.Partition != nil {
+			flags = s.Partition.Flags
+		}
+		for _, flag := range flags {
+			if _, known := mountFlags[flag]; !known {
+				return fmt.Errorf("step %d: unknown mount flag %q", index, flag)
+			}
+		}
 	}
 	if drop := c.DropPrivileges; drop != nil && !drop.ids.named() {
 		return fmt.Errorf("drop_privileges needs a user_id and a group_id greater than 0")
@@ -370,11 +382,7 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 func mount(source string, onto filesystem) error {
 	var flags uintptr
 	for _, name := range onto.Flags {
-		flag, known := mountFlags[name]
-		if !known {
-			return fmt.Errorf("unknown mount flag %q", name)
-		}
-		flags |= flag
+		flags |= mountFlags[name]
 	}
 	if err := os.MkdirAll(onto.Target, 0o755); err != nil {
 		return err

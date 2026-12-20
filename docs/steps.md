@@ -6,7 +6,7 @@ The init performs the steps in order, then starts and watches the services. When
 
 Each step is a table that sets exactly one action, and the init refuses a configuration with a step that sets several actions or none:
 
-- `mount` mounts a filesystem. Its table holds `source`, `target`, `type`, `flags`, and `options`. The init makes the target directory first. `flags` lists any of `ro`, `nosuid`, `nodev`, `noexec`, `bind`, `remount`, and `relatime`, and the step fails on another flag.
+- `mount` mounts a filesystem. Its table holds `source`, `target`, `type`, `flags`, and `options`. The init makes the target directory first. `flags` lists any of `ro`, `nosuid`, `nodev`, `noexec`, `bind`, `remount`, and `relatime`, and the init refuses a configuration with another flag.
 - `partition` mounts the partition whose GPT name its `gpt_name` holds. Its table also holds `target`, `type`, `flags`, and `options`, as a `mount` table does. The init finds the partition in the kernel's own list of block devices, and the step fails when the partition has yet to appear at the end of the step's seconds.
 - `run` holds a command and its arguments as a list. The init waits for the command's end, and the step fails when the command ends with a status other than 0 or runs past the step's seconds (see [How the init starts](init-start.md) for the command's environment and its output).
 - `reexec`, set to `true`, executes the init again, and the next step starts in the new image (see [How the init starts](init-start.md)). A new SELinux policy gives PID 1 its own domain only at an exec.
