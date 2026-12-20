@@ -618,7 +618,8 @@ func launch(c launchSettings, command []string) error {
 			{Code: returnValue, K: 0x80000000}, // SECCOMP_RET_KILL_PROCESS
 			{Code: loadWord, K: 0},
 		}
-		for _, number := range append(*c.AllowedSyscalls, syscall.SYS_EXECVE) {
+		// With write and exit_group, an image whose execve failed reports the error and ends.
+		for _, number := range append(*c.AllowedSyscalls, syscall.SYS_EXECVE, syscall.SYS_WRITE, syscall.SYS_EXIT_GROUP) {
 			filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: uint32(number)}, syscall.SockFilter{Code: returnValue, K: 0x7fff0000}) // SECCOMP_RET_ALLOW
 		}
 		filter = append(filter, syscall.SockFilter{Code: returnValue, K: 0x00050000 | uint32(syscall.EPERM)}) // SECCOMP_RET_ERRNO

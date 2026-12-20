@@ -407,3 +407,17 @@ func TestTheKernelRefusesWritableAndExecutableMemoryUnderTheInit(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchImageReportsACommandThatFailedToExecuteUnderAnyFilter(t *testing.T) {
+	// The number 1 names a call that the launch image leaves alone on both architectures.
+	directory := performAsPID1(t, os.Args[0], `{"services": [
+		{"name": "first", "command": ["/dev/null/first"], "allowed_syscalls": [1]},
+		{"name": "second", "command": ["/bin/sh", "-c", "sleep 1 && touch done"], "wait": true}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := "confined: first: launch: not a directory\nconfined: first: ended with status 1\n"; !strings.HasPrefix(string(logged), lines) {
+		t.Errorf("the init logged %q, which starts with other lines than %q", logged, lines)
+	}
+}
