@@ -62,7 +62,7 @@ Each helper runs under a system call filter: a `limited_listen` table and a `pri
 
 An empty `connect_tcp_ports` list keeps a limiter that forwards to a Unix socket from every TCP connection, and a proxy's list holds the ports of its destinations.
 
-Landlock's port rules pass every MPTCP socket, so a port list holds only where `net.mptcp.enabled` reads 0. The init writes that value in each private network it makes, and the machine's configuration sets it for the network that the init starts in. The launch stops with an error where a process with a port list would run with MPTCP on.
+Landlock's port rules pass every MPTCP socket, so a port list holds only where `net.mptcp.enabled` reads 0. The init writes that value in each private network it makes, and the machine's configuration sets it for the network that the init starts in. The launch stops with an error where a process with a port list would run with MPTCP on, and where it cannot read the value while `/proc/sys/net` lacks its `ipv4` directory or holds an `mptcp` one.
 
 `selinux_context` names the SELinux context of the service. The init compares what the kernel reports for each service and helper that it started with the configuration: no-new-privileges, the system call filter, the ids, the capability sets, the cgroup, the network namespace, and the SELinux context. It restarts the machine on a difference. The init also compares the file that the process runs with its own, by device and inode. Where the launch image still runs five seconds after its start, the init kills the processes of the service's or helper's cgroup, removes the cgroup, and counts the start as one that failed.
 

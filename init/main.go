@@ -591,9 +591,13 @@ func launch(c launchSettings, command []string) error {
 		return errno
 	}
 	if c.ConnectTCPPorts != nil || c.BindTCPPorts != nil {
-		// Landlock's port rules pass every MPTCP socket, so a port list holds only where MPTCP is off or absent.
-		if enabled, err := os.ReadFile("/proc/sys/net/mptcp/enabled"); err == nil && strings.TrimSpace(string(enabled)) != "0" {
-			return fmt.Errorf("a TCP port list needs net.mptcp.enabled=0")
+		// Landlock's port rules pass every MPTCP socket, so a port list holds only where MPTCP is off or
+		// absent. The kernel lacks MPTCP where /proc/sys/net holds its ipv4 directory and no mptcp directory.
+		enabled, err := os.ReadFile("/proc/sys/net/mptcp/enabled")
+		_, errMPTCP := os.Stat("/proc/sys/net/mptcp")
+		_, errIPv4 := os.Stat("/proc/sys/net/ipv4")
+		if strings.TrimSpace(string(enabled)) != "0" && !(os.IsNotExist(errMPTCP) && errIPv4 == nil) {
+			return fmt.Errorf("a TCP port list needs net.mptcp.enabled=0, which read %q %v", enabled, err)
 		}
 		// The ruleset's two words are the handled filesystem and network accesses. Access 1 is
 		// LANDLOCK_ACCESS_NET_BIND_TCP and access 2 is LANDLOCK_ACCESS_NET_CONNECT_TCP.

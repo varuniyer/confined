@@ -530,3 +530,17 @@ func TestEveryProcessInheritsTheDescriptorLimitAndACoreLimitOf0(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchRefusesAPortListWhereItCannotReadWhetherMPTCPIsOn(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("a mount takes user 0")
+	}
+	for _, hidden := range []string{"/proc/sys/net/mptcp", "/proc/sys"} {
+		launched := exec.Command("/bin/sh", "-c", `mount -t tmpfs tmpfs "$0" && exec "$1" launch '{"connect_tcp_ports": []}' /bin/true`, hidden, os.Args[0])
+		launched.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
+		output, err := launched.CombinedOutput()
+		if expected := "launch: a TCP port list needs net.mptcp.enabled=0, which read \"\" open /proc/sys/net/mptcp/enabled: no such file or directory\n"; err == nil || string(output) != expected {
+			t.Errorf("with %s hidden, the launch gave %q %v in place of %q", hidden, output, err, expected)
+		}
+	}
+}
