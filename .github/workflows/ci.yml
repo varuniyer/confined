@@ -19,9 +19,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/update-modules
+      # The step runs the gofmt of the Go release that init/go.mod names, because the alignment of a
+      # table's rows depends on the release.
       - run: |
+          gofmt=$(go env GOROOT)/bin/gofmt
           for module in $MODULES; do
-            (cd $module && test -z "$(gofmt -l .)" && go vet ./... && go test ./...)
+            (cd $module && test -z "$($gofmt -l .)" && go vet ./... && go test ./...)
           done
       # The init's tests that make a PID namespace skip without user 0 or without the commands beside the
       # test binary, so the run repeats them with both and fails when one skips. Every user reaches /tmp,
