@@ -303,13 +303,16 @@ func TestInitStartsARestartServiceOnceItsListenPortIsFree(t *testing.T) {
 	// The init tries at its start, five seconds later, and ten seconds after that, when the port is free.
 	time.AfterFunc(7*time.Second, func() { held.Close() })
 	directory := performAsPID1(t, os.Args[0], `{"services": [{"name": "first", "command": ["/bin/touch", "done"], "restart": true, "listen": ["tcp:`+port+`"]}]}`)
-	logged, err := os.ReadFile(directory + "/logged")
-	if err != nil {
-		t.Fatal(err)
-	}
 	failure := "listening on tcp:" + port + ": listen tcp :" + port + ": bind: address already in use\n"
-	if !strings.HasPrefix(string(logged), "confined: first: the first start failed: "+failure+"confined: services: all started\nconfined: first: the start failed: "+failure+"confined: first: the next start follows in 10 seconds\nconfined: first: ended") {
-		t.Errorf("the init logged %q", logged)
+	// The command makes the done file before the init logs its end.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		logged, err := os.ReadFile(directory + "/logged")
+		if strings.HasPrefix(string(logged), "confined: first: the first start failed: "+failure+"confined: services: all started\nconfined: first: the start failed: "+failure+"confined: first: the next start follows in 10 seconds\nconfined: first: ended") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the init logged %q %v", logged, err)
+		}
 	}
 }
 
