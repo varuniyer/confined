@@ -2,6 +2,31 @@
 
 confined is an init program that confines the services it starts, and a generator that derives each service's confinement. The d stands for daemon.
 
+## Quickstart
+
+You need Go, and Podman to run the init as PID 1 of a container.
+
+1. Build the init and its commands:
+   ```
+   (cd init && CGO_ENABLED=0 go build -o ../build/ ./...)
+   ```
+2. Write a configuration with one service that runs as a user of its own (see [A service's user and group](docs/service-user-and-group.md)):
+   ```
+   cat > build/confined.json <<'EOF'
+   {"services": [{"name": "hello", "command": ["/usr/bin/sh", "-c", "echo hello from user $(id -u); exec sleep infinity"], "user_id": 1001, "group_id": 1001}]}
+   EOF
+   ```
+3. Run the init as PID 1 with that configuration (see [How the init starts](docs/init-start.md)). It logs the service's line, and Ctrl-C stops it:
+   ```
+   podman run --rm --systemd=always -v ./build:/usr/lib/confined:ro,Z -v ./build/confined.json:/etc/confined.json:ro,Z registry.fedoraproject.org/fedora:45 /usr/lib/confined/init
+   ```
+4. Derive the system call filter of a program, here the reaper's (see [An init that drops its privileges](docs/privilege-drop.md)):
+   ```
+   (cd generator && CGO_ENABLED=0 go build -o ../build/ ./go-operations ./allowed-syscalls)
+   (cd init && ../build/go-operations ./reaper) > build/reaper.list
+   build/allowed-syscalls "$(go env GOARCH)" build/reaper.list
+   ```
+
 ## Documentation
 
 - [How the init starts](docs/init-start.md) covers the umask, the configuration's path, the environment, the `reexec` step, and the steps' output.
