@@ -156,6 +156,9 @@ func (c configuration) refusal() error {
 		if set := s.actions(); len(set) != 1 {
 			return fmt.Errorf("step %d sets the actions %v, and a step sets exactly one", index, set)
 		}
+		if s.Seconds != nil && *s.Seconds < 1 {
+			return fmt.Errorf("step %d: seconds is 1 or more", index)
+		}
 		var flags []string
 		if s.Mount != nil {
 			flags = s.Mount.Flags
@@ -223,6 +226,9 @@ func (c configuration) refusal() error {
 					return fmt.Errorf("%s: the destination %q is other than a host, a colon, and a port from 1 to 65535", s.Name, destination)
 				}
 			}
+		}
+		if s.EverySeconds != nil && *s.EverySeconds < 1 {
+			return fmt.Errorf("%s: every_seconds is 1 or more", s.Name)
 		}
 		if c.DropPrivileges != nil && s.EverySeconds != nil {
 			return fmt.Errorf("%s: every_seconds needs an init that keeps its privileges", s.Name)

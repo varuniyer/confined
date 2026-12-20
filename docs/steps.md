@@ -12,4 +12,4 @@ Each step is a table that sets exactly one action, and the init refuses a config
 - `reexec`, set to `true`, executes the init again, and the next step starts in the new image (see [How the init starts](init-start.md)). A new SELinux policy gives PID 1 its own domain only at an exec.
 - `switch_root` makes the directory that its `target` names the root. The init moves `/proc`, `/sys`, `/dev`, and `/run` into that directory and executes the file that its `init` names, with that path as the one argument and `PATH=/usr/sbin:/usr/bin` as the environment.
 
-`seconds` beside an action holds the step's seconds, which are 90 without it.
+`seconds` beside an action holds the step's seconds, 1 or more, which are 90 without it.

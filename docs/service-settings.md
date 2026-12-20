@@ -9,7 +9,7 @@ Each table of the configuration's `services` list holds the settings of one serv
 - `environment` lists the `NAME=value` entries that the service starts with (see [How the init starts](init-start.md)).
 - `wait`, set to `true`, makes the init wait for the service's end before it starts the next service. A first run that ends with a status other than 0 then counts as a start that failed.
 - `restart`, set to `true`, makes the init start the service again five seconds after each end.
-- `every_seconds` makes the init start the service again that many seconds after each end, whatever `restart` holds.
+- `every_seconds`, 1 or more, makes the init start the service again that many seconds after each end, whatever `restart` holds.
 - `memory_max` holds the text that the init writes to `memory.max` of the service's cgroup after each start.
 - `user_id` and `group_id` name the user and the group that the service runs as (see [A service's user and group](service-user-and-group.md)).
 - `owned_directories` lists the directories that the init makes before the start and gives to the service's user and group with mode 0700. It needs a `user_id` and a `group_id`.
