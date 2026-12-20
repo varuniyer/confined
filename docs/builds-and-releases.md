@@ -1,6 +1,6 @@
 # Builds and releases
 
-`.github/workflows/ci.yml` tests `main` on each push and on each run that a request to GitHub's API starts (see [The daily run](#the-daily-run)), and it releases each tag. Every run takes the newest stable Go release, whose name it reads from go.dev and sets as `GOTOOLCHAIN`, so no `go.mod` names a Go release and a run fails when its code or its lists do not pass under a new one. Each `go.mod`'s `go` line states the oldest release that compiles the module. Under that Go, every run first takes the newest version of every module that `init/` and `generator/` require. Go's checksum database checks each download. The same update runs locally in each of the two directories:
+`.github/workflows/ci.yml` tests `main` on each push and on each run that a request to GitHub's API starts (see [The daily run](#the-daily-run)), and it releases each tag. Every run takes the newest stable Go release, whose name it reads from go.dev and sets as `GOTOOLCHAIN`, so a run fails when the code or the system call lists fail under a new release. Each `go.mod`'s `go` line, the one Go version that the file holds, is the oldest release whose go command builds the module. Under that Go, every run first takes the newest version of every module that `init/` and `generator/` require. Go's checksum database checks each download. The same update runs locally in each of the two directories:
 
 ```
 go get -u -t ./... && go mod tidy
