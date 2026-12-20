@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The test binary becomes the reaper when the test's shell runs it with RUN_AS_REAPER.
@@ -57,7 +58,31 @@ func TestReaperLogsEveryLineOfTheChildThatEnded(t *testing.T) {
 	}
 	writer.Close()
 	shell.Wait()
-	if lines := strings.Count(logged.String(), "confined: counter: "); lines != 20001 || !strings.HasSuffix(logged.String(), "confined: counter: ended with status 0\n") {
-		t.Errorf("the reaper logged %d of 20001 lines, and its last lines were %q", lines, logged.String()[max(0, logged.Len()-80):])
+	if lines := strings.Count(logged.String(), "confined: counter: "); lines != 42 || !strings.HasSuffix(logged.String(), "confined: counter: 40\nconfined: counter: dropped 19960 lines\nconfined: counter: ended with status 0\n") {
+		t.Errorf("the reaper logged %d lines, and its last lines were %q", lines, logged.String()[max(0, logged.Len()-120):])
+	}
+}
+
+// The line is longer than a pipe holds, so the child ends only when the reaper reads all of it.
+func TestReaperReadsALineOf70000BytesToItsEnd(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shell := exec.Command("sh", "-c", `sh -c 'printf "%070000d\n" 0; echo after' >&4 & exec "$0" "child:$!:writer" output:3:writer 4>&-`, os.Args[0])
+	shell.Env = append(os.Environ(), "RUN_AS_REAPER=1")
+	shell.ExtraFiles = []*os.File{reader, writer}
+	var logged bytes.Buffer
+	shell.Stderr = &logged
+	if err := shell.Start(); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	timer := time.AfterFunc(10*time.Second, func() { shell.Process.Kill() })
+	shell.Wait()
+	timer.Stop()
+	// The line reaches the log as 274 lines of at most 256 bytes, and 40 of the 275 lines are logged.
+	if expected := "confined: writer: dropped 235 lines\nconfined: writer: ended with status 0\n"; !strings.HasSuffix(logged.String(), expected) {
+		t.Errorf("the reaper's last lines were %q in place of %q", logged.String()[max(0, logged.Len()-120):], expected)
 	}
 }

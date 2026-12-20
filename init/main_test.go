@@ -467,3 +467,30 @@ func TestInitFailsAStartWhoseOwnedDirectoryIsASymbolicLink(t *testing.T) {
 		t.Errorf("the directory behind the link has the owner and mode %q %v", victim, err)
 	}
 }
+
+func TestInitCutsALongLineReplacesControlCharactersAndDropsAFlood(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"services": [
+		{"name": "long", "wait": true, "command": ["/bin/sh", "-c", "printf '%070000d\\n' 0; echo after the long line > after"]},
+		{"name": "forging", "wait": true, "command": ["/bin/sh", "-c", "printf 'a\\rconfined: failed: forged\\033[2J\\n'"]},
+		{"name": "flooding", "wait": true, "command": ["/bin/sh", "-c", "seq 1 1000"]},
+		{"name": "last", "wait": true, "command": ["/bin/touch", "done"]}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(directory + "/after"); err != nil {
+		t.Errorf("the service ended at its line of 70000 bytes: %v", err)
+	}
+	for _, expected := range []string{
+		"confined: long: " + strings.Repeat("0", 256) + "\nconfined: long: dropped 234 lines\nconfined: long: ended with status 0\n",
+		"confined: forging: a?confined: failed: forged?[2J\n",
+		"confined: flooding: 40\nconfined: flooding: dropped 960 lines\nconfined: flooding: ended with status 0\n",
+	} {
+		if !strings.Contains(string(logged), expected) {
+			t.Errorf("the init logged %q, which lacks %q", logged, expected)
+		}
+	}
+	if strings.Contains(string(logged), "\nconfined: failed") || len(logged) > 16<<10 {
+		t.Errorf("the init logged a forged line or %d bytes", len(logged))
+	}
+}

@@ -4,7 +4,7 @@
 package main
 
 import (
-	"bufio"
+	"confined/init/relay"
 	"fmt"
 	"os"
 	"strconv"
@@ -35,10 +35,7 @@ func main() {
 			ended := make(chan struct{})
 			relayed[name] = append(relayed[name], ended)
 			go func() {
-				lines := bufio.NewScanner(os.NewFile(uintptr(number), name))
-				for lines.Scan() {
-					logLine(name, lines.Text())
-				}
+				relay.Lines(os.NewFile(uintptr(number), name), name, true, logLine)
 				close(ended)
 			}()
 		default:

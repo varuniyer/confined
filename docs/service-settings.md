@@ -16,6 +16,10 @@ Each table of the configuration's `services` list holds the settings of one serv
 
 When the start of a service with `wait` fails, the init restarts the machine. After a failed first start of another service, the init logs the service's name and the error and goes on to the next service. A start that failed closes the sockets and the private network that it made. It ends the helpers that it started and removes their cgroups and the Unix sockets under `/run/confined`. The init logs each later start that failed with its error (see [An init that drops its privileges](privilege-drop.md) for an init with a `drop_privileges` table).
 
+## The output
+
+The init and the reaper log each line that a service or a helper writes to its standard output or standard error, under the service's or helper's name. A line longer than 256 bytes continues as the next line. Each control character other than a tab and each byte outside UTF-8 becomes a question mark, so a terminal shows each logged line as one line that starts with `confined:` and the writer's name. Each name logs 40 lines at once, counted over every start of that name. After them it logs one more line each 10 seconds and drops the others. A line with the number of dropped lines precedes the next line that it logs. A name's 40 lines take at most 12 KiB of a console that keeps 64 KiB, and a name that keeps writing afterwards takes over 30 minutes to fill 64 KiB. The init logs every line of a step in the same form, because a step is part of the configuration.
+
 ## The sockets
 
 `listen` lists sockets that the init binds and passes to the service as file descriptors from 3 on, in the list's order. Each entry is `tcp:<port>`, a listening TCP socket on that port, or `udp:<port>`, a UDP socket on that port, with a port from 1 to 65535.

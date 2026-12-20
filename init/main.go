@@ -3,7 +3,7 @@
 package main
 
 import (
-	"bufio"
+	"confined/init/relay"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -438,10 +438,8 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 	}
 	relays.Add(1)
 	go func() {
-		lines := bufio.NewScanner(reader)
-		for lines.Scan() {
-			logLine(name, lines.Text())
-		}
+		// A step is the one child without a cgroup.
+		relay.Lines(reader, name, cgroup != nil, logLine)
 		close(relayed)
 		relays.Done()
 		exitsLock.Lock()
