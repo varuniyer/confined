@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -221,5 +222,66 @@ func TestInitKeepsNoDescriptorOfAChildThatEnded(t *testing.T) {
 	// The second run's list holds one descriptor of a process for each child that the init still refers to.
 	if strings.Contains(string(descriptors), "pidfd") {
 		t.Errorf("the init holds %s", descriptors)
+	}
+}
+
+func TestInitStartsARestartServiceOnceItsListenPortIsFree(t *testing.T) {
+	held, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(held.Addr().String())
+	// The init tries at its start and five seconds later, so the third attempt finds the port free.
+	time.AfterFunc(7*time.Second, func() { held.Close() })
+	directory := performAsPID1(t, os.Args[0], `{"services": [{"name": "first", "command": ["/bin/touch", "done"], "restart": true, "listen": ["tcp:`+port+`"]}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := "listening on tcp:" + port + ": listen tcp :" + port + ": bind: address already in use\n"
+	if !strings.HasPrefix(string(logged), "confined: first: the first start failed: "+failure+"confined: services: all started\nconfined: first: the start failed: "+failure+"confined: first: ended") {
+		t.Errorf("the init logged %q", logged)
+	}
+}
+
+func TestInitEndsTheLimiterOfAnAttemptWhoseNextSocketFailed(t *testing.T) {
+	own, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Dir(own) + "/connection-limiter"); err != nil {
+		t.Skip("the connection limiter lies beside the test binary only after go build -o")
+	}
+	free, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	free.Close()
+	held, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(3500*time.Millisecond, func() { held.Close() })
+	everySystemCall := "0"
+	for number := 1; number < 600; number++ {
+		everySystemCall += "," + strconv.Itoa(number)
+	}
+	limited := `"sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1, "group_id": 2001, "allowed_syscalls": [` + everySystemCall + `]`
+	directory := performAsPID1(t, os.Args[0], `{"services": [{"name": "confined-test", "every_seconds": 1, "command": ["/bin/sh", "-c",
+		"for process in /proc/[0-9]*; do if grep -qx connection-limi $process/comm; then echo; fi; done > limiters; ls /sys/fs/cgroup | grep -c confined-test-limiter > cgroups; ls -l /proc/1/fd | grep -c socket: > sockets; ls -l /proc/1/fd | grep -c pipe: > pipes; touch done; sleep 60"],
+		"limited_listen": [{"address": "`+free.Addr().String()+`", "user_id": 2001, `+limited+`}, {"address": "`+held.Addr().String()+`", "user_id": 2002, `+limited+`}]}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := "failed: listening on " + held.Addr().String() + ": listen tcp4 " + held.Addr().String() + ": bind: address already in use\n"
+	if attempts := strings.Count(string(logged), failure); attempts < 3 || attempts != strings.Count(string(logged), "\n")-1 {
+		t.Errorf("the init logged %q", logged)
+	}
+	// The init holds the TCP socket of each limiter, the two Unix sockets of the service, and the output of all three.
+	for file, expected := range map[string]string{"limiters": "\n\n", "cgroups": "2\n", "sockets": "4\n", "pipes": "3\n"} {
+		if content, err := os.ReadFile(directory + "/" + file); err != nil || string(content) != expected {
+			t.Errorf("%s holds %q %v", file, content, err)
+		}
 	}
 }

@@ -8,13 +8,13 @@ Each table of the configuration's `services` list holds the settings of one serv
 - `command` holds the program and its arguments as a list of one entry or more.
 - `environment` lists the `NAME=value` entries that the service starts with (see [How the init starts](init-start.md)).
 - `wait`, set to `true`, makes the init wait for the service's end before it starts the next service. A first run that ends with a status other than 0 then counts as a start that failed.
-- `restart`, set to `true`, makes the init start the service again five seconds after each end.
-- `every_seconds`, 1 or more, makes the init start the service again that many seconds after each end, whatever `restart` holds.
+- `restart`, set to `true`, makes the init start the service again five seconds after each end and after each start that failed, whatever part of the start failed.
+- `every_seconds`, 1 or more, makes the init start the service again that many seconds after each end and each start that failed, whatever `restart` holds.
 - `memory_max` holds the text that the init writes to `memory.max` of the service's cgroup after each start: `max`, or a number of bytes with at most one suffix of `K`, `M`, `G`, `T`, `P`, and `E`, such as `512M`.
 - `user_id` and `group_id` name the user and the group that the service runs as (see [A service's user and group](service-user-and-group.md)).
 - `owned_directories` lists the directories that the init makes before the start and gives to the service's user and group with mode 0700. It needs a `user_id` and a `group_id`.
 
-When the start of a service with `wait` fails, the init restarts the machine. After a failed first start of another service, the init logs the service's name and the error and goes on to the next service. It starts a service with `restart` or `every_seconds` again when the command itself failed to start, and it leaves a service whose sockets, helpers, or owned directories failed (see [An init that drops its privileges](privilege-drop.md) for an init with a `drop_privileges` table).
+When the start of a service with `wait` fails, the init restarts the machine. After a failed first start of another service, the init logs the service's name and the error and goes on to the next service. A start that failed closes the sockets and the private network that it made. It ends the helpers that it started and removes their cgroups and the Unix sockets under `/run/confined`. The init logs each later start that failed with its error (see [An init that drops its privileges](privilege-drop.md) for an init with a `drop_privileges` table).
 
 ## The sockets
 

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -686,10 +687,10 @@ func throughLaunch(command []string, files []*os.File, settings launchSettings, 
 	return append([]string{"/proc/self/exe", "launch", string(encoded)}, command...), files
 }
 
-// startHelper starts a helper of a service through the launch image. An init that keeps its privileges
-// starts the helper again five seconds after each time it ends, and an init that drops them returns the
-// error of the one start.
-func startHelper(name string, command []string, settings launchSettings, networkNamespace *os.File, cgroup string, files ...*os.File) error {
+// startHelper starts a helper of a service through the launch image and returns the function that ends
+// it and removes its cgroup. An init that keeps its privileges starts the helper again five seconds
+// after each time it ends, and an init that drops them returns the error of the one start.
+func startHelper(name string, command []string, settings launchSettings, networkNamespace *os.File, cgroup string, files ...*os.File) (func(), error) {
 	command, files = throughLaunch(command, files, settings, networkNamespace)
 	startVerified := func() (chan syscall.WaitStatus, error) {
 		pid, done, err := start(name, command, nil, files, &cgroup, true)
@@ -700,170 +701,226 @@ func startHelper(name string, command []string, settings launchSettings, network
 	}
 	done, err := startVerified()
 	if loaded.DropPrivileges != nil {
-		return err
+		return func() {}, err
 	}
+	ending, ended := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(ended)
 		for {
 			if err != nil {
 				logLine(name, err.Error())
 			} else {
-				<-done
+				select {
+				case <-done:
+				case <-ending:
+					// The kernel kills every process of a cgroup whose cgroup.kill receives 1.
+					if err := os.WriteFile(cgroup+"/cgroup.kill", []byte("1"), 0); err != nil {
+						logLine(name, err.Error())
+						return
+					}
+					<-done
+				}
 			}
-			time.Sleep(5 * time.Second)
+			select {
+			case <-time.After(5 * time.Second):
+			case <-ending:
+				os.Remove(cgroup)
+				return
+			}
 			done, err = startVerified()
 		}
 	}()
-	return nil
+	return func() {
+		close(ending)
+		<-ended
+	}, nil
 }
 
 // supervise sends to started once, after the first start, or after the first run of a service with Wait.
 func supervise(s service, started chan<- error) {
-	var files []*os.File
-	for _, address := range s.Listen {
-		network, port, _ := strings.Cut(address, ":")
-		var file *os.File
-		var err error
-		if network == "udp" {
-			var socket net.PacketConn
-			if socket, err = net.ListenPacket("udp", ":"+port); err == nil {
-				file, err = socket.(*net.UDPConn).File()
-			}
-		} else {
-			var listener net.Listener
-			if listener, err = net.Listen("tcp", ":"+port); err == nil {
-				file, err = listener.(*net.TCPListener).File()
-			}
-		}
-		if err != nil {
-			started <- fmt.Errorf("listening on %s: %w", address, err)
-			return
-		}
-		files = append(files, file)
-	}
 	cgroup := "/sys/fs/cgroup/" + s.Name
+	var files []*os.File
 	var networkNamespace *os.File
-	if s.PrivateNetwork != nil {
-		namespaceMade := make(chan error, 1)
-		var proxyListener *os.File
-		// The goroutine's thread enters the new namespace and ends with the goroutine, which never unlocks it.
-		go func() {
-			runtime.LockOSThread()
-			err := syscall.Unshare(syscall.CLONE_NEWNET)
-			// A new namespace starts with MPTCP on, and launch refuses a port list wherever this write failed.
-			os.WriteFile("/proc/sys/net/mptcp/enabled", []byte("0"), 0)
-			var socket int
-			if err == nil {
-				socket, err = syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
-			}
-			if err == nil {
-				// The request is an ifreq that names lo and sets IFF_UP, for SIOCSIFFLAGS.
-				request := [40]byte{'l', 'o', 16: 1}
-				if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(socket), syscall.SIOCSIFFLAGS, uintptr(unsafe.Pointer(&request))); errno != 0 {
-					err = errno
+	// A failed attempt at the sockets, the private network, and the helpers calls releases, so the next
+	// attempt starts from nothing. An attempt that succeeds serves every later run of the command.
+	var releases []func()
+	prepare := func() error {
+		for _, address := range s.Listen {
+			network, port, _ := strings.Cut(address, ":")
+			var file *os.File
+			var err error
+			if network == "udp" {
+				var socket net.PacketConn
+				if socket, err = net.ListenPacket("udp", ":"+port); err == nil {
+					file, err = socket.(*net.UDPConn).File()
+					socket.Close()
 				}
-			}
-			if err == nil {
-				networkNamespace, err = os.Open("/proc/thread-self/ns/net")
-			}
-			if err == nil && s.PrivateNetwork.ProxyPort != nil {
-				if err = syscall.Bind(socket, &syscall.SockaddrInet4{Port: *s.PrivateNetwork.ProxyPort, Addr: [4]byte{127, 0, 0, 1}}); err == nil {
-					err = syscall.Listen(socket, syscall.SOMAXCONN)
-				}
-				proxyListener = os.NewFile(uintptr(socket), "proxy listener")
 			} else {
-				syscall.Close(socket)
+				var listener net.Listener
+				if listener, err = net.Listen("tcp", ":"+port); err == nil {
+					file, err = listener.(*net.TCPListener).File()
+					listener.Close()
+				}
 			}
-			namespaceMade <- err
-		}()
-		own, err := os.Executable()
-		if failure := <-namespaceMade; failure != nil {
-			err = failure
+			if err != nil {
+				return fmt.Errorf("listening on %s: %w", address, err)
+			}
+			files = append(files, file)
 		}
-		if err != nil {
-			started <- fmt.Errorf("private network: %w", err)
-			return
+		if s.PrivateNetwork != nil {
+			namespaceMade := make(chan error, 1)
+			var proxyListener *os.File
+			// The goroutine's thread enters the new namespace and ends with the goroutine, which never unlocks it.
+			go func() {
+				runtime.LockOSThread()
+				err := syscall.Unshare(syscall.CLONE_NEWNET)
+				// A new namespace starts with MPTCP on, and launch refuses a port list wherever this write failed.
+				os.WriteFile("/proc/sys/net/mptcp/enabled", []byte("0"), 0)
+				var socket int
+				if err == nil {
+					socket, err = syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+				}
+				if err == nil {
+					// The request is an ifreq that names lo and sets IFF_UP, for SIOCSIFFLAGS.
+					request := [40]byte{'l', 'o', 16: 1}
+					if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(socket), syscall.SIOCSIFFLAGS, uintptr(unsafe.Pointer(&request))); errno != 0 {
+						err = errno
+					}
+				}
+				if err == nil {
+					networkNamespace, err = os.Open("/proc/thread-self/ns/net")
+				}
+				if err == nil && s.PrivateNetwork.ProxyPort != nil {
+					if err = syscall.Bind(socket, &syscall.SockaddrInet4{Port: *s.PrivateNetwork.ProxyPort, Addr: [4]byte{127, 0, 0, 1}}); err == nil {
+						err = syscall.Listen(socket, syscall.SOMAXCONN)
+					}
+					proxyListener = os.NewFile(uintptr(socket), "proxy listener")
+				} else {
+					syscall.Close(socket)
+				}
+				namespaceMade <- err
+			}()
+			own, err := os.Executable()
+			if failure := <-namespaceMade; failure != nil {
+				err = failure
+			}
+			// The namespace ends with its last descriptor, once the goroutine's thread has ended.
+			releases = append(releases, func() {
+				networkNamespace.Close()
+				proxyListener.Close()
+			})
+			if err != nil {
+				return fmt.Errorf("private network: %w", err)
+			}
+			if proxyListener != nil {
+				var endProxy func()
+				endProxy, err = startHelper(s.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, s.PrivateNetwork.Destinations...),
+					launchSettings{ids: s.PrivateNetwork.ids, confinement: s.PrivateNetwork.confinement}, nil, cgroup+"-proxy", proxyListener)
+				releases = append(releases, endProxy)
+			}
+			if err != nil {
+				return fmt.Errorf("outbound proxy: %w", err)
+			}
 		}
-		if proxyListener != nil {
-			err = startHelper(s.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, s.PrivateNetwork.Destinations...),
-				launchSettings{ids: s.PrivateNetwork.ids, confinement: s.PrivateNetwork.confinement}, nil, cgroup+"-proxy", proxyListener)
-		}
-		if err != nil {
-			started <- fmt.Errorf("outbound proxy: %w", err)
-			return
-		}
-	}
-	for index, limited := range s.LimitedListen {
-		socketPath := "/run/confined/" + s.Name + "-" + strconv.Itoa(index) + ".sock"
-		limiterCgroup := cgroup + "-limiter-" + strconv.Itoa(index)
-		own, err := os.Executable()
-		var tcp, unix net.Listener
-		var tcpFile, unixFile *os.File
-		if err == nil {
-			// Every limiter passes through the directory, and each socket admits its own limiter alone.
-			err = os.MkdirAll(filepath.Dir(socketPath), 0o711)
-		}
-		if err == nil {
-			os.Remove(socketPath)
-			tcp, err = net.Listen("tcp4", limited.Address)
-		}
-		if err == nil {
-			tcpFile, err = tcp.(*net.TCPListener).File()
-		}
-		if err == nil && limited.ServiceAddress == nil {
-			if unix, err = net.Listen("unix", socketPath); err == nil {
-				unixFile, err = unix.(*net.UnixListener).File()
+		for index, limited := range s.LimitedListen {
+			socketPath := "/run/confined/" + s.Name + "-" + strconv.Itoa(index) + ".sock"
+			limiterCgroup := cgroup + "-limiter-" + strconv.Itoa(index)
+			own, err := os.Executable()
+			var tcp, unix net.Listener
+			var tcpFile, unixFile *os.File
+			if err == nil {
+				// Every limiter passes through the directory, and each socket admits its own limiter alone.
+				err = os.MkdirAll(filepath.Dir(socketPath), 0o711)
 			}
 			if err == nil {
-				err = os.Chown(socketPath, *limited.UserID, *limited.GroupID)
+				os.Remove(socketPath)
+				tcp, err = net.Listen("tcp4", limited.Address)
 			}
 			if err == nil {
-				err = os.Chmod(socketPath, 0o600)
+				tcpFile, err = tcp.(*net.TCPListener).File()
+				tcp.Close()
 			}
-			files = append(files, unixFile)
+			releases = append(releases, func() {
+				tcpFile.Close()
+				os.Remove(socketPath)
+			})
+			if err == nil && limited.ServiceAddress == nil {
+				if unix, err = net.Listen("unix", socketPath); err == nil {
+					unixFile, err = unix.(*net.UnixListener).File()
+					// The descriptor of unixFile keeps the socket, and the path stays for the limiter.
+					unix.(*net.UnixListener).SetUnlinkOnClose(false)
+					unix.Close()
+				}
+				if err == nil {
+					err = os.Chown(socketPath, *limited.UserID, *limited.GroupID)
+				}
+				if err == nil {
+					err = os.Chmod(socketPath, 0o600)
+				}
+				files = append(files, unixFile)
+			}
+			if err != nil {
+				return fmt.Errorf("listening on %s: %w", limited.Address, err)
+			}
+			format := "plain"
+			if limited.ProxyProtocol {
+				format = "proxy-protocol"
+			}
+			command := append([]string{filepath.Join(filepath.Dir(own), "connection-limiter"), socketPath, strconv.Itoa(limited.ConnectionsPerMinute),
+				strconv.Itoa(limited.OpenConnections), strconv.Itoa(limited.BlockSeconds), format}, limited.Sources...)
+			// A limiter joins the service's network namespace only to reach an address that the service binds there.
+			var limiterNamespace *os.File
+			if limited.ServiceAddress != nil {
+				command[1] = *limited.ServiceAddress
+				limiterNamespace = networkNamespace
+			}
+			endLimiter, err := startHelper(s.Name+"-limiter", command, launchSettings{ids: limited.ids, confinement: limited.confinement}, limiterNamespace, limiterCgroup, tcpFile)
+			releases = append(releases, endLimiter)
+			if err != nil {
+				return fmt.Errorf("connection limiter: %w", err)
+			}
 		}
-		if err != nil {
-			started <- fmt.Errorf("listening on %s: %w", limited.Address, err)
-			return
+		for _, directory := range s.OwnedDirectories {
+			err := os.MkdirAll(directory, 0o755)
+			if err == nil {
+				err = os.Chown(directory, *s.UserID, *s.GroupID)
+			}
+			if err == nil {
+				err = os.Chmod(directory, 0o700)
+			}
+			if err != nil {
+				return err
+			}
 		}
-		format := "plain"
-		if limited.ProxyProtocol {
-			format = "proxy-protocol"
-		}
-		command := append([]string{filepath.Join(filepath.Dir(own), "connection-limiter"), socketPath, strconv.Itoa(limited.ConnectionsPerMinute),
-			strconv.Itoa(limited.OpenConnections), strconv.Itoa(limited.BlockSeconds), format}, limited.Sources...)
-		// A limiter joins the service's network namespace only to reach an address that the service binds there.
-		var limiterNamespace *os.File
-		if limited.ServiceAddress != nil {
-			command[1] = *limited.ServiceAddress
-			limiterNamespace = networkNamespace
-		}
-		if err := startHelper(s.Name+"-limiter", command, launchSettings{ids: limited.ids, confinement: limited.confinement}, limiterNamespace, limiterCgroup, tcpFile); err != nil {
-			started <- fmt.Errorf("connection limiter: %w", err)
-			return
-		}
+		return nil
 	}
-	for _, directory := range s.OwnedDirectories {
-		err := os.MkdirAll(directory, 0o755)
-		if err == nil {
-			err = os.Chown(directory, *s.UserID, *s.GroupID)
-		}
-		if err == nil {
-			err = os.Chmod(directory, 0o700)
-		}
-		if err != nil {
-			started <- err
-			return
-		}
-	}
-	launched := s.confinement != (confinement{}) || networkNamespace != nil || s.UserID != nil
-	command := s.Command
-	if launched {
-		command, files = throughLaunch(command, files, launchSettings{ids: s.ids, confinement: s.confinement}, networkNamespace)
-	}
+	var command []string
+	var launched bool
 	for first := true; ; first = false {
-		pid, done, err := start(s.Name, command, s.Environment, files, &cgroup, s.Restart)
+		var err error
+		if command == nil {
+			if err = prepare(); err == nil {
+				launched = s.confinement != (confinement{}) || networkNamespace != nil || s.UserID != nil
+				if command = s.Command; launched {
+					command, files = throughLaunch(command, files, launchSettings{ids: s.ids, confinement: s.confinement}, networkNamespace)
+				}
+			} else {
+				for _, release := range slices.Backward(releases) {
+					release()
+				}
+				for _, file := range files {
+					file.Close()
+				}
+				files, networkNamespace, releases = nil, nil, nil
+			}
+		}
+		var pid int
+		var done chan syscall.WaitStatus
+		if err == nil {
+			pid, done, err = start(s.Name, command, s.Environment, files, &cgroup, s.Restart)
+		}
 		// Only a command that started has a run, whose end and status the lines below wait for and log.
-		ran := err == nil
+		ran := done != nil
 		if ran {
 			verify(pid, s, cgroup, launched, networkNamespace)
 		}
@@ -881,7 +938,7 @@ func supervise(s service, started chan<- error) {
 			}
 			started <- err
 		} else if err != nil {
-			logLine(s.Name, err.Error())
+			logLine(s.Name, "the start failed: "+err.Error())
 		}
 		if done != nil {
 			status = <-done
