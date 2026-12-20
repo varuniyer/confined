@@ -82,6 +82,15 @@ func TestMain(m *testing.M) {
 			syscall.Unshare(syscall.CLONE_NEWNET), syscall.Unshare(syscall.CLONE_FS), errSetns, errClone3, errInput, errAttributes, exec.Command("/bin/true").Run())), 0o644)
 		os.Exit(0)
 	}
+	// The test binary under this argument writes to every page of 256 MiB.
+	if len(os.Args) > 1 && os.Args[1] == "fill-memory" {
+		memory := make([]byte, 256<<20)
+		for page := 0; page < len(memory); page += 4096 {
+			memory[page] = 1
+		}
+		fmt.Println("filled", len(memory), "bytes")
+		os.Exit(0)
+	}
 	// The launch image of a command with this last argument stays as it is.
 	if len(os.Args) > 1 && os.Args[1] == "launch" && os.Args[len(os.Args)-1] == "launch-never-executes" {
 		time.Sleep(time.Hour)
@@ -560,15 +569,15 @@ func TestInitCutsALongLineReplacesControlCharactersAndDropsAFlood(t *testing.T) 
 func TestInitWritesTheLimitsOfAServiceAndAHelperBeforeEachStarts(t *testing.T) {
 	// The first service reads its own limits at its start, and the second reads those of the first one's limiter.
 	directory := performAsPID1(t, os.Args[0], `{"services": [
-		{"name": "limited", "memory_max": "64M", "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited/memory.max /sys/fs/cgroup/limited/pids.max > service; sleep 30"],
+		{"name": "limited", "memory_max": "64M", "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited/memory.max /sys/fs/cgroup/limited/memory.swap.max /sys/fs/cgroup/limited/pids.max > service; sleep 30"],
 			"limited_listen": [{"address": "127.0.0.1:48216", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_id": 2001, "group_id": 2001, "allowed_syscalls": [`+everySystemCall+`]}]},
-		{"name": "reading", "wait": true, "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited-limiter-0/memory.max /sys/fs/cgroup/limited-limiter-0/pids.max > helper; cat /sys/fs/cgroup/cgroup.subtree_control > controllers; cat /proc/1/cgroup > init; touch done"]}]}`)
+		{"name": "reading", "wait": true, "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited-limiter-0/memory.max /sys/fs/cgroup/limited-limiter-0/memory.swap.max /sys/fs/cgroup/limited-limiter-0/pids.max > helper; cat /sys/fs/cgroup/cgroup.subtree_control > controllers; cat /proc/1/cgroup > init; touch done"]}]}`)
 	if cgroup, err := os.ReadFile(directory + "/init"); err != nil || string(cgroup) != "0::/init\n" {
 		t.Errorf("PID 1 runs in the cgroup %q %v", cgroup, err)
 	}
-	for file, expected := range map[string]string{"service": "67108864\n4096\n", "helper": "268435456\n256\n"} {
+	for file, expected := range map[string]string{"service": "67108864\n0\n4096\n", "helper": "268435456\n0\n256\n"} {
 		if limits, err := os.ReadFile(directory + "/" + file); err != nil || string(limits) != expected {
-			t.Errorf("memory.max and pids.max of the %s read %q %v in place of %q", file, limits, err, expected)
+			t.Errorf("memory.max, memory.swap.max, and pids.max of the %s read %q %v in place of %q", file, limits, err, expected)
 		}
 	}
 	controllers, err := os.ReadFile(directory + "/controllers")
@@ -576,6 +585,20 @@ func TestInitWritesTheLimitsOfAServiceAndAHelperBeforeEachStarts(t *testing.T) {
 		if !slices.Contains(strings.Fields(string(controllers)), controller) {
 			t.Errorf("cgroup.subtree_control holds %q %v, which lacks %s", controllers, err, controller)
 		}
+	}
+}
+
+// On a machine with swap, the kernel ends the service only where its cgroup's memory.swap.max is 0.
+func TestKernelEndsAServiceThatFillsMoreMemoryThanItsMemoryMax(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"services": [
+		{"name": "filling", "memory_max": "32M", "command": ["`+os.Args[0]+`", "fill-memory"]},
+		{"name": "last", "wait": true, "command": ["/bin/sh", "-c", "until grep -q filling: logged; do sleep 0.01; done; grep oom_kill /sys/fs/cgroup/filling/memory.events > events; touch done"]}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil || !strings.HasPrefix(string(logged), "confined: filling: ended with status -1\n") {
+		t.Errorf("the init logged %q %v", logged, err)
+	}
+	if events, err := os.ReadFile(directory + "/events"); err != nil || string(events) != "oom_kill 1\n" {
+		t.Errorf("memory.events of the service holds %q %v", events, err)
 	}
 }
 

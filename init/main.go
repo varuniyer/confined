@@ -490,6 +490,11 @@ var mountFlags = map[string]uintptr{
 	"bind": syscall.MS_BIND, "remount": syscall.MS_REMOUNT, "relatime": syscall.MS_RELATIME,
 }
 
+// The init writes 0 to this file beside each memory.max, and it logs once that the file is absent.
+const swapLimit = "memory.swap.max"
+
+var swapLimitAbsent sync.Once
+
 // exits holds, for each child that a caller waits for, the channel that receives its wait status.
 // childrenThatMustKeepRunning names each child that the reaper watches. outputs names each pipe that a
 // child writes and a relay copies to the log. exitsLock guards the three maps.
@@ -550,6 +555,12 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		}
 		// Each limit is a file of the cgroup and its content, written before the child exists.
 		for file, content := range limits {
+			if _, err := os.Stat(*cgroup + "/" + file); file == swapLimit && os.IsNotExist(err) {
+				swapLimitAbsent.Do(func() {
+					logLine("cgroups", "passed over "+swapLimit+", which is absent, as in a kernel without CONFIG_SWAP")
+				})
+				continue
+			}
 			if err := os.WriteFile(*cgroup+"/"+file, []byte(content), 0o644); err != nil {
 				return 0, nil, err
 			}
@@ -983,7 +994,7 @@ func startHelper(name string, command []string, settings launchSettings, network
 	var began time.Time
 	startVerified := func() (chan syscall.WaitStatus, error) {
 		began = time.Now()
-		pid, done, err := start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", "pids.max": "256"}, true)
+		pid, done, err := start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", swapLimit: "0", "pids.max": "256"}, true)
 		if err == nil {
 			if err = verify(pid, service{Name: name, ids: settings.ids, confinement: settings.confinement}, cgroup, networkNamespace); err != nil {
 				<-done
@@ -1232,7 +1243,7 @@ func supervise(s service, started chan<- error) {
 		if err == nil {
 			limits := map[string]string{"pids.max": "4096"}
 			if s.MemoryMax != nil {
-				limits["memory.max"] = *s.MemoryMax
+				limits["memory.max"], limits[swapLimit] = *s.MemoryMax, "0"
 			}
 			pid, done, err = start(s.Name, command, s.Environment, files, &cgroup, limits, s.Restart)
 		}
