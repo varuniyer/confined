@@ -4,7 +4,7 @@
 
 The init performs the steps in order, then starts and watches the services. When the init refuses the configuration or a step fails, it logs the failure and restarts the machine.
 
-Each step is a table that names an action, and a step without an action fails:
+Each step is a table that sets exactly one action, and the init refuses a configuration with a step that sets several actions or none:
 
 - `mount` mounts a filesystem. Its table holds `source`, `target`, `type`, `flags`, and `options`. The init makes the target directory first. `flags` lists any of `ro`, `nosuid`, `nodev`, `noexec`, `bind`, `remount`, and `relatime`, and the step fails on another flag.
 - `partition` mounts the partition whose GPT name its `gpt_name` holds. Its table also holds `target`, `type`, `flags`, and `options`, as a `mount` table does. The init finds the partition in the kernel's own list of block devices, and the step fails when the partition has yet to appear at the end of the step's seconds.
@@ -12,4 +12,4 @@ Each step is a table that names an action, and a step without an action fails:
 - `reexec`, set to `true`, executes the init again, and the next step starts in the new image (see [How the init starts](init-start.md)). A new SELinux policy gives PID 1 its own domain only at an exec.
 - `switch_root` makes the directory that its `target` names the root. The init moves `/proc`, `/sys`, `/dev`, and `/run` into that directory and executes the file that its `init` names, with that path as the one argument and `PATH=/usr/sbin:/usr/bin` as the environment.
 
-A step that names several actions performs the first of them in the order of this list. `seconds` beside an action holds the step's seconds, which are 90 without it.
+`seconds` beside an action holds the step's seconds, which are 90 without it.

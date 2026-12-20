@@ -128,6 +128,19 @@ type dropPrivileges struct {
 	confinement
 }
 
+func (s step) actions() []string {
+	var set []string
+	for _, action := range []struct {
+		name string
+		set  bool
+	}{{"mount", s.Mount != nil}, {"partition", s.Partition != nil}, {"run", len(s.Run) > 0}, {"reexec", s.Reexec}, {"switch_root", s.SwitchRoot != nil}} {
+		if action.set {
+			set = append(set, action.name)
+		}
+	}
+	return set
+}
+
 type configuration struct {
 	Steps          []step          `json:"steps"`
 	Services       []service       `json:"services"`
@@ -138,6 +151,11 @@ var loaded configuration
 
 // refusal returns the reason for which the init refuses the configuration, or nil for one that it accepts.
 func (c configuration) refusal() error {
+	for index, s := range c.Steps {
+		if set := s.actions(); len(set) != 1 {
+			return fmt.Errorf("step %d sets the actions %v, and a step sets exactly one", index, set)
+		}
+	}
 	if drop := c.DropPrivileges; drop != nil && !drop.ids.named() {
 		return fmt.Errorf("drop_privileges needs a user_id and a group_id greater than 0")
 	}
@@ -368,28 +386,27 @@ func perform(index int, s step) error {
 	case s.Reexec:
 		// A new policy gives PID 1 its own domain only at an exec, so the next step starts in a new image.
 		return syscall.Exec("/proc/self/exe", []string{"reexec", strconv.Itoa(index + 1)}, os.Environ())
-	case s.SwitchRoot != nil:
-		root := s.SwitchRoot.Target
-		for _, moved := range []string{"/proc", "/sys", "/dev", "/run"} {
-			if err := syscall.Mount(moved, root+moved, "", syscall.MS_MOVE, ""); err != nil {
-				return fmt.Errorf("moving %s: %w", moved, err)
-			}
-		}
-		if err := os.Chdir(root); err != nil {
-			return err
-		}
-		if err := syscall.Mount(".", "/", "", syscall.MS_MOVE, ""); err != nil {
-			return err
-		}
-		if err := syscall.Chroot("."); err != nil {
-			return err
-		}
-		if err := os.Chdir("/"); err != nil {
-			return err
-		}
-		return syscall.Exec(s.SwitchRoot.Init, []string{s.SwitchRoot.Init}, []string{pathAssignment})
 	}
-	return fmt.Errorf("step %d names no action", index)
+	// The one action that the step sets is switch_root.
+	root := s.SwitchRoot.Target
+	for _, moved := range []string{"/proc", "/sys", "/dev", "/run"} {
+		if err := syscall.Mount(moved, root+moved, "", syscall.MS_MOVE, ""); err != nil {
+			return fmt.Errorf("moving %s: %w", moved, err)
+		}
+	}
+	if err := os.Chdir(root); err != nil {
+		return err
+	}
+	if err := syscall.Mount(".", "/", "", syscall.MS_MOVE, ""); err != nil {
+		return err
+	}
+	if err := syscall.Chroot("."); err != nil {
+		return err
+	}
+	if err := os.Chdir("/"); err != nil {
+		return err
+	}
+	return syscall.Exec(s.SwitchRoot.Init, []string{s.SwitchRoot.Init}, []string{pathAssignment})
 }
 
 // launch runs in a second image of the init. It confines its own thread, which the exec turns into the

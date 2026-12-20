@@ -12,7 +12,9 @@ func TestRefusal(t *testing.T) {
 	limited := `"address": "192.0.2.1:80", "sources": ["192.0.2.0/24"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1, ` + helper
 	for text, reason := range map[string]string{
 		`{"services": [{"name": "a", "command": ["/bin/true"], "user_id": 1001, "group_id": 1001, "owned_directories": ["/var/lib/a"], "limited_listen": [{` + limited + `}]}], "drop_privileges": {"user_id": 990, "group_id": 990}}`: "",
-		`{"drop_privileges": {"user_id": 0, "group_id": 990}}`:                                                                                                                                                              "drop_privileges needs",
+		`{"steps": [{"mount": {"source": "tmpfs", "target": "/tmp", "type": "tmpfs"}, "run": ["/bin/true"]}]}`:                                                                                                                         "step 0 sets the actions [mount run], and a step sets exactly one",
+		`{"steps": [{"reexec": true}, {"seconds": 5}]}`:        "step 1 sets the actions [], and a step sets exactly one",
+		`{"drop_privileges": {"user_id": 0, "group_id": 990}}`: "drop_privileges needs",
 		`{"services": [{"name": "a", "command": ["/bin/true"], "every_seconds": 5}], "drop_privileges": {"user_id": 990, "group_id": 990}}`:                                                                                 "a: every_seconds needs",
 		`{"services": [{"name": "a", "command": ["/bin/true"], "user_id": 1001}]}`:                                                                                                                                          "a: a service names a user_id and a group_id",
 		`{"services": [{"name": "a", "command": ["/bin/true"], "owned_directories": ["/var/lib/a"]}]}`:                                                                                                                      "a: owned_directories needs",
