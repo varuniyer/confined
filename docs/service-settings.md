@@ -34,9 +34,11 @@ The init refuses a configuration in which a `listen` entry or a setting of a `li
 
 An init that keeps its privileges starts a connection limiter or an outbound proxy again after it ends, with the pause of a `restart` service.
 
+A connection limiter and an outbound proxy each hold at most 1024 connections open and close a connection that arrives beyond them, with one log line a minute. Each closes a joined pair of connections after 30 minutes without a byte in either direction. After an error of `accept` that passes, such as a process at its limit of file descriptors, each logs the error, waits a second, and accepts again.
+
 ## The private network
 
-A service with a `private_network` table runs in a network namespace of its own, which holds a loopback interface alone. With a `proxy_port` from 1 to 65535 in the table, an outbound proxy outside the namespace listens on that port of the namespace's address 127.0.0.1. It is an HTTP CONNECT proxy. It connects only to the entries of the table's `destinations` list, each a host, a colon, and a port from 1 to 65535, such as `example.org:443`, and only at a public IPv4 address, whatever a destination's name resolves to. A proxy without destinations answers every request with 403. The init refuses a configuration in which one of these two settings has another form or value, or in which a table holds `destinations` without a `proxy_port`. The proxy takes the table's `user_id`, `group_id`, and settings of [the confinement](#the-confinement).
+A service with a `private_network` table runs in a network namespace of its own, which holds a loopback interface alone. With a `proxy_port` from 1 to 65535 in the table, an outbound proxy outside the namespace listens on that port of the namespace's address 127.0.0.1. It is an HTTP CONNECT proxy. It connects only to the entries of the table's `destinations` list, each a host, a colon, and a port from 1 to 65535, such as `example.org:443`, and only at a public IPv4 address, whatever a destination's name resolves to. A proxy without destinations answers every request with 403, and so does every proxy for a request that is longer than 4096 bytes, its header included, or that takes more than 10 seconds to arrive. The init refuses a configuration in which one of these two settings has another form or value, or in which a table holds `destinations` without a `proxy_port`. The proxy takes the table's `user_id`, `group_id`, and settings of [the confinement](#the-confinement).
 
 ## The confinement
 

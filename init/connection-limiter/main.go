@@ -4,8 +4,8 @@
 package main
 
 import (
+	"confined/init/connections"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -49,11 +49,7 @@ func main() {
 	var lock sync.Mutex
 	sources := map[netip.Addr]*source{}
 	for {
-		accepted, err := listener.Accept()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "connection-limiter:", err)
-			os.Exit(1)
-		}
+		accepted, ended := connections.Accept(listener, "connection-limiter")
 		remote := accepted.RemoteAddr().(*net.TCPAddr).AddrPort()
 		address := remote.Addr().Unmap()
 		admitted := false
@@ -90,11 +86,13 @@ func main() {
 		lock.Unlock()
 		if !admitted {
 			accepted.Close()
+			ended()
 			continue
 		}
 		go func() {
 			defer func() {
 				accepted.Close()
+				ended()
 				lock.Lock()
 				state.open--
 				lock.Unlock()
@@ -113,13 +111,7 @@ func main() {
 				local := accepted.LocalAddr().(*net.TCPAddr).AddrPort()
 				fmt.Fprintf(service, "PROXY TCP4 %s %s %d %d\r\n", address, local.Addr().Unmap(), remote.Port(), local.Port())
 			}
-			// Each direction ends with a half-close, so the other direction still delivers what is in flight.
-			go func() {
-				io.Copy(service, accepted)
-				service.(interface{ CloseWrite() error }).CloseWrite()
-			}()
-			io.Copy(accepted, service)
-			accepted.(*net.TCPConn).CloseWrite()
+			connections.Join(accepted, service)
 		}()
 	}
 }

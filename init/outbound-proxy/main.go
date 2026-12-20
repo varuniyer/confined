@@ -5,6 +5,7 @@ package main
 
 import (
 	"bufio"
+	"confined/init/connections"
 	"context"
 	"fmt"
 	"io"
@@ -16,8 +17,11 @@ import (
 	"time"
 )
 
-// The request line, the name lookup, and the connect each get this long.
+// The request, the name lookup, and the connect each get this long.
 const stepTimeout = 10 * time.Second
+
+// A request, its header included, has at most this many bytes.
+const requestBytes = 4096
 
 func main() {
 	listener, err := net.FileListener(os.NewFile(3, "listener"))
@@ -26,15 +30,12 @@ func main() {
 		os.Exit(2)
 	}
 	for {
-		accepted, err := listener.Accept()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "outbound-proxy:", err)
-			os.Exit(1)
-		}
+		accepted, ended := connections.Accept(listener, "outbound-proxy")
 		go func() {
+			defer ended()
 			defer accepted.Close()
 			accepted.SetReadDeadline(time.Now().Add(stepTimeout))
-			buffered := bufio.NewReader(accepted)
+			buffered := bufio.NewReaderSize(io.LimitReader(accepted, requestBytes), requestBytes)
 			request, err := http.ReadRequest(buffered)
 			if err == nil && request.Method != http.MethodConnect {
 				err = fmt.Errorf("%s is not CONNECT", request.Method)
@@ -69,14 +70,11 @@ func main() {
 				return
 			}
 			defer destination.Close()
-			accepted.SetReadDeadline(time.Time{})
 			io.WriteString(accepted, "HTTP/1.1 200 Connection established\r\n\r\n")
-			go func() {
-				io.Copy(destination, buffered)
-				destination.(*net.TCPConn).CloseWrite()
-			}()
-			io.Copy(accepted, destination)
-			accepted.(*net.TCPConn).CloseWrite()
+			// The bytes that arrived behind the request belong to the destination.
+			behind, _ := buffered.Peek(buffered.Buffered())
+			destination.Write(behind)
+			connections.Join(accepted, destination)
 		}()
 	}
 }
