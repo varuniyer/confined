@@ -194,6 +194,9 @@ func (c configuration) refusal() error {
 		if len(s.Command) == 0 {
 			return fmt.Errorf("%s: a service needs a command", s.Name)
 		}
+		if s.MemoryMax != nil && !regexp.MustCompile(`^(max|[0-9]+[KMGTPE]?)$`).MatchString(*s.MemoryMax) {
+			return fmt.Errorf("%s: memory_max holds max or a number of bytes with at most one suffix of K, M, G, T, P, and E, unlike %q", s.Name, *s.MemoryMax)
+		}
 		for _, entry := range s.Listen {
 			protocol, port, _ := strings.Cut(entry, ":")
 			if number, err := strconv.ParseUint(port, 10, 16); protocol != "tcp" && protocol != "udp" || err != nil || number == 0 {
