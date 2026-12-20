@@ -14,7 +14,7 @@ Each table of the configuration's `services` list holds the settings of one serv
 - `user_id` and `group_id` name the user and the group that the service runs as (see [A service's user and group](service-user-and-group.md)).
 - `owned_directories` lists the directories that the init makes before the start and gives to the service's user and group with mode 0700. It needs a `user_id` and a `group_id`.
 
-When the start of a service with `wait` fails, the init restarts the machine. After a failed start of another service, the init goes on to the next service (see [An init that drops its privileges](privilege-drop.md) for an init with a `drop_privileges` table).
+When the start of a service with `wait` fails, the init restarts the machine. After a failed first start of another service, the init logs the service's name and the error and goes on to the next service. It starts a service with `restart` or `every_seconds` again when the command itself failed to start, and it leaves a service whose sockets, helpers, or owned directories failed (see [An init that drops its privileges](privilege-drop.md) for an init with a `drop_privileges` table).
 
 ## The sockets
 

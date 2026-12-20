@@ -672,7 +672,7 @@ func supervise(s service, started chan<- error) {
 			}
 		}
 		if err != nil {
-			started <- fmt.Errorf("%s: listening on %s: %w", s.Name, address, err)
+			started <- fmt.Errorf("listening on %s: %w", address, err)
 			return
 		}
 		files = append(files, file)
@@ -717,7 +717,7 @@ func supervise(s service, started chan<- error) {
 			err = failure
 		}
 		if err != nil {
-			started <- fmt.Errorf("%s: private network: %w", s.Name, err)
+			started <- fmt.Errorf("private network: %w", err)
 			return
 		}
 		if proxyListener != nil {
@@ -725,7 +725,7 @@ func supervise(s service, started chan<- error) {
 				launchSettings{ids: s.PrivateNetwork.ids, confinement: s.PrivateNetwork.confinement}, nil, cgroup+"-proxy", proxyListener)
 		}
 		if err != nil {
-			started <- fmt.Errorf("%s: outbound proxy: %w", s.Name, err)
+			started <- fmt.Errorf("outbound proxy: %w", err)
 			return
 		}
 	}
@@ -759,7 +759,7 @@ func supervise(s service, started chan<- error) {
 			files = append(files, unixFile)
 		}
 		if err != nil {
-			started <- fmt.Errorf("%s: listening on %s: %w", s.Name, limited.Address, err)
+			started <- fmt.Errorf("listening on %s: %w", limited.Address, err)
 			return
 		}
 		format := "plain"
@@ -775,7 +775,7 @@ func supervise(s service, started chan<- error) {
 			limiterNamespace = networkNamespace
 		}
 		if err := startHelper(s.Name+"-limiter", command, launchSettings{ids: limited.ids, confinement: limited.confinement}, limiterNamespace, limiterCgroup, tcpFile); err != nil {
-			started <- fmt.Errorf("%s: connection limiter: %w", s.Name, err)
+			started <- fmt.Errorf("connection limiter: %w", err)
 			return
 		}
 	}
@@ -788,7 +788,7 @@ func supervise(s service, started chan<- error) {
 			err = os.Chmod(directory, 0o700)
 		}
 		if err != nil {
-			started <- fmt.Errorf("%s: %w", s.Name, err)
+			started <- err
 			return
 		}
 	}
@@ -812,11 +812,10 @@ func supervise(s service, started chan<- error) {
 		}
 		if first {
 			if err == nil && s.Wait && status.ExitStatus() != 0 {
-				err = fmt.Errorf("%s ended with status %d", s.Name, status.ExitStatus())
+				err = fmt.Errorf("ended with status %d", status.ExitStatus())
 			}
 			started <- err
-		}
-		if err != nil {
+		} else if err != nil {
 			logLine(s.Name, err.Error())
 		}
 		if done != nil {
@@ -909,11 +908,15 @@ func main() {
 		for _, s := range loaded.Services {
 			started := make(chan error, 1)
 			go supervise(s, started)
+			err := <-started
 			// An init that drops its privileges starts each service once, so every failed start counts.
-			if err := <-started; err != nil && (s.Wait || loaded.DropPrivileges != nil) {
-				logLine("failed", err.Error())
+			if err != nil && (s.Wait || loaded.DropPrivileges != nil) {
+				logLine("failed", s.Name+": "+err.Error())
 				signals <- syscall.SIGTERM
 				return
+			}
+			if err != nil {
+				logLine(s.Name, "the first start failed: "+err.Error())
 			}
 		}
 		logLine("services", "all started")

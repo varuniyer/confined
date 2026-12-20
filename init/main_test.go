@@ -184,3 +184,16 @@ func TestLaunchWithoutIdsKeepsTheBoundingSet(t *testing.T) {
 		t.Errorf("a launch without ids runs with %q and the test with %q", launched, kept)
 	}
 }
+
+func TestInitLogsTheFailedFirstStartOfAServiceWithoutWait(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"services": [
+		{"name": "first", "command": ["/bin/true"], "user_id": 1001, "group_id": 1001, "owned_directories": ["/dev/null/first"]},
+		{"name": "second", "command": ["/bin/touch", "done"], "wait": true}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line := "confined: first: the first start failed: mkdir /dev/null: not a directory\n"; !strings.Contains(string(logged), line) {
+		t.Errorf("the init logged %q, which lacks %q", logged, line)
+	}
+}
