@@ -77,6 +77,13 @@ func (i ids) named() bool {
 	return i.UserID != nil && i.GroupID != nil && *i.UserID > 0 && *i.GroupID > 0
 }
 
+// setsNoNewPrivileges reports whether the launch image sets no-new-privileges on a process with these
+// settings. A process without any of them keeps the capabilities of user 0, and an exec of it still
+// enters the SELinux domain or takes the file capabilities that its policy and its file name.
+func setsNoNewPrivileges(i ids, c confinement, joinsPrivateNetwork bool) bool {
+	return i.UserID != nil || c != (confinement{}) || joinsPrivateNetwork
+}
+
 // launchSettings is what the init passes to its launch image: the ids to take, the confinement to apply,
 // and the number of the descriptor that holds the network namespace to join. The init sets
 // opensCommandAlone for the reaper, whose one file is its command.
@@ -768,8 +775,10 @@ func launch(c launchSettings, command []string) error {
 		}
 	}
 	// PR_SET_NO_NEW_PRIVS lets a thread without CAP_SYS_ADMIN restrict itself with Landlock and seccomp.
-	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 {
-		return errno
+	if setsNoNewPrivileges(c.ids, c.confinement, c.NetworkNamespaceDescriptor != nil) {
+		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 {
+			return errno
+		}
 	}
 	// The ruleset's three words are the handled filesystem accesses, the handled network accesses, and
 	// the scopes. Scope 1 is LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET and scope 2 is LANDLOCK_SCOPE_SIGNAL, so
@@ -847,7 +856,7 @@ var errNeverExecuted = fmt.Errorf("the launch image never executed the command")
 // verify stops the machine and stays in its call when the kernel reports a started service otherwise than
 // its configuration, and it kills a launch image that still runs and returns errNeverExecuted. It
 // repeats the comparison for five seconds, the time a child may take to reach its image. An ended service passes.
-func verify(pid int, s service, cgroup string, launched bool, networkNamespace *os.File) error {
+func verify(pid int, s service, cgroup string, networkNamespace *os.File) error {
 	// The launch image is the init's own file, which a command of that file never leaves.
 	var own, command syscall.Stat_t
 	syscall.Stat("/proc/self/exe", &own)
@@ -859,10 +868,10 @@ func verify(pid int, s service, cgroup string, launched bool, networkNamespace *
 			return nil
 		}
 		var running syscall.Stat_t
-		if launched && !ownCommand && syscall.Stat(process+"/exe", &running) == nil && running.Dev == own.Dev && running.Ino == own.Ino {
+		if !ownCommand && syscall.Stat(process+"/exe", &running) == nil && running.Dev == own.Dev && running.Ino == own.Ino {
 			return errNeverExecuted
 		}
-		if launched && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
+		if setsNoNewPrivileges(s.ids, s.confinement, networkNamespace != nil) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
 			return fmt.Errorf("%s runs without no-new-privileges", s.Name)
 		}
 		if s.AllowedSyscalls != nil && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
@@ -976,7 +985,7 @@ func startHelper(name string, command []string, settings launchSettings, network
 		began = time.Now()
 		pid, done, err := start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", "pids.max": "256"}, true)
 		if err == nil {
-			if err = verify(pid, service{Name: name, ids: settings.ids, confinement: settings.confinement}, cgroup, true, networkNamespace); err != nil {
+			if err = verify(pid, service{Name: name, ids: settings.ids, confinement: settings.confinement}, cgroup, networkNamespace); err != nil {
 				<-done
 			}
 		}
@@ -1195,16 +1204,18 @@ func supervise(s service, started chan<- error) {
 		return nil
 	}
 	var command []string
-	var launched bool
 	var pause restartPause
 	for first := true; ; first = false {
 		var err error
 		if command == nil {
 			if err = prepare(); err == nil {
-				launched = s.confinement != (confinement{}) || networkNamespace != nil || s.UserID != nil
-				if command = s.Command; launched {
-					command, files = throughLaunch(command, files, launchSettings{ids: s.ids, confinement: s.confinement}, networkNamespace)
+				// The launch image executes a path, so a name without a slash becomes its file on the init's PATH.
+				command = slices.Clone(s.Command)
+				if path, err := exec.LookPath(command[0]); err == nil {
+					command[0] = path
 				}
+				// Every service starts through the launch image, which makes the service's Landlock domain.
+				command, files = throughLaunch(command, files, launchSettings{ids: s.ids, confinement: s.confinement}, networkNamespace)
 			} else {
 				for _, release := range slices.Backward(releases) {
 					release()
@@ -1226,7 +1237,7 @@ func supervise(s service, started chan<- error) {
 			pid, done, err = start(s.Name, command, s.Environment, files, &cgroup, limits, s.Restart)
 		}
 		if done != nil {
-			if err = verify(pid, s, cgroup, launched, networkNamespace); err != nil {
+			if err = verify(pid, s, cgroup, networkNamespace); err != nil {
 				<-done
 				done = nil
 			}
