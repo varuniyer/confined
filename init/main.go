@@ -194,13 +194,17 @@ func (c configuration) refusal() error {
 	for _, s := range c.Services {
 		confinements = append(confinements, namedConfinement{s.Name, s.confinement})
 		for _, limited := range s.LimitedListen {
-			confinements = append(confinements, namedConfinement{s.Name, limited.confinement})
+			confinements = append(confinements, namedConfinement{s.Name + ": the limited_listen table of " + limited.Address, limited.confinement})
 		}
 		if s.PrivateNetwork != nil {
-			confinements = append(confinements, namedConfinement{s.Name, s.PrivateNetwork.confinement})
+			confinements = append(confinements, namedConfinement{s.Name + ": private_network", s.PrivateNetwork.confinement})
 		}
 	}
 	for _, confined := range confinements {
+		// A filter of execve alone answers the write and the exit of its process with an error.
+		if confined.AllowedSyscalls != nil && len(*confined.AllowedSyscalls) == 0 {
+			return fmt.Errorf("%s: allowed_syscalls needs one number or more", confined.name)
+		}
 		var ports []int
 		for _, list := range []*[]int{confined.ConnectTCPPorts, confined.BindTCPPorts} {
 			if list != nil {
