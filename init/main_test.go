@@ -141,7 +141,7 @@ func TestEveryProcessStartsWithTheStatedEnvironment(t *testing.T) {
 	}
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "cat /proc/$$/environ > step"]}], "services": [{"name": "confined-test", "command": ["/bin/sh", "-c",
 		"cat /proc/$$/environ > service; until grep -qx reaper /proc/1/comm; do sleep 0.01; done; cat /proc/1/environ > reaper; for process in /proc/[0-9]*; do if grep -qx connection-limi $process/comm; then cat $process/environ > helper; fi; done; touch done; sleep 60"],
-		"environment": ["OF_THE_SERVICE=1"], "limited_listen": [{"address": "127.0.0.1:0", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1,
+		"environment": ["OF_THE_SERVICE=1"], "limited_listen": [{"address": "127.0.0.1:48211", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1,
 			"user_id": 2001, "group_id": 2001, "allowed_syscalls": [`+everySystemCall+`]}]}], "drop_privileges": {"user_id": 990, "group_id": 990}}`)
 	for process, expected := range map[string]string{"step": pathAssignment + "\x00", "service": pathAssignment + "\x00OF_THE_SERVICE=1\x00", "helper": pathAssignment + "\x00", "reaper": pathAssignment + "\x00"} {
 		if environment, err := os.ReadFile(directory + "/" + process); err != nil || string(environment) != expected {

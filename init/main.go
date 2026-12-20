@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -170,6 +171,28 @@ func (c configuration) refusal() error {
 			protocol, port, _ := strings.Cut(entry, ":")
 			if number, err := strconv.ParseUint(port, 10, 16); protocol != "tcp" && protocol != "udp" || err != nil || number == 0 {
 				return fmt.Errorf("%s: the listen entry %q is other than tcp:<port> or udp:<port> with a port from 1 to 65535", s.Name, entry)
+			}
+		}
+		for _, limited := range s.LimitedListen {
+			addresses := []string{limited.Address}
+			if limited.ServiceAddress != nil {
+				addresses = append(addresses, *limited.ServiceAddress)
+			}
+			for _, address := range addresses {
+				if parsed, err := netip.ParseAddrPort(address); err != nil || !parsed.Addr().Is4() || parsed.Port() == 0 {
+					return fmt.Errorf("%s: the limited_listen address %q is other than an IPv4 address, a colon, and a port from 1 to 65535", s.Name, address)
+				}
+			}
+			if len(limited.Sources) == 0 {
+				return fmt.Errorf("%s: the limited_listen table of %s needs one source or more", s.Name, limited.Address)
+			}
+			for _, prefix := range limited.Sources {
+				if _, err := netip.ParsePrefix(prefix); err != nil {
+					return fmt.Errorf("%s: the limited_listen source %q is other than an address, a slash, and a prefix length", s.Name, prefix)
+				}
+			}
+			if limited.ConnectionsPerMinute < 1 || limited.OpenConnections < 1 || limited.BlockSeconds < 0 {
+				return fmt.Errorf("%s: the limited_listen table of %s needs connections_per_minute and open_connections of 1 or more and block_seconds of 0 or more", s.Name, limited.Address)
 			}
 		}
 		if c.DropPrivileges != nil && s.EverySeconds != nil {

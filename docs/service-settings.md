@@ -18,17 +18,19 @@ When the start of a service with `wait` fails, the init restarts the machine. Af
 
 ## The sockets
 
-`listen` lists sockets that the init binds and passes to the service as file descriptors from 3 on, in the list's order. Each entry is `tcp:<port>`, a listening TCP socket on that port, or `udp:<port>`, a UDP socket on that port, with a port from 1 to 65535. The init refuses a configuration with an entry of another form.
+`listen` lists sockets that the init binds and passes to the service as file descriptors from 3 on, in the list's order. Each entry is `tcp:<port>`, a listening TCP socket on that port, or `udp:<port>`, a UDP socket on that port, with a port from 1 to 65535.
 
 `limited_listen` lists tables, each of which puts a connection limiter in front of the service. The limiter holds the listening TCP socket and joins each connection that it admits to the service. The service receives a listening Unix socket, `/run/confined/<name>-<index>.sock`, as the next file descriptor after those of `listen`. Each table holds:
 
-- `address` holds the IPv4 address and port of the TCP socket.
-- `sources` lists one or more prefixes, such as `192.0.2.0/24`, and the limiter closes a connection from an address outside them.
-- `connections_per_minute` and `open_connections` limit the connections that the limiter admits from one address within a minute and at one time.
-- `block_seconds` sets how long the limiter closes every connection from an address after a connection of that address passed a limit.
+- `address` holds the IPv4 address and port of the TCP socket, such as `192.0.2.1:443`, with a port from 1 to 65535.
+- `sources` lists one or more prefixes, each an address, a slash, and a prefix length, such as `192.0.2.0/24`, and the limiter closes a connection from an address outside them.
+- `connections_per_minute` and `open_connections`, each 1 or more, limit the connections that the limiter admits from one address within a minute and at one time.
+- `block_seconds`, 0 or more, sets how long the limiter closes every connection from an address after a connection of that address passed a limit.
 - `proxy_protocol`, set to `true`, makes the limiter send a line of version 1 of the PROXY protocol, with the client's address and port, ahead of each connection's data.
-- `service_address` holds an IPv4 address and port that the service binds itself inside its private network. The limiter then joins that network and connects to the address in place of a Unix socket. The start of a service fails where a table holds a `service_address` and the service has no `private_network`.
+- `service_address` holds an IPv4 address and port, in the form of `address`, that the service binds itself inside its private network. The limiter then joins that network and connects to the address in place of a Unix socket. The start of a service fails where a table holds a `service_address` and the service has no `private_network`.
 - The limiter takes the table's `user_id`, `group_id`, and settings of [the confinement](#the-confinement).
+
+The init refuses a configuration in which a `listen` entry or a setting of a `limited_listen` table has another form or value.
 
 An init that keeps its privileges starts a connection limiter or an outbound proxy again five seconds after it ends.
 
