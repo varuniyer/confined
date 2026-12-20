@@ -182,6 +182,36 @@ func (c configuration) refusal() error {
 	if c.DropPrivileges != nil {
 		users[*c.DropPrivileges.UserID] = "the reaper"
 	}
+	type namedConfinement struct {
+		name string
+		confinement
+	}
+	var confinements []namedConfinement
+	if c.DropPrivileges != nil {
+		confinements = append(confinements, namedConfinement{"drop_privileges", c.DropPrivileges.confinement})
+	}
+	for _, s := range c.Services {
+		confinements = append(confinements, namedConfinement{s.Name, s.confinement})
+		for _, limited := range s.LimitedListen {
+			confinements = append(confinements, namedConfinement{s.Name, limited.confinement})
+		}
+		if s.PrivateNetwork != nil {
+			confinements = append(confinements, namedConfinement{s.Name, s.PrivateNetwork.confinement})
+		}
+	}
+	for _, confined := range confinements {
+		var ports []int
+		for _, list := range []*[]int{confined.ConnectTCPPorts, confined.BindTCPPorts} {
+			if list != nil {
+				ports = append(ports, *list...)
+			}
+		}
+		for _, port := range ports {
+			if port < 0 || port > 65535 {
+				return fmt.Errorf("%s: the TCP port %d is outside 0 to 65535", confined.name, port)
+			}
+		}
+	}
 	names := map[string]bool{}
 	for index, s := range c.Services {
 		if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`).MatchString(s.Name) {
