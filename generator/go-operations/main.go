@@ -49,8 +49,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	// syscallNames maps the value of each SYS_ constant to its name, and requestNames does so for every
-	// other constant of golang.org/x/sys/unix, among which the ioctl requests are.
+	// syscallNames maps the value of each SYS_ constant to the first of its names in sorted order, in whichever
+	// order the packages come, and requestNames maps every other constant of golang.org/x/sys/unix, among
+	// which the ioctl requests are, to its names.
 	syscallNames, requestNames := map[int64]string{}, map[int64][]string{}
 	for _, ssaPackage := range program.AllPackages() {
 		path := ssaPackage.Pkg.Path()
@@ -68,7 +69,9 @@ func main() {
 				continue
 			}
 			if strings.HasPrefix(name, "SYS_") {
-				syscallNames[value] = name
+				if kept, named := syscallNames[value]; !named || name < kept {
+					syscallNames[value] = name
+				}
 			} else if path == "golang.org/x/sys/unix" {
 				requestNames[value] = append(requestNames[value], name)
 			}

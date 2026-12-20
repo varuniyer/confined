@@ -13,7 +13,7 @@ These two commands derive the `allowed_syscalls` entry of a Go program, here the
 allowed-syscalls arm64 reaper.list
 ```
 
-`allowed-syscalls` derives the entry from the list of `go-operations` and prints a JSON object whose one member is `allowed_syscalls`, a list of system call numbers. The `.list` file that `go-operations` printed holds each call under the name that the program's source gives it. The same two commands derive the entry of the connection limiter from `./connection-limiter` and the entry of the outbound proxy from `./outbound-proxy`.
+`allowed-syscalls` derives the entry from the list of `go-operations` and prints a JSON object whose one member is `allowed_syscalls`, a list of system call numbers. The `.list` file that `go-operations` printed holds each call under the name that the program's source gives it, or under the first in sorted order of the names that the standard library's `syscall` package and `golang.org/x/sys/unix` give a number with several names. The same two commands derive the entry of the connection limiter from `./connection-limiter` and the entry of the outbound proxy from `./outbound-proxy`.
 
 ## Reference cases
 
