@@ -33,7 +33,8 @@ var (
 )
 
 // Lines logs each line from the child's pipe under the name until the pipe ends or fails. With limited
-// set, it drops the lines beyond the name's limit and logs their number.
+// set, it drops the lines beyond the name's limit and logs their number ahead of the name's next line,
+// at the pipe's end, or a lineInterval after the first of them, whichever comes first.
 func Lines(childPipe io.Reader, name string, limited bool, log func(name, line string)) {
 	lock.Lock()
 	limit, known := lineLimits[name]
@@ -69,6 +70,14 @@ func Lines(childPipe io.Reader, name string, limited bool, log func(name, line s
 				}, strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")))
 			} else {
 				limit.dropped++
+				// A name that goes quiet logs no next line, so the first dropped line of a count sets the time of its report.
+				if limit.dropped == 1 {
+					time.AfterFunc(lineInterval, func() {
+						lock.Lock()
+						logDropped()
+						lock.Unlock()
+					})
+				}
 			}
 			lock.Unlock()
 		}

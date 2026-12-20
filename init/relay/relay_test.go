@@ -1,8 +1,11 @@
 package relay
 
 import (
+	"io"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func logged(output, name string, limited bool) string {
@@ -48,4 +51,38 @@ func TestLinesLogsOneMoreLineAfterEachInterval(t *testing.T) {
 	if lines := logged("a\nb\nc\n", "waiting", true); lines != "waiting: a\nwaiting: b\nwaiting: dropped 1 lines\n" {
 		t.Errorf("two intervals after the burst, three lines gave %q", lines)
 	}
+}
+
+func TestLinesLogsTheDroppedLinesOfANameThatGoesQuiet(t *testing.T) {
+	usual := lineInterval
+	lineInterval = 100 * time.Millisecond
+	defer func() { lineInterval = usual }()
+	childPipe, child := io.Pipe()
+	var lines strings.Builder
+	var linesLock sync.Mutex
+	ended := make(chan struct{})
+	go func() {
+		Lines(childPipe, "quiet", true, func(name, line string) {
+			linesLock.Lock()
+			lines.WriteString(name + ": " + line + "\n")
+			linesLock.Unlock()
+		})
+		close(ended)
+	}()
+	// The child keeps its pipe open and writes no further line.
+	child.Write([]byte(strings.Repeat("line\n", burstLines+5)))
+	expected := strings.Repeat("quiet: line\n", burstLines) + "quiet: dropped 5 lines\n"
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		linesLock.Lock()
+		written := lines.String()
+		linesLock.Unlock()
+		if written == expected {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the open pipe gave %q in place of %q", written, expected)
+		}
+	}
+	child.Close()
+	<-ended
 }
