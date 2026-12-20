@@ -12,7 +12,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -738,15 +737,15 @@ func init() {
 }
 
 func main() {
-	// Go's runtime has read the environment that the kernel gave this image, so PID 1 executes itself once
-	// with the environment that every later image of the init starts with.
-	if stated := []string{pathAssignment}; os.Getpid() == 1 && !slices.Equal(os.Environ(), stated) {
-		logLine("failed", fmt.Sprintf("executing %s again: %v", os.Args[0], syscall.Exec(os.Args[0], os.Args, stated)))
-		stop(syscall.LINUX_REBOOT_CMD_RESTART)
-	}
 	// A switch-root from an initrd hands PID 1 a umask of 0, and every step, helper, and service inherits
 	// the init's. No mode that the init states holds a bit of 022.
 	syscall.Umask(0o022)
+	// The kernel and a switch-root name the init by its path, so that image executes itself once under
+	// the name reexec, with the environment that every later image of the init starts with.
+	if os.Getpid() == 1 && (len(os.Args) != 2 || os.Args[0] != "reexec") {
+		logLine("failed", fmt.Sprintf("executing %s again: %v", os.Args[0], syscall.Exec(os.Args[0], []string{"reexec", "0"}, []string{pathAssignment})))
+		stop(syscall.LINUX_REBOOT_CMD_RESTART)
+	}
 	// The launch image is always a child of the init.
 	if os.Getpid() != 1 {
 		err := fmt.Errorf("a process other than PID 1 takes the arguments launch <settings> <command>...")
@@ -821,11 +820,12 @@ func main() {
 			}
 		}
 	}
-	// These are the arguments that a reexec step of perform passes.
-	first := 0
-	if len(os.Args) == 2 && os.Args[0] == "reexec" {
-		first, _ = strconv.Atoi(os.Args[1])
-	}
+	// Go's runtime adds GOTRACEBACK=none to the environment of an image that a secure exec started, as an
+	// exec into another SELinux domain is, so the image states its environment again.
+	name, value, _ := strings.Cut(pathAssignment, "=")
+	os.Clearenv()
+	os.Setenv(name, value)
+	first, _ := strconv.Atoi(os.Args[1])
 	for index := first; err == nil && index < len(loaded.Steps); index++ {
 		if err = perform(index, loaded.Steps[index]); err != nil {
 			err = fmt.Errorf("step %d: %w", index, err)

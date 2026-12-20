@@ -21,10 +21,10 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// performAsPID1 runs the test binary as PID 1 of new PID and mount namespaces, with the configuration at
+// performAsPID1 runs a copy of the test binary as PID 1 of new PID and mount namespaces, with the configuration at
 // /etc/confined.json, under umask 0 and an environment as a kernel command line can give. It returns the
 // init's working directory once a step or a service of the configuration has made done there.
-func performAsPID1(t *testing.T, configuration string, arguments ...string) string {
+func performAsPID1(t *testing.T, binary, configuration string, arguments ...string) string {
 	if os.Getuid() != 0 {
 		t.Skip("a new PID namespace and a mount take user 0")
 	}
@@ -32,7 +32,7 @@ func performAsPID1(t *testing.T, configuration string, arguments ...string) stri
 	if err := os.WriteFile(directory+"/confined.json", []byte(configuration), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && mount -t proc proc /proc && touch /etc/null && mount --bind /dev/null /etc/null && mount -t tmpfs tmpfs /dev && touch /dev/null && mount --bind /etc/null /dev/null && exec setpriv --bounding-set -sys_admin,-sys_boot env GODEBUG=gctrace=1 CONFINED_STEP=1 LD_PRELOAD=/hostile.so PATH=/hostile "$0" "$@"`, os.Args[0]}, arguments...)...)
+	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && mount -t proc proc /proc && touch /etc/null && mount --bind /dev/null /etc/null && mount -t tmpfs tmpfs /dev && touch /dev/null && mount --bind /etc/null /dev/null && exec setpriv --bounding-set -sys_admin,-sys_boot env GODEBUG=gctrace=1 CONFINED_STEP=1 LD_PRELOAD=/hostile.so PATH=/hostile "$0" "$@"`, binary}, arguments...)...)
 	// Without CAP_SYS_ADMIN and CAP_SYS_BOOT, an init that fails leaves the root filesystem writable.
 	shell.Dir = directory
 	// The /dev of the shell holds null alone, so the init logs to its standard error.
@@ -61,7 +61,7 @@ func performAsPID1(t *testing.T, configuration string, arguments ...string) stri
 }
 
 func TestStepInheritsUmask022(t *testing.T) {
-	directory := performAsPID1(t, `{"steps": [{"run": ["/bin/touch", "done"]}]}`)
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/touch", "done"]}]}`)
 	made, err := os.Stat(directory + "/done")
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestStepInheritsUmask022(t *testing.T) {
 
 // The argument is a word that a kernel command line can pass to PID 1.
 func TestPID1IgnoresAnArgumentAndContinuesAfterAReexec(t *testing.T) {
-	directory := performAsPID1(t, `{"steps": [{"run": ["/bin/sh", "-c", "echo performed >> first-step"]}, {"reexec": true}, {"run": ["/bin/touch", "done"]}]}`, "no_timer_check")
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "echo performed >> first-step"]}, {"reexec": true}, {"run": ["/bin/touch", "done"]}]}`, "no_timer_check")
 	performed, err := os.ReadFile(directory + "/first-step")
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +85,7 @@ func TestPID1IgnoresAnArgumentAndContinuesAfterAReexec(t *testing.T) {
 
 // The reexec step follows the last line of the step before it at once.
 func TestInitLogsEveryLineOfAStepBeforeAReexec(t *testing.T) {
-	directory := performAsPID1(t, `{"steps": [{"run": ["/usr/bin/seq", "1", "20000"]}, {"reexec": true}, {"run": ["/bin/touch", "done"]}]}`)
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/usr/bin/seq", "1", "20000"]}, {"reexec": true}, {"run": ["/bin/touch", "done"]}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil {
 		t.Fatal(err)
@@ -95,9 +95,35 @@ func TestInitLogsEveryLineOfAStepBeforeAReexec(t *testing.T) {
 	}
 }
 
+// The first step gives the init's file the set-group-ID bit, so the exec of each reexec step is a secure
+// one, as an exec into another SELinux domain is. The last step shows the group and what the second gave.
+func TestInitContinuesAfterAReexecThroughASecureExec(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("a file with the set-group-ID bit of another group takes user 0")
+	}
+	binary := t.TempDir() + "/init"
+	content, err := os.ReadFile(os.Args[0])
+	if err == nil {
+		err = os.WriteFile(binary, content, 0o755)
+	}
+	if err == nil {
+		err = os.Chown(binary, 0, 1)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := performAsPID1(t, binary, `{"steps": [{"run": ["/bin/chmod", "2755", "`+binary+`"]}, {"reexec": true}, {"reexec": true},
+		{"run": ["/bin/sh", "-c", "grep ^Gid: /proc/1/status > group; cat /proc/1/environ > environment; touch done"]}]}`)
+	for file, expected := range map[string]string{"group": "Gid:\t0\t1\t1\t1\n", "environment": pathAssignment + "\x00"} {
+		if content, err := os.ReadFile(directory + "/" + file); err != nil || string(content) != expected {
+			t.Errorf("PID 1 after two secure execs read the %s %q %v", file, content, err)
+		}
+	}
+}
+
 // The sleep holds the first step's output open for longer than performAsPID1 waits.
 func TestInitGoesOnAfterAStepWhoseChildHoldsItsOutput(t *testing.T) {
-	performAsPID1(t, `{"steps": [{"run": ["/bin/sh", "-c", "sleep 300 &"]}, {"run": ["/bin/touch", "done"]}]}`)
+	performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "sleep 300 &"]}, {"run": ["/bin/touch", "done"]}]}`)
 }
 
 // Each process writes the environment that it started with, or that another process started with.
@@ -113,7 +139,7 @@ func TestEveryProcessStartsWithTheStatedEnvironment(t *testing.T) {
 	for number := 1; number < 600; number++ {
 		everySystemCall += "," + strconv.Itoa(number)
 	}
-	directory := performAsPID1(t, `{"steps": [{"run": ["/bin/sh", "-c", "cat /proc/$$/environ > step"]}], "services": [{"name": "confined-test", "command": ["/bin/sh", "-c",
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "cat /proc/$$/environ > step"]}], "services": [{"name": "confined-test", "command": ["/bin/sh", "-c",
 		"cat /proc/$$/environ > service; until grep -qx reaper /proc/1/comm; do sleep 0.01; done; cat /proc/1/environ > reaper; for process in /proc/[0-9]*; do if grep -qx connection-limi $process/comm; then cat $process/environ > helper; fi; done; touch done; sleep 60"],
 		"environment": ["OF_THE_SERVICE=1"], "limited_listen": [{"address": "127.0.0.1:0", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1,
 			"user_id": 2001, "group_id": 2001, "allowed_syscalls": [`+everySystemCall+`]}]}], "drop_privileges": {"user_id": 990, "group_id": 990}}`)
