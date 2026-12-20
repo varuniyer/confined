@@ -631,15 +631,25 @@ func launch(c launchSettings, command []string) error {
 	return syscall.Exec(command[0], command, os.Environ())
 }
 
+var errNeverExecuted = fmt.Errorf("the launch image never executed the command")
+
 // verify stops the machine and stays in its call when the kernel reports a started service otherwise than
-// its configuration. A child reaches each compared value before the service's image and keeps it, so
-// verify repeats the comparison for five seconds until it passes. A service that ended passes.
-func verify(pid int, s service, cgroup string, launched bool, networkNamespace *os.File) {
+// its configuration, and it kills a launch image that still runs and returns errNeverExecuted. It
+// repeats the comparison for five seconds, the time a child may take to reach its image. An ended service passes.
+func verify(pid int, s service, cgroup string, launched bool, networkNamespace *os.File) error {
+	// The launch image is the init's own file, which a command of that file never leaves.
+	var own, command syscall.Stat_t
+	syscall.Stat("/proc/self/exe", &own)
+	ownCommand := len(s.Command) > 0 && syscall.Stat(s.Command[0], &command) == nil && command.Dev == own.Dev && command.Ino == own.Ino
 	compare := func() error {
 		process := "/proc/" + strconv.Itoa(pid)
 		status, err := os.ReadFile(process + "/status")
 		if err != nil || strings.Contains(string(status), "\nState:\tZ ") {
 			return nil
+		}
+		var running syscall.Stat_t
+		if launched && !ownCommand && syscall.Stat(process+"/exe", &running) == nil && running.Dev == own.Dev && running.Ino == own.Ino {
+			return errNeverExecuted
 		}
 		if launched && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
 			return fmt.Errorf("%s runs without no-new-privileges", s.Name)
@@ -682,11 +692,16 @@ func verify(pid int, s service, cgroup string, launched bool, networkNamespace *
 	for deadline := time.Now().Add(5 * time.Second); mismatch != nil && time.Now().Before(deadline); mismatch = compare() {
 		time.Sleep(10 * time.Millisecond)
 	}
+	if mismatch == errNeverExecuted {
+		os.WriteFile(cgroup+"/cgroup.kill", []byte("1"), 0)
+		return mismatch
+	}
 	if mismatch != nil {
 		logLine("failed", mismatch.Error())
 		syscall.Kill(os.Getpid(), syscall.SIGTERM)
 		select {}
 	}
+	return nil
 }
 
 // throughLaunch returns the command and files that start a command through the launch image of the init.
@@ -740,7 +755,9 @@ func startHelper(name string, command []string, settings launchSettings, network
 		began = time.Now()
 		pid, done, err := start(name, command, nil, files, &cgroup, true)
 		if err == nil {
-			verify(pid, service{Name: name, ids: settings.ids, confinement: settings.confinement}, cgroup, true, networkNamespace)
+			if err = verify(pid, service{Name: name, ids: settings.ids, confinement: settings.confinement}, cgroup, true, networkNamespace); err != nil {
+				<-done
+			}
 		}
 		return done, err
 	}
@@ -967,11 +984,14 @@ func supervise(s service, started chan<- error) {
 		if err == nil {
 			pid, done, err = start(s.Name, command, s.Environment, files, &cgroup, s.Restart)
 		}
+		if done != nil {
+			if err = verify(pid, s, cgroup, launched, networkNamespace); err != nil {
+				<-done
+				done = nil
+			}
+		}
 		// Only a command that started has a run, whose end and status the lines below wait for and log.
 		ran := done != nil
-		if ran {
-			verify(pid, s, cgroup, launched, networkNamespace)
-		}
 		if err == nil && s.MemoryMax != nil {
 			err = os.WriteFile(cgroup+"/memory.max", []byte(*s.MemoryMax), 0o644)
 		}

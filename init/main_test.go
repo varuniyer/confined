@@ -25,6 +25,10 @@ func TestMain(m *testing.M) {
 		os.WriteFile(os.Args[2], []byte(executableMemory()), 0o644)
 		os.Exit(0)
 	}
+	// A test's step makes the file under which the launch image stays as it is.
+	if _, err := os.Stat("launch-never-executes"); err == nil && len(os.Args) > 1 && os.Args[1] == "launch" {
+		time.Sleep(time.Hour)
+	}
 	if os.Getpid() == 1 || len(os.Args) > 1 && os.Args[1] == "launch" {
 		// A test's first step writes the seconds of both pauses, and the image of its reexec step reads them.
 		var first, longest int
@@ -419,5 +423,21 @@ func TestLaunchImageReportsACommandThatFailedToExecuteUnderAnyFilter(t *testing.
 	}
 	if lines := "confined: first: launch: not a directory\nconfined: first: ended with status 1\n"; !strings.HasPrefix(string(logged), lines) {
 		t.Errorf("the init logged %q, which starts with other lines than %q", logged, lines)
+	}
+}
+
+func TestInitKillsALaunchImageThatNeverExecutesItsCommand(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/touch", "launch-never-executes"]}], "services": [
+		{"name": "first", "command": ["/bin/true"], "user_id": 1001, "group_id": 1001},
+		{"name": "second", "command": ["/bin/sh", "-c", "sleep 1; cp /sys/fs/cgroup/first/cgroup.procs members; touch done"], "wait": true}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line := "confined: first: the first start failed: the launch image never executed the command\n"; !strings.HasPrefix(string(logged), line) || strings.Contains(string(logged), "first: ended") {
+		t.Errorf("the init logged %q, which starts with another line than %q", logged, line)
+	}
+	if members, err := os.ReadFile(directory + "/members"); err != nil || len(members) != 0 {
+		t.Errorf("the cgroup of the service holds the processes %q %v", members, err)
 	}
 }
