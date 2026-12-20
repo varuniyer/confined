@@ -125,7 +125,7 @@ type service struct {
 	PrivateNetwork *privateNetwork `json:"private_network"`
 }
 
-// PID 1 moves into this cgroup, where each step and the reaper run too.
+// Each process outside a service or a helper runs in this cgroup, so the cgroup above holds none.
 const initCgroup = "/sys/fs/cgroup/init"
 
 // A helper's cgroup carries its service's name and one of these endings, the limiter's with its table's index.
@@ -1228,11 +1228,12 @@ func main() {
 	// A cgroup holds the files of a controller only once its parent's cgroup.subtree_control names it.
 	if len(loaded.Services) > 0 {
 		os.Mkdir(initCgroup, 0o755)
-		err := os.WriteFile(initCgroup+"/cgroup.procs", []byte("1"), 0)
-		if err == nil {
-			err = os.WriteFile("/sys/fs/cgroup/cgroup.subtree_control", []byte("+memory +pids +cpu"), 0)
+		// The kernel refuses to move its own threads, which run only in the cgroup of a whole machine.
+		processes, _ := os.ReadFile("/sys/fs/cgroup/cgroup.procs")
+		for _, process := range append(strings.Fields(string(processes)), "1") {
+			os.WriteFile(initCgroup+"/cgroup.procs", []byte(process), 0)
 		}
-		if err != nil {
+		if err := os.WriteFile("/sys/fs/cgroup/cgroup.subtree_control", []byte("+memory +pids +cpu"), 0); err != nil {
 			logLine("failed", "enabling the memory, pids, and cpu controllers: "+err.Error())
 			stop(syscall.LINUX_REBOOT_CMD_RESTART)
 		}
