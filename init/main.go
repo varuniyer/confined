@@ -858,7 +858,9 @@ func supervise(s service, started chan<- error) {
 	}
 	for first := true; ; first = false {
 		pid, done, err := start(s.Name, command, s.Environment, files, &cgroup, s.Restart)
-		if err == nil {
+		// Only a command that started has a run, whose end and status the lines below wait for and log.
+		ran := err == nil
+		if ran {
 			verify(pid, s, cgroup, launched, networkNamespace)
 		}
 		if err == nil && s.MemoryMax != nil {
@@ -880,7 +882,9 @@ func supervise(s service, started chan<- error) {
 		if done != nil {
 			status = <-done
 		}
-		logLine(s.Name, fmt.Sprintf("ended with status %d", status.ExitStatus()))
+		if ran {
+			logLine(s.Name, fmt.Sprintf("ended with status %d", status.ExitStatus()))
+		}
 		switch {
 		case s.EverySeconds != nil:
 			time.Sleep(time.Duration(*s.EverySeconds) * time.Second)

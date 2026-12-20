@@ -197,3 +197,16 @@ func TestInitLogsTheFailedFirstStartOfAServiceWithoutWait(t *testing.T) {
 		t.Errorf("the init logged %q, which lacks %q", logged, line)
 	}
 }
+
+func TestInitLogsNoStatusForACommandThatFailedToStart(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"services": [
+		{"name": "first", "command": ["/dev/null/first"]},
+		{"name": "second", "command": ["/bin/sh", "-c", "sleep 1 && touch done"], "wait": true}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(logged), "confined: first: ended with status") {
+		t.Errorf("the init logged %q, with a status of the command that failed to start", logged)
+	}
+}
