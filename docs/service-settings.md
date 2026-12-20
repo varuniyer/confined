@@ -36,7 +36,7 @@ An init that keeps its privileges starts a connection limiter or an outbound pro
 
 ## The private network
 
-A service with a `private_network` table runs in a network namespace of its own, which holds a loopback interface alone. With a `proxy_port` in the table, an outbound proxy outside the namespace listens on that port of the namespace's address 127.0.0.1. It is an HTTP CONNECT proxy. It connects only to the entries of the table's `destinations` list, each a `host:port`, and only at a public IPv4 address, whatever a destination's name resolves to. The proxy takes the table's `user_id`, `group_id`, and settings of [the confinement](#the-confinement).
+A service with a `private_network` table runs in a network namespace of its own, which holds a loopback interface alone. With a `proxy_port` from 1 to 65535 in the table, an outbound proxy outside the namespace listens on that port of the namespace's address 127.0.0.1. It is an HTTP CONNECT proxy. It connects only to the entries of the table's `destinations` list, each a host, a colon, and a port from 1 to 65535, such as `example.org:443`, and only at a public IPv4 address, whatever a destination's name resolves to. A proxy without destinations answers every request with 403. The init refuses a configuration in which one of these two settings has another form or value, or in which a table holds `destinations` without a `proxy_port`. The proxy takes the table's `user_id`, `group_id`, and settings of [the confinement](#the-confinement).
 
 ## The confinement
 

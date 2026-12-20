@@ -198,6 +198,20 @@ func (c configuration) refusal() error {
 				return fmt.Errorf("%s: the limited_listen table of %s needs connections_per_minute and open_connections of 1 or more and block_seconds of 0 or more", s.Name, limited.Address)
 			}
 		}
+		if network := s.PrivateNetwork; network != nil {
+			if network.ProxyPort == nil && len(network.Destinations) > 0 {
+				return fmt.Errorf("%s: destinations needs a proxy_port", s.Name)
+			}
+			if network.ProxyPort != nil && (*network.ProxyPort < 1 || *network.ProxyPort > 65535) {
+				return fmt.Errorf("%s: the proxy_port %d is outside 1 to 65535", s.Name, *network.ProxyPort)
+			}
+			for _, destination := range network.Destinations {
+				host, port, err := net.SplitHostPort(destination)
+				if number, portErr := strconv.ParseUint(port, 10, 16); err != nil || host == "" || portErr != nil || number == 0 {
+					return fmt.Errorf("%s: the destination %q is other than a host, a colon, and a port from 1 to 65535", s.Name, destination)
+				}
+			}
+		}
 		if c.DropPrivileges != nil && s.EverySeconds != nil {
 			return fmt.Errorf("%s: every_seconds needs an init that keeps its privileges", s.Name)
 		}
