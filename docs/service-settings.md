@@ -18,7 +18,7 @@ When the start of a service with `wait` fails, the init restarts the machine. Af
 
 ## The sockets
 
-`listen` lists sockets that the init binds and passes to the service as file descriptors from 3 on, in the list's order. The entry `udp:<port>` is a UDP socket on that port, and `tcp:<port>` is a listening TCP socket on that port. The init takes an entry with any prefix other than `udp` as a TCP one.
+`listen` lists sockets that the init binds and passes to the service as file descriptors from 3 on, in the list's order. Each entry is `tcp:<port>`, a listening TCP socket on that port, or `udp:<port>`, a UDP socket on that port, with a port from 1 to 65535. The init refuses a configuration with an entry of another form.
 
 `limited_listen` lists tables, each of which puts a connection limiter in front of the service. The limiter holds the listening TCP socket and joins each connection that it admits to the service. The service receives a listening Unix socket, `/run/confined/<name>-<index>.sock`, as the next file descriptor after those of `listen`. Each table holds:
 

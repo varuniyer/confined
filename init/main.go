@@ -166,6 +166,12 @@ func (c configuration) refusal() error {
 		users[*c.DropPrivileges.UserID] = "the reaper"
 	}
 	for _, s := range c.Services {
+		for _, entry := range s.Listen {
+			protocol, port, _ := strings.Cut(entry, ":")
+			if number, err := strconv.ParseUint(port, 10, 16); protocol != "tcp" && protocol != "udp" || err != nil || number == 0 {
+				return fmt.Errorf("%s: the listen entry %q is other than tcp:<port> or udp:<port> with a port from 1 to 65535", s.Name, entry)
+			}
+		}
 		if c.DropPrivileges != nil && s.EverySeconds != nil {
 			return fmt.Errorf("%s: every_seconds needs an init that keeps its privileges", s.Name)
 		}
