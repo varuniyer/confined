@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,6 +19,12 @@ import (
 // launch image.
 func TestMain(m *testing.M) {
 	if os.Getpid() == 1 || len(os.Args) > 1 && os.Args[1] == "launch" {
+		// A test's first step writes the seconds of both pauses, and the image of its reexec step reads them.
+		var first, longest int
+		if pauses, err := os.ReadFile("restart-pauses"); err == nil {
+			fmt.Sscan(string(pauses), &first, &longest)
+			firstPause, longestPause = time.Duration(first)*time.Second, time.Duration(longest)*time.Second
+		}
 		main()
 	}
 	os.Exit(m.Run())
@@ -231,7 +239,7 @@ func TestInitStartsARestartServiceOnceItsListenPortIsFree(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(held.Addr().String())
-	// The init tries at its start and five seconds later, so the third attempt finds the port free.
+	// The init tries at its start, five seconds later, and ten seconds after that, when the port is free.
 	time.AfterFunc(7*time.Second, func() { held.Close() })
 	directory := performAsPID1(t, os.Args[0], `{"services": [{"name": "first", "command": ["/bin/touch", "done"], "restart": true, "listen": ["tcp:`+port+`"]}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
@@ -239,7 +247,7 @@ func TestInitStartsARestartServiceOnceItsListenPortIsFree(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := "listening on tcp:" + port + ": listen tcp :" + port + ": bind: address already in use\n"
-	if !strings.HasPrefix(string(logged), "confined: first: the first start failed: "+failure+"confined: services: all started\nconfined: first: the start failed: "+failure+"confined: first: ended") {
+	if !strings.HasPrefix(string(logged), "confined: first: the first start failed: "+failure+"confined: services: all started\nconfined: first: the start failed: "+failure+"confined: first: the next start follows in 10 seconds\nconfined: first: ended") {
 		t.Errorf("the init logged %q", logged)
 	}
 }
@@ -267,7 +275,9 @@ func TestInitEndsTheLimiterOfAnAttemptWhoseNextSocketFailed(t *testing.T) {
 		everySystemCall += "," + strconv.Itoa(number)
 	}
 	limited := `"sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1, "group_id": 2001, "allowed_syscalls": [` + everySystemCall + `]`
-	directory := performAsPID1(t, os.Args[0], `{"services": [{"name": "confined-test", "every_seconds": 1, "command": ["/bin/sh", "-c",
+	// With these pauses, the init tries at its start and 1, 3, and 7 seconds later, when the address is free.
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "echo 1 4 > restart-pauses"]}, {"reexec": true}],
+		"services": [{"name": "confined-test", "every_seconds": 1, "command": ["/bin/sh", "-c",
 		"for process in /proc/[0-9]*; do if grep -qx connection-limi $process/comm; then echo; fi; done > limiters; ls /sys/fs/cgroup | grep -c confined-test-limiter > cgroups; ls -l /proc/1/fd | grep -c socket: > sockets; ls -l /proc/1/fd | grep -c pipe: > pipes; touch done; sleep 60"],
 		"limited_listen": [{"address": "`+free.Addr().String()+`", "user_id": 2001, `+limited+`}, {"address": "`+held.Addr().String()+`", "user_id": 2002, `+limited+`}]}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
@@ -275,7 +285,7 @@ func TestInitEndsTheLimiterOfAnAttemptWhoseNextSocketFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := "failed: listening on " + held.Addr().String() + ": listen tcp4 " + held.Addr().String() + ": bind: address already in use\n"
-	if attempts := strings.Count(string(logged), failure); attempts < 3 || attempts != strings.Count(string(logged), "\n")-1 {
+	if attempts := strings.Count(string(logged), failure); attempts != 3 || !strings.HasSuffix(string(logged), failure+"confined: confined-test: the next start follows in 4 seconds\n") {
 		t.Errorf("the init logged %q", logged)
 	}
 	// The init holds the TCP socket of each limiter, the two Unix sockets of the service, and the output of all three.
@@ -283,5 +293,74 @@ func TestInitEndsTheLimiterOfAnAttemptWhoseNextSocketFailed(t *testing.T) {
 		if content, err := os.ReadFile(directory + "/" + file); err != nil || string(content) != expected {
 			t.Errorf("%s holds %q %v", file, content, err)
 		}
+	}
+}
+
+func TestRestartPauseDoublesToTheLongestAndStartsOverAfterARunThatLong(t *testing.T) {
+	var pause restartPause
+	var pauses []time.Duration
+	for _, ran := range []time.Duration{0, 0, time.Second, 0, 0, 299 * time.Second, 0, 0, 5 * time.Minute, 0, time.Hour} {
+		pauses = append(pauses, pause.next(ran)/time.Second)
+	}
+	if expected := []time.Duration{5, 10, 20, 40, 80, 160, 300, 300, 5, 10, 5}; !slices.Equal(pauses, expected) {
+		t.Errorf("the pauses were %v seconds, other than %v", pauses, expected)
+	}
+}
+
+// nextStarts returns the seconds of each pause that the init logged for the name.
+func nextStarts(t *testing.T, directory, name string) []string {
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return regexp.MustCompile("confined: "+name+": the next start follows in ([0-9]+) seconds\n").FindAllString(string(logged), -1)
+}
+
+func TestInitDoublesThePauseOfARestartServiceUntilARunLastsTheLongestPause(t *testing.T) {
+	// The first four runs end at once, the fifth lasts longer than the longest pause, and the sixth ends the test.
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "echo 1 4 > restart-pauses"]}, {"reexec": true}],
+		"services": [{"name": "first", "restart": true, "command": ["/bin/sh", "-c",
+		"date +%s >> runs; case $(wc -l < runs) in 5) sleep 4.5;; 6) touch done; sleep 60;; esac; exit 1"]}]}`)
+	if pauses := strings.Join(nextStarts(t, directory, "first"), ""); pauses != strings.Repeat("confined: first: the next start follows in 2 seconds\n", 1)+strings.Repeat("confined: first: the next start follows in 4 seconds\n", 2) {
+		t.Errorf("the init logged the pauses %q", pauses)
+	}
+	runs, err := os.ReadFile(directory + "/runs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seconds []int
+	for _, run := range strings.Fields(string(runs)) {
+		second, _ := strconv.Atoi(run)
+		seconds = append(seconds, second)
+	}
+	// The pauses are 1, 2, 4, and 4 seconds, and the pause after the long run is 1 second again.
+	if len(seconds) != 6 || seconds[4]-seconds[0] < 10 || seconds[5]-seconds[4] > 6 {
+		t.Errorf("the runs began at the seconds %v", seconds)
+	}
+}
+
+func TestInitDoublesThePauseOfAHelperThatKeepsFailing(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("a new PID namespace and a mount take user 0")
+	}
+	// The copy has no connection limiter beside it, so every start of the helper fails in the launch image.
+	binary := t.TempDir() + "/init"
+	content, err := os.ReadFile(os.Args[0])
+	if err == nil {
+		err = os.WriteFile(binary, content, 0o755)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	everySystemCall := "0"
+	for number := 1; number < 600; number++ {
+		everySystemCall += "," + strconv.Itoa(number)
+	}
+	directory := performAsPID1(t, binary, `{"steps": [{"run": ["/bin/sh", "-c", "echo 1 4 > restart-pauses"]}, {"reexec": true}],
+		"services": [{"name": "first", "command": ["/bin/sh", "-c", "sleep 8; touch done"],
+		"limited_listen": [{"address": "127.0.0.1:48215", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_id": 2001, "group_id": 2001, "allowed_syscalls": [`+everySystemCall+`]}]}]}`)
+	if pauses := nextStarts(t, directory, "first-limiter"); len(pauses) != 3 || !strings.Contains(pauses[0], " 2 ") || !strings.Contains(pauses[1], " 4 ") || !strings.Contains(pauses[2], " 4 ") {
+		logged, _ := os.ReadFile(directory + "/logged")
+		t.Errorf("the init logged the pauses %q in %q", pauses, logged)
 	}
 }

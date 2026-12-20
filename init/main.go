@@ -687,12 +687,43 @@ func throughLaunch(command []string, files []*os.File, settings launchSettings, 
 	return append([]string{"/proc/self/exe", "launch", string(encoded)}, command...), files
 }
 
+// The pause before a restart doubles from firstPause to longestPause, and a run of longestPause or more
+// starts it over. time.Since and time.After measure both on the monotonic clock.
+var firstPause, longestPause = 5 * time.Second, 5 * time.Minute
+
+type restartPause time.Duration
+
+// next returns the pause that follows a run of the given length, which is 0 for a start that failed.
+func (pause *restartPause) next(ran time.Duration) time.Duration {
+	if *pause == 0 || ran >= longestPause {
+		*pause = restartPause(firstPause)
+	} else {
+		*pause = min(2**pause, restartPause(longestPause))
+	}
+	return time.Duration(*pause)
+}
+
+// waitBeforeStart logs a pause longer than the first and reports whether ending closed within the pause.
+func waitBeforeStart(name string, pause time.Duration, ending <-chan struct{}) bool {
+	if pause > firstPause {
+		logLine(name, fmt.Sprintf("the next start follows in %d seconds", pause/time.Second))
+	}
+	select {
+	case <-time.After(pause):
+		return false
+	case <-ending:
+		return true
+	}
+}
+
 // startHelper starts a helper of a service through the launch image and returns the function that ends
-// it and removes its cgroup. An init that keeps its privileges starts the helper again five seconds
+// it and removes its cgroup. An init that keeps its privileges starts the helper again a restartPause
 // after each time it ends, and an init that drops them returns the error of the one start.
 func startHelper(name string, command []string, settings launchSettings, networkNamespace *os.File, cgroup string, files ...*os.File) (func(), error) {
 	command, files = throughLaunch(command, files, settings, networkNamespace)
+	var began time.Time
 	startVerified := func() (chan syscall.WaitStatus, error) {
+		began = time.Now()
 		pid, done, err := start(name, command, nil, files, &cgroup, true)
 		if err == nil {
 			verify(pid, service{Name: name, ids: settings.ids, confinement: settings.confinement}, cgroup, true, networkNamespace)
@@ -706,7 +737,9 @@ func startHelper(name string, command []string, settings launchSettings, network
 	ending, ended := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(ended)
+		var pause restartPause
 		for {
+			var ran time.Duration
 			if err != nil {
 				logLine(name, err.Error())
 			} else {
@@ -720,10 +753,9 @@ func startHelper(name string, command []string, settings launchSettings, network
 					}
 					<-done
 				}
+				ran = time.Since(began)
 			}
-			select {
-			case <-time.After(5 * time.Second):
-			case <-ending:
+			if waitBeforeStart(name, pause.next(ran), ending) {
 				os.Remove(cgroup)
 				return
 			}
@@ -896,6 +928,7 @@ func supervise(s service, started chan<- error) {
 	}
 	var command []string
 	var launched bool
+	var pause restartPause
 	for first := true; ; first = false {
 		var err error
 		if command == nil {
@@ -916,6 +949,7 @@ func supervise(s service, started chan<- error) {
 		}
 		var pid int
 		var done chan syscall.WaitStatus
+		began := time.Now()
 		if err == nil {
 			pid, done, err = start(s.Name, command, s.Environment, files, &cgroup, s.Restart)
 		}
@@ -943,14 +977,20 @@ func supervise(s service, started chan<- error) {
 		if done != nil {
 			status = <-done
 		}
+		var lasted time.Duration
 		if ran {
+			lasted = time.Since(began)
 			logLine(s.Name, fmt.Sprintf("ended with status %d", status.ExitStatus()))
 		}
 		switch {
-		case s.EverySeconds != nil:
+		case s.EverySeconds != nil && ran:
+			// A service with every_seconds runs on a schedule, so each start that succeeds keeps the interval.
+			pause = 0
 			time.Sleep(time.Duration(*s.EverySeconds) * time.Second)
+		case s.EverySeconds != nil:
+			waitBeforeStart(s.Name, max(time.Duration(*s.EverySeconds)*time.Second, pause.next(0)), nil)
 		case s.Restart && loaded.DropPrivileges == nil:
-			time.Sleep(5 * time.Second)
+			waitBeforeStart(s.Name, pause.next(lasted), nil)
 		default:
 			return
 		}

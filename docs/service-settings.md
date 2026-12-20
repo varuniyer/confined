@@ -8,8 +8,8 @@ Each table of the configuration's `services` list holds the settings of one serv
 - `command` holds the program and its arguments as a list of one entry or more.
 - `environment` lists the `NAME=value` entries that the service starts with (see [How the init starts](init-start.md)).
 - `wait`, set to `true`, makes the init wait for the service's end before it starts the next service. A first run that ends with a status other than 0 then counts as a start that failed.
-- `restart`, set to `true`, makes the init start the service again five seconds after each end and after each start that failed, whatever part of the start failed.
-- `every_seconds`, 1 or more, makes the init start the service again that many seconds after each end and each start that failed, whatever `restart` holds.
+- `restart`, set to `true`, makes the init start the service again after each end and after each start that failed, whatever part of the start failed. The pause before a restart is five seconds at first and doubles with each restart up to five minutes, and a run of five minutes or more starts it over. The init logs each pause longer than five seconds.
+- `every_seconds`, 1 or more, makes the init start the service again that many seconds after each end, whatever `restart` holds. After a start that failed, the init waits the pause of a `restart` service where that pause is the longer one.
 - `memory_max` holds the text that the init writes to `memory.max` of the service's cgroup after each start: `max`, or a number of bytes with at most one suffix of `K`, `M`, `G`, `T`, `P`, and `E`, such as `512M`.
 - `user_id` and `group_id` name the user and the group that the service runs as (see [A service's user and group](service-user-and-group.md)).
 - `owned_directories` lists the directories that the init makes before the start and gives to the service's user and group with mode 0700. It needs a `user_id` and a `group_id`.
@@ -32,7 +32,7 @@ When the start of a service with `wait` fails, the init restarts the machine. Af
 
 The init refuses a configuration in which a `listen` entry or a setting of a `limited_listen` table has another form or value.
 
-An init that keeps its privileges starts a connection limiter or an outbound proxy again five seconds after it ends.
+An init that keeps its privileges starts a connection limiter or an outbound proxy again after it ends, with the pause of a `restart` service.
 
 ## The private network
 
