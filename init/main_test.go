@@ -7,17 +7,24 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // The test binary becomes the init as PID 1, where the shell of performAsPID1 executes it, and as the
 // launch image.
 func TestMain(m *testing.M) {
+	// The test binary under this argument tries each way to memory that is writable and executable.
+	if len(os.Args) > 2 && os.Args[1] == "executable-memory" {
+		os.WriteFile(os.Args[2], []byte(executableMemory()), 0o644)
+		os.Exit(0)
+	}
 	if os.Getpid() == 1 || len(os.Args) > 1 && os.Args[1] == "launch" {
 		// A test's first step writes the seconds of both pauses, and the image of its reexec step reads them.
 		var first, longest int
@@ -362,5 +369,41 @@ func TestInitDoublesThePauseOfAHelperThatKeepsFailing(t *testing.T) {
 	if pauses := nextStarts(t, directory, "first-limiter"); len(pauses) != 3 || !strings.Contains(pauses[0], " 2 ") || !strings.Contains(pauses[1], " 4 ") || !strings.Contains(pauses[2], " 4 ") {
 		logged, _ := os.ReadFile(directory + "/logged")
 		t.Errorf("the init logged the pauses %q in %q", pauses, logged)
+	}
+}
+
+// executableMemory returns one line for each of three requests, with the kernel's answer to it.
+func executableMemory() string {
+	_, mapped := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE|syscall.PROT_EXEC, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	writable, protected := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	if protected == nil {
+		protected = syscall.Mprotect(writable, syscall.PROT_READ|syscall.PROT_WRITE|syscall.PROT_EXEC)
+	}
+	// The call is memfd_create, and the file's one page is mapped executable after the write.
+	name := [6]byte{'m', 'e', 'm', 'f', 'd'}
+	descriptor, _, errno := syscall.Syscall(map[string]uintptr{"arm64": 279, "amd64": 319}[runtime.GOARCH], uintptr(unsafe.Pointer(&name)), 0, 0)
+	var fromFile error = errno
+	if errno == 0 {
+		if _, fromFile = syscall.Write(int(descriptor), make([]byte, 4096)); fromFile == nil {
+			_, fromFile = syscall.Mmap(int(descriptor), 0, 4096, syscall.PROT_READ|syscall.PROT_EXEC, syscall.MAP_PRIVATE)
+		}
+	}
+	return fmt.Sprintf("a writable and executable mapping: %v\nexecute permission on a writable mapping: %v\nan executable mapping of a written memory file: %v\n", mapped, protected, fromFile)
+}
+
+func TestTheKernelRefusesWritableAndExecutableMemoryUnderTheInit(t *testing.T) {
+	if answers := executableMemory(); strings.Count(answers, ": <nil>\n") != 3 {
+		t.Skipf("without the init, the kernel answered\n%s", answers)
+	}
+	// The step, the service of user 0, and the service through the launch image each inherit PID 1's flag.
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["`+os.Args[0]+`", "executable-memory", "step"]}], "services": [
+		{"name": "first", "wait": true, "command": ["`+os.Args[0]+`", "executable-memory", "first"]},
+		{"name": "second", "wait": true, "command": ["`+os.Args[0]+`", "executable-memory", "/tmp/confined-test-executable-memory"], "user_id": 1001, "group_id": 1001},
+		{"name": "third", "wait": true, "command": ["/bin/sh", "-c", "mv /tmp/confined-test-executable-memory second; touch done"]}]}`)
+	for _, file := range []string{"step", "first", "second"} {
+		answers, err := os.ReadFile(directory + "/" + file)
+		if expected := "a writable and executable mapping: permission denied\nexecute permission on a writable mapping: permission denied\nan executable mapping of a written memory file: <nil>\n"; err != nil || string(answers) != expected {
+			t.Errorf("the %s read %q %v", file, answers, err)
+		}
 	}
 }

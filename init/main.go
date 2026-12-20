@@ -1031,6 +1031,12 @@ func main() {
 	// A switch-root from an initrd hands PID 1 a umask of 0, and every step, helper, and service inherits
 	// the init's. No mode that the init states holds a bit of 022.
 	syscall.Umask(0o022)
+	// The prctl call is PR_SET_MDWE with PR_MDWE_REFUSE_EXEC_GAIN, which Linux 6.3 added. It comes ahead
+	// of every system call filter that the init installs.
+	if _, _, errno := syscall.RawSyscall6(syscall.SYS_PRCTL, 65, 1, 0, 0, 0, 0); errno != 0 && os.Getpid() == 1 {
+		logLine("failed", fmt.Sprintf("refusing writable and executable memory, which takes Linux 6.3: %v", errno))
+		stop(syscall.LINUX_REBOOT_CMD_RESTART)
+	}
 	// The kernel and a switch-root name the init by its path, so that image executes itself once under
 	// the name reexec, with the environment that every later image of the init starts with.
 	if os.Getpid() == 1 && (len(os.Args) != 2 || os.Args[0] != "reexec") {
