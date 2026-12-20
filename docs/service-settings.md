@@ -27,7 +27,7 @@ When the start of a service with `wait` fails, the init restarts the machine. Af
 - `connections_per_minute` and `open_connections`, each 1 or more, limit the connections that the limiter admits from one address within a minute and at one time.
 - `block_seconds`, 0 or more, sets how long the limiter closes every connection from an address after a connection of that address passed a limit.
 - `proxy_protocol`, set to `true`, makes the limiter send a line of version 1 of the PROXY protocol, with the client's address and port, ahead of each connection's data.
-- `service_address` holds an IPv4 address and port, in the form of `address`, that the service binds itself inside its private network. The limiter then joins that network and connects to the address in place of a Unix socket. The start of a service fails where a table holds a `service_address` and the service has no `private_network`.
+- `service_address` holds an IPv4 address and port, in the form of `address`, that the service binds itself inside its private network. The limiter then joins that network and connects to the address in place of a Unix socket. A table with a `service_address` belongs to a service with a `private_network` table.
 - The limiter takes the table's `user_id`, `group_id`, and settings of [the confinement](#the-confinement).
 
 The init refuses a configuration in which a `listen` entry or a setting of a `limited_listen` table has another form or value.

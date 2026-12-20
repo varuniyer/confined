@@ -183,6 +183,9 @@ func (c configuration) refusal() error {
 					return fmt.Errorf("%s: the limited_listen address %q is other than an IPv4 address, a colon, and a port from 1 to 65535", s.Name, address)
 				}
 			}
+			if limited.ServiceAddress != nil && s.PrivateNetwork == nil {
+				return fmt.Errorf("%s: the service_address %s needs a private_network", s.Name, *limited.ServiceAddress)
+			}
 			if len(limited.Sources) == 0 {
 				return fmt.Errorf("%s: the limited_listen table of %s needs one source or more", s.Name, limited.Address)
 			}
@@ -740,9 +743,6 @@ func supervise(s service, started chan<- error) {
 				err = os.Chmod(socketPath, 0o600)
 			}
 			files = append(files, unixFile)
-		}
-		if err == nil && limited.ServiceAddress != nil && networkNamespace == nil {
-			err = fmt.Errorf("service_address needs private_network")
 		}
 		if err != nil {
 			started <- fmt.Errorf("%s: listening on %s: %w", s.Name, limited.Address, err)
