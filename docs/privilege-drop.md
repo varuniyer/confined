@@ -16,6 +16,6 @@ The generator derives the reaper's `allowed_syscalls` entry (see [The system cal
 }
 ```
 
-An empty `connect_tcp_ports` or `bind_tcp_ports` list in the table also keeps the reaper from TCP.
+The reaper runs under empty TCP port lists and under a Landlock filesystem ruleset whose one rule admits the reaper's own file, so each file it opens and each TCP connection it makes after its start fails with "permission denied". The init therefore refuses a table that holds `connect_tcp_ports` or `bind_tcp_ports`. The reaper writes to the descriptors that it started with.
 
 In a rootless Podman container whose PID 1 was the init, `/proc/1/status` read the table's ids on the `Uid` and `Gid` lines and an empty `Groups` line once the reaper ran. It read zero for `CapInh`, `CapPrm`, `CapEff`, `CapBnd`, and `CapAmb`, `NoNewPrivs` 1, and `Seccomp` 2, under the 79 system calls that the generator listed for arm64. The reaper logged the services' lines, left no zombie of children that ran as user 0 and as another user, and ended with status 1 when a service with `restart` ended and when a connection limiter was killed (kernel 7.3.9, 2026-12-19).

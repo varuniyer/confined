@@ -4,6 +4,7 @@ package main
 
 import (
 	"confined/init/relay"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,11 +78,13 @@ func (i ids) named() bool {
 }
 
 // launchSettings is what the init passes to its launch image: the ids to take, the confinement to apply,
-// and the number of the descriptor that holds the network namespace to join.
+// and the number of the descriptor that holds the network namespace to join. The init sets
+// opensCommandAlone for the reaper, whose one file is its command.
 type launchSettings struct {
 	ids
 	confinement
 	NetworkNamespaceDescriptor *int `json:"network_namespace_descriptor"`
+	opensCommandAlone          bool
 }
 
 // The connection limiter holds the TCP socket at Address. The service gets a Unix socket in its place, or
@@ -285,6 +288,9 @@ func (c configuration) refusal() error {
 	}
 	if drop := c.DropPrivileges; drop != nil && !drop.ids.named() {
 		return fmt.Errorf("drop_privileges needs a user_id and a group_id greater than 0")
+	}
+	if drop := c.DropPrivileges; drop != nil && (drop.ConnectTCPPorts != nil || drop.BindTCPPorts != nil) {
+		return fmt.Errorf("drop_privileges: the table holds a TCP port list, and the reaper runs under empty ones")
 	}
 	// users names the holder of each user id that is taken. The services join it after their own loop,
 	// because two services can share a user, and each helper joins it at its own check.
@@ -762,6 +768,10 @@ func launch(c launchSettings, command []string) error {
 	// the scopes. Scope 1 is LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET and scope 2 is LANDLOCK_SCOPE_SIGNAL, so
 	// the process connects to abstract sockets and sends signals inside its own domain alone.
 	handled := [3]uint64{2: 1 | 2}
+	if c.opensCommandAlone {
+		// The 16 filesystem accesses of Landlock's version 6 are the bits from LANDLOCK_ACCESS_FS_EXECUTE on.
+		handled[0] = 1<<16 - 1
+	}
 	rules := [][2]uint64{}
 	if c.ConnectTCPPorts != nil || c.BindTCPPorts != nil {
 		// Landlock's port rules pass every MPTCP socket, so a port list holds only where MPTCP is off or
@@ -787,6 +797,21 @@ func launch(c launchSettings, command []string) error {
 	ruleset, _, errno := syscall.Syscall(444, uintptr(unsafe.Pointer(&handled)), unsafe.Sizeof(handled), 0)
 	if errno != 0 {
 		return fmt.Errorf("landlock_create_ruleset: %w", errno)
+	}
+	if c.opensCommandAlone {
+		// The flag 0x200000 is O_PATH, which opens a file that the process may execute and may not read.
+		commandFile, err := syscall.Open(command[0], 0x200000|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			return fmt.Errorf("%s: %w", command[0], err)
+		}
+		// The rule is a landlock_path_beneath_attr, which holds LANDLOCK_ACCESS_FS_EXECUTE and
+		// LANDLOCK_ACCESS_FS_READ_FILE in 8 bytes and the descriptor in 4. Its type is LANDLOCK_RULE_PATH_BENEATH.
+		var rule [12]byte
+		binary.NativeEndian.PutUint64(rule[:], 1|4)
+		binary.NativeEndian.PutUint32(rule[8:], uint32(commandFile))
+		if _, _, errno := syscall.Syscall6(445, ruleset, 1, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
+			return fmt.Errorf("landlock_add_rule: %w", errno)
+		}
 	}
 	for _, rule := range rules {
 		if _, _, errno := syscall.Syscall6(445, ruleset, 2, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
@@ -1413,7 +1438,8 @@ func main() {
 		err = syscall.Dup3(int(logOutput.Fd()), 2, 0)
 	}
 	if err == nil {
-		err = launch(launchSettings{ids: loaded.DropPrivileges.ids, confinement: loaded.DropPrivileges.confinement}, command)
+		err = launch(launchSettings{ids: loaded.DropPrivileges.ids, opensCommandAlone: true,
+			confinement: confinement{AllowedSyscalls: loaded.DropPrivileges.AllowedSyscalls, ConnectTCPPorts: &[]int{}, BindTCPPorts: &[]int{}}}, command)
 	}
 	logLine("failed", err.Error())
 	stop(syscall.LINUX_REBOOT_CMD_RESTART)

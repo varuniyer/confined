@@ -30,6 +30,13 @@ var everySystemCall = func() string {
 // The test binary becomes the init as PID 1, where the shell of performAsPID1 executes it, and as the
 // launch image.
 func TestMain(m *testing.M) {
+	// The test binary under this name stands in the reaper's place and logs what the reaper could reach.
+	if filepath.Base(os.Args[0]) == "reaper" {
+		_, errOpen := os.Open("/etc/confined.json")
+		_, errConnect := net.Dial("tcp", "127.0.0.1:1")
+		fmt.Fprintf(os.Stderr, "in the reaper's place: %v, %v\n", errOpen, errConnect)
+		time.Sleep(time.Minute)
+	}
 	// The test binary under this argument tries each way to memory that is writable and executable.
 	if len(os.Args) > 2 && os.Args[1] == "executable-memory" {
 		os.WriteFile(os.Args[2], []byte(executableMemory()), 0o644)
@@ -669,6 +676,31 @@ func TestInitPassesOverAnAbsentKernelSettingOfABuildOption(t *testing.T) {
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/rm", "/proc/sys/kernel/modules_disabled"]}], "services": [{"name": "first", "wait": true, "command": ["/bin/touch", "done"]}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil || !strings.HasPrefix(string(logged), "confined: kernel settings: passed over kernel.modules_disabled, which is absent, as in a kernel without CONFIG_MODULES\n") {
+		t.Errorf("the init logged %q %v", logged, err)
+	}
+}
+
+func TestReaperOpensNoFileAndNoTCPConnection(t *testing.T) {
+	own, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands := t.TempDir()
+	for _, command := range []string{"init", "reaper"} {
+		if err := os.WriteFile(commands+"/"+command, own, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The reaper's user reaches the stand-in through both temporary directories.
+	for _, reached := range []string{commands, filepath.Dir(commands)} {
+		if err := os.Chmod(reached, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	directory := performAsPID1(t, commands+"/init", `{"services": [{"name": "first", "command": ["/bin/sh", "-c", "until grep -q place logged; do sleep 0.01; done; touch done; sleep 30"]}],
+		"drop_privileges": {"user_id": 990, "group_id": 990}}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil || string(logged) != "confined: services: all started\nin the reaper's place: open /etc/confined.json: permission denied, dial tcp 127.0.0.1:1: connect: permission denied\n" {
 		t.Errorf("the init logged %q %v", logged, err)
 	}
 }
