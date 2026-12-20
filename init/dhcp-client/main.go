@@ -26,6 +26,44 @@ type lease struct {
 	options         map[byte][]byte
 }
 
+// answerLease returns the lease of an IPv4 packet that holds a DHCP message of the answer's type with the
+// transaction and the hardware address.
+func answerLease(packet, transaction []byte, hardware net.HardwareAddr, answer byte) (lease, bool) {
+	if len(packet) < 20 || packet[0]>>4 != 4 || packet[9] != syscall.IPPROTO_UDP {
+		return lease{}, false
+	}
+	header, total := int(packet[0]&0xf)*4, int(binary.BigEndian.Uint16(packet[2:]))
+	if header < 20 || total > len(packet) || header+8+240 > total {
+		return lease{}, false
+	}
+	udp := packet[header:total]
+	if binary.BigEndian.Uint16(udp[2:]) != 68 || int(binary.BigEndian.Uint16(udp[4:])) != len(udp) {
+		return lease{}, false
+	}
+	received := udp[8:]
+	if received[0] != 2 || string(received[4:8]) != string(transaction) || string(received[28:34]) != string(hardware) {
+		return lease{}, false
+	}
+	found := lease{address: net.IP(append([]byte{}, received[16:20]...)), options: map[byte][]byte{}}
+	for rest := received[240:]; len(rest) >= 2 && rest[0] != optionEnd; {
+		if rest[0] == 0 {
+			rest = rest[1:]
+			continue
+		}
+		length := int(rest[1])
+		if len(rest) < 2+length {
+			return lease{}, false
+		}
+		found.options[rest[0]] = append([]byte{}, rest[2:2+length]...)
+		rest = rest[2+length:]
+	}
+	if typeOption := found.options[optionType]; len(typeOption) != 1 || typeOption[0] != answer || len(found.options[optionServer]) != 4 {
+		return lease{}, false
+	}
+	found.server = net.IP(found.options[optionServer])
+	return found, true
+}
+
 // exchange broadcasts one DHCP message from the unconfigured interface and returns the lease of the answer
 // that carries its transaction and hardware address.
 func exchange(socket int, to *syscall.SockaddrLinklayer, sent, answer byte, hardware net.HardwareAddr, requested, server net.IP) (lease, error) {
@@ -65,40 +103,16 @@ func exchange(socket int, to *syscall.SockaddrLinklayer, sent, answer byte, hard
 		if err := syscall.Sendto(socket, packet, 0, to); err != nil {
 			return lease{}, err
 		}
-	receive:
 		for deadline := time.Now().Add(wait); time.Now().Before(deadline); {
 			timeout := syscall.NsecToTimeval(int64(time.Until(deadline)) + 1000)
 			syscall.SetsockoptTimeval(socket, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &timeout)
 			length, _, err := syscall.Recvfrom(socket, buffer, 0)
-			if err != nil || length < 20 || buffer[0]>>4 != 4 || buffer[9] != syscall.IPPROTO_UDP {
+			if err != nil {
 				continue
 			}
-			udp := buffer[int(buffer[0]&0xf)*4 : length]
-			if len(udp) < 8+240 || binary.BigEndian.Uint16(udp[2:]) != 68 {
-				continue
+			if found, answered := answerLease(buffer[:length], transaction, hardware, answer); answered {
+				return found, nil
 			}
-			received := udp[8:]
-			if received[0] != 2 || string(received[4:8]) != string(transaction) || string(received[28:34]) != string(hardware) {
-				continue
-			}
-			found := lease{address: net.IP(append([]byte{}, received[16:20]...)), options: map[byte][]byte{}}
-			for rest := received[240:]; len(rest) >= 2 && rest[0] != optionEnd; {
-				if rest[0] == 0 {
-					rest = rest[1:]
-					continue
-				}
-				length := int(rest[1])
-				if len(rest) < 2+length {
-					continue receive
-				}
-				found.options[rest[0]] = append([]byte{}, rest[2:2+length]...)
-				rest = rest[2+length:]
-			}
-			if typeOption := found.options[optionType]; len(typeOption) != 1 || typeOption[0] != answer || len(found.options[optionServer]) != 4 {
-				continue
-			}
-			found.server = net.IP(found.options[optionServer])
-			return found, nil
 		}
 	}
 	return lease{}, fmt.Errorf("no answer to DHCP message type %d", sent)
