@@ -4,8 +4,8 @@ Each table of the configuration's `services` list holds the settings of one serv
 
 ## The command and its runs
 
-- `name` names the service in the log and its cgroup, `/sys/fs/cgroup/<name>`.
-- `command` holds the program and its arguments as a list.
+- `name` names the service in the log and its cgroup, `/sys/fs/cgroup/<name>`. It holds letters, digits, and, after its first character, `.`, `_`, and `-`, and each service has a name of its own.
+- `command` holds the program and its arguments as a list of one entry or more.
 - `environment` lists the `NAME=value` entries that the service starts with (see [How the init starts](init-start.md)).
 - `wait`, set to `true`, makes the init wait for the service's end before it starts the next service. A first run that ends with a status other than 0 then counts as a start that failed.
 - `restart`, set to `true`, makes the init start the service again five seconds after each end.

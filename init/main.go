@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -181,7 +182,18 @@ func (c configuration) refusal() error {
 	if c.DropPrivileges != nil {
 		users[*c.DropPrivileges.UserID] = "the reaper"
 	}
-	for _, s := range c.Services {
+	names := map[string]bool{}
+	for index, s := range c.Services {
+		if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`).MatchString(s.Name) {
+			return fmt.Errorf("service %d: a name starts with a letter or a digit and goes on with letters, digits, '.', '_', and '-', unlike %q", index, s.Name)
+		}
+		if names[s.Name] {
+			return fmt.Errorf("service %d: the name %s belongs to an earlier service", index, s.Name)
+		}
+		names[s.Name] = true
+		if len(s.Command) == 0 {
+			return fmt.Errorf("%s: a service needs a command", s.Name)
+		}
 		for _, entry := range s.Listen {
 			protocol, port, _ := strings.Cut(entry, ":")
 			if number, err := strconv.ParseUint(port, 10, 16); protocol != "tcp" && protocol != "udp" || err != nil || number == 0 {
