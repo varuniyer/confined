@@ -6,14 +6,7 @@ Once PID 1 holds no capability, the kernel restarts the machine when the reaper 
 
 Give the table's `user_id` to the reaper alone, because a process that runs as the same user can trace the reaper and send it signals. The init refuses a service or a helper that names that `user_id`.
 
-`generator/init-system-calls/reaper/` holds the reaper's `allowed_syscalls` entry for each architecture, which the generator derives as it derives a service's:
-
-```
-(cd init && go-operations ./reaper) > reaper.list
-allowed-syscalls arm64 reaper.list
-```
-
-`allowed-syscalls` prints a JSON object whose one member is `allowed_syscalls`, a list of system call numbers, and the table takes that member beside its ids:
+The generator derives the reaper's `allowed_syscalls` entry (see [The system call filter of a Go program](generator.md#the-system-call-filter-of-a-go-program)), and the repository holds it for each architecture (see [The system call lists of the init's commands](builds-and-releases.md#the-system-call-lists-of-the-inits-commands)). The table takes that member beside its ids:
 
 ```
 "drop_privileges": {
@@ -23,6 +16,6 @@ allowed-syscalls arm64 reaper.list
 }
 ```
 
-The `.list` file that `go-operations` printed holds each call under the name that the program's source gives it. An empty `connect_tcp_ports` or `bind_tcp_ports` list in the table also keeps the reaper from TCP.
+An empty `connect_tcp_ports` or `bind_tcp_ports` list in the table also keeps the reaper from TCP.
 
 In a rootless Podman container whose PID 1 was the init, `/proc/1/status` read the table's ids on the `Uid` and `Gid` lines and an empty `Groups` line once the reaper ran. It read zero for `CapInh`, `CapPrm`, `CapEff`, `CapBnd`, and `CapAmb`, `NoNewPrivs` 1, and `Seccomp` 2, under the 79 system calls that the generator listed for arm64. The reaper logged the services' lines, left no zombie of children that ran as user 0 and as another user, and ended with status 1 when a service with `restart` ended and when a connection limiter was killed (kernel 7.3.9, 2026-12-19).

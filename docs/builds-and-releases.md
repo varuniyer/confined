@@ -10,7 +10,9 @@ Each run also runs `govulncheck` on both modules and fails when their code reach
 
 A release holds every command for arm64 and amd64. It also holds `generator-go.mod` and `generator-go.sum`, the module versions that the release was built from. A build with those two files in place of `generator/go.mod` and `generator/go.sum` takes the same versions.
 
-`generator/init-system-calls/` holds what the generator prints for the init, the reaper, the connection limiter, and the outbound proxy on each architecture: the list of `go-operations` in a `.list` file, and the `allowed_syscalls` entry that `allowed-syscalls` derives from it in a `.json` file. The init's files lie in the directory itself and each other command's in a directory of its name. Each run writes the files again after the module update and fails with their diff when one changed. A module update that changes the generator's output therefore shows in the run. After a change to one of the four commands, these commands write the files again:
+## The system call lists of the init's commands
+
+`generator/init-system-calls/` holds what the generator prints for the init, the reaper, the connection limiter, and the outbound proxy on each architecture: a `.list` file and a `.json` file (see [The system call filter of a Go program](generator.md#the-system-call-filter-of-a-go-program)). The init's files lie in the directory itself and each other command's in a directory of its name. Each run writes the files again after the module update and fails with their diff when one changed. A module update that changes the generator's output therefore shows in the run. After a change to one of the four commands, these commands write the files again:
 
 ```
 export CGO_ENABLED=0

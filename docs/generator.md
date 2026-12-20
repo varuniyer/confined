@@ -4,6 +4,17 @@ For each program the generator reads the source, finds every operation the progr
 
 The first analyzer covers Go programs.
 
+## The system call filter of a Go program
+
+These two commands derive the `allowed_syscalls` entry of a Go program, here the reaper's:
+
+```
+(cd init && go-operations ./reaper) > reaper.list
+allowed-syscalls arm64 reaper.list
+```
+
+`allowed-syscalls` derives the entry from the list of `go-operations` and prints a JSON object whose one member is `allowed_syscalls`, a list of system call numbers. The `.list` file that `go-operations` printed holds each call under the name that the program's source gives it. The same two commands derive the entry of the connection limiter from `./connection-limiter` and the entry of the outbound proxy from `./outbound-proxy`.
+
 ## Reference cases
 
 `generator/reference/` holds, for each program, a confinement written by hand and tested on a running system. The generator's output for that program is compared with it.

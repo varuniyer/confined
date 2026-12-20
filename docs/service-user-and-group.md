@@ -6,14 +6,7 @@ The init binds the sockets of a service and of its helpers, places each process 
 
 Each connection limiter and each outbound proxy runs as ids of its own: a `limited_listen` table and a `private_network` table with a `proxy_port` each name a `user_id` and a `group_id`, which the helper takes as a service takes its own. The init refuses a helper's `user_id` that a service or another helper holds, so a service and each helper reach one another through their sockets alone. The Unix socket between a limiter and its service belongs to the limiter with mode 0600.
 
-Each helper runs under a system call filter: a `limited_listen` table and a `private_network` table with a `proxy_port` each name the `allowed_syscalls` of their helper, and the init refuses a configuration that leaves one out. `generator/init-system-calls/connection-limiter/` and `generator/init-system-calls/outbound-proxy/` hold the entry for each architecture, which the generator derives as it derives a service's:
-
-```
-(cd init && go-operations ./connection-limiter) > connection-limiter.list
-allowed-syscalls arm64 connection-limiter.list
-(cd init && go-operations ./outbound-proxy) > outbound-proxy.list
-allowed-syscalls arm64 outbound-proxy.list
-```
+Each helper runs under a system call filter: a `limited_listen` table and a `private_network` table with a `proxy_port` each name the `allowed_syscalls` of their helper, and the init refuses a configuration that leaves one out. The generator derives each helper's entry (see [The system call filter of a Go program](generator.md#the-system-call-filter-of-a-go-program)), and the repository holds it for each architecture (see [The system call lists of the init's commands](builds-and-releases.md#the-system-call-lists-of-the-inits-commands)).
 
 The two tables also take `connect_tcp_ports` and `bind_tcp_ports` for their helper.
 
