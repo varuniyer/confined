@@ -30,3 +30,12 @@ go-operations -never-called hashCommand . > server.list
 `generator/reference/` holds, for each program, a confinement written by hand and tested on a running system. The generator's output for that program is compared with it.
 
 - `generator/reference/wireguard-go/` holds the module and sandbox settings under which wireguard-go 0.0.20250522 created its interface, took a key, port, and peer from `wg`, completed a handshake, carried traffic, took an MTU change and a port change, and removed its socket on stop, with zero denials logged (Fedora 45, selinux-policy 45.33, enforcing, hidden denials shown, 2026-12-18).
+- `generator/reference/wireguard-go/arm64.list` and `arm64.json` hold what `go-operations` and `allowed-syscalls` print for wireguard-go 0.0.20250522, 111 system calls. wireguard-go ran as user 0 under that filter in the init on EC2, where a kernel WireGuard interface in a network namespace completed a handshake with it, answered 3 of 3 pings, carried a 20 MB download, and kept running for 60 seconds on its first start (m9g.medium, Fedora 45, kernel 7.3.9, enforcing, two boots, 2026-12-21).
+- `generator/reference/webdav/arm64.list` and `arm64.json` hold the same for hacdias's webdav v6.0.0, 95 system calls. The server ran as a user of its own under that filter and answered a PUT with 201, a GET with the file, a PROPFIND with 207, and a wrong password with 401, in four boots in the init on the same EC2 machine (2026-12-21).
+
+Both lists cover arm64, the one architecture they ran on. The commands that write them take the program's source at the named release:
+
+```
+(cd wireguard-go && GOARCH=arm64 go-operations .) > generator/reference/wireguard-go/arm64.list
+allowed-syscalls arm64 generator/reference/wireguard-go/arm64.list > generator/reference/wireguard-go/arm64.json
+```
