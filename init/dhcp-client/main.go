@@ -16,7 +16,7 @@ import (
 
 const (
 	discover, offer, request, acknowledge                  = 1, 2, 3, 5
-	optionMask, optionRouter, optionResolvers, optionMTU   = 1, 3, 6, 26
+	optionMask, optionRouter, optionResolvers, optionMaximumTransmissionUnit   = 1, 3, 6, 26
 	optionRequested, optionLease, optionType, optionServer = 50, 51, 53, 54
 	optionParameters, optionEnd                            = 55, 255
 )
@@ -36,11 +36,11 @@ func answerLease(packet, transaction []byte, hardware net.HardwareAddr, answer b
 	if header < 20 || total > len(packet) || header+8+240 > total {
 		return lease{}, false
 	}
-	udp := packet[header:total]
-	if binary.BigEndian.Uint16(udp[2:]) != 68 || int(binary.BigEndian.Uint16(udp[4:])) != len(udp) {
+	udpDatagram := packet[header:total]
+	if binary.BigEndian.Uint16(udpDatagram[2:]) != 68 || int(binary.BigEndian.Uint16(udpDatagram[4:])) != len(udpDatagram) {
 		return lease{}, false
 	}
-	received := udp[8:]
+	received := udpDatagram[8:]
 	if received[0] != 2 || string(received[4:8]) != string(transaction) || string(received[28:34]) != string(hardware) {
 		return lease{}, false
 	}
@@ -69,22 +69,22 @@ func answerLease(packet, transaction []byte, hardware net.HardwareAddr, answer b
 func exchange(socket int, to *syscall.SockaddrLinklayer, sent, answer byte, hardware net.HardwareAddr, requested, server net.IP) (lease, error) {
 	transaction := make([]byte, 4)
 	rand.Read(transaction)
-	bootp := make([]byte, 240)
-	bootp[0], bootp[1], bootp[2] = 1, 1, 6
-	copy(bootp[4:8], transaction)
-	copy(bootp[28:34], hardware)
-	copy(bootp[236:240], []byte{99, 130, 83, 99})
-	bootp = append(bootp, optionType, 1, sent)
+	dhcpMessage := make([]byte, 240)
+	dhcpMessage[0], dhcpMessage[1], dhcpMessage[2] = 1, 1, 6
+	copy(dhcpMessage[4:8], transaction)
+	copy(dhcpMessage[28:34], hardware)
+	copy(dhcpMessage[236:240], []byte{99, 130, 83, 99})
+	dhcpMessage = append(dhcpMessage, optionType, 1, sent)
 	if requested != nil {
-		bootp = append(append(bootp, optionRequested, 4), requested.To4()...)
+		dhcpMessage = append(append(dhcpMessage, optionRequested, 4), requested.To4()...)
 	}
 	if server != nil {
-		bootp = append(append(bootp, optionServer, 4), server.To4()...)
+		dhcpMessage = append(append(dhcpMessage, optionServer, 4), server.To4()...)
 	}
-	bootp = append(bootp, optionParameters, 4, optionMask, optionRouter, optionResolvers, optionMTU, optionEnd)
-	packet := make([]byte, 28, 28+len(bootp))
+	dhcpMessage = append(dhcpMessage, optionParameters, 4, optionMask, optionRouter, optionResolvers, optionMaximumTransmissionUnit, optionEnd)
+	packet := make([]byte, 28, 28+len(dhcpMessage))
 	packet[0], packet[8], packet[9] = 0x45, 64, syscall.IPPROTO_UDP
-	binary.BigEndian.PutUint16(packet[2:], uint16(28+len(bootp)))
+	binary.BigEndian.PutUint16(packet[2:], uint16(28+len(dhcpMessage)))
 	copy(packet[16:20], net.IPv4bcast.To4())
 	var sum uint32
 	for i := 0; i < 20; i += 2 {
@@ -96,8 +96,8 @@ func exchange(socket int, to *syscall.SockaddrLinklayer, sent, answer byte, hard
 	binary.BigEndian.PutUint16(packet[10:], ^uint16(sum))
 	binary.BigEndian.PutUint16(packet[20:], 68)
 	binary.BigEndian.PutUint16(packet[22:], 67)
-	binary.BigEndian.PutUint16(packet[24:], uint16(8+len(bootp)))
-	packet = append(packet, bootp...)
+	binary.BigEndian.PutUint16(packet[24:], uint16(8+len(dhcpMessage)))
+	packet = append(packet, dhcpMessage...)
 	buffer := make([]byte, 1500)
 	for wait := 2 * time.Second; wait <= 16*time.Second; wait *= 2 {
 		if err := syscall.Sendto(socket, packet, 0, to); err != nil {
@@ -118,7 +118,7 @@ func exchange(socket int, to *syscall.SockaddrLinklayer, sent, answer byte, hard
 	return lease{}, fmt.Errorf("no answer to DHCP message type %d", sent)
 }
 
-func ip(arguments ...string) error {
+func runIPCommand(arguments ...string) error {
 	output, err := exec.Command("/usr/sbin/ip", arguments...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("ip %s: %s", strings.Join(arguments, " "), strings.TrimSpace(string(output)))
@@ -137,7 +137,7 @@ func run(name string) error {
 	if err != nil || device == nil {
 		return fmt.Errorf("no Ethernet interface %q: %v", name, err)
 	}
-	if err := ip("link", "set", device.Name, "up"); err != nil {
+	if err := runIPCommand("link", "set", device.Name, "up"); err != nil {
 		return err
 	}
 	// A packet socket sends from an interface without an address and receives the answer that the server
@@ -157,41 +157,41 @@ func run(name string) error {
 	}
 	requested, server := offered.address, offered.server
 	for {
-		held, err := exchange(socket, to, request, acknowledge, device.HardwareAddr, requested, server)
+		acknowledgedLease, err := exchange(socket, to, request, acknowledge, device.HardwareAddr, requested, server)
 		if err != nil {
 			return err
 		}
-		mask, seconds := held.options[optionMask], held.options[optionLease]
+		mask, seconds := acknowledgedLease.options[optionMask], acknowledgedLease.options[optionLease]
 		if len(mask) != 4 || len(seconds) != 4 {
 			return fmt.Errorf("the lease lacks a subnet mask or a lease time")
 		}
 		prefix, _ := net.IPMask(mask).Size()
 		duration := binary.BigEndian.Uint32(seconds)
-		if err := ip("address", "replace", fmt.Sprintf("%s/%d", held.address, prefix), "dev", device.Name, "valid_lft", fmt.Sprint(duration), "preferred_lft", fmt.Sprint(duration)); err != nil {
+		if err := runIPCommand("address", "replace", fmt.Sprintf("%s/%d", acknowledgedLease.address, prefix), "dev", device.Name, "valid_lft", fmt.Sprint(duration), "preferred_lft", fmt.Sprint(duration)); err != nil {
 			return err
 		}
-		if mtu := held.options[optionMTU]; len(mtu) == 2 {
-			if err := ip("link", "set", device.Name, "mtu", fmt.Sprint(binary.BigEndian.Uint16(mtu))); err != nil {
+		if maximumTransmissionUnit := acknowledgedLease.options[optionMaximumTransmissionUnit]; len(maximumTransmissionUnit) == 2 {
+			if err := runIPCommand("link", "set", device.Name, "mtu", fmt.Sprint(binary.BigEndian.Uint16(maximumTransmissionUnit))); err != nil {
 				return err
 			}
 		}
-		if router := held.options[optionRouter]; len(router) >= 4 {
-			if err := ip("route", "replace", "default", "via", net.IP(router[:4]).String(), "dev", device.Name); err != nil {
+		if router := acknowledgedLease.options[optionRouter]; len(router) >= 4 {
+			if err := runIPCommand("route", "replace", "default", "via", net.IP(router[:4]).String(), "dev", device.Name); err != nil {
 				return err
 			}
 		}
 		var resolvers strings.Builder
-		for list := held.options[optionResolvers]; len(list) >= 4; list = list[4:] {
+		for list := acknowledgedLease.options[optionResolvers]; len(list) >= 4; list = list[4:] {
 			fmt.Fprintf(&resolvers, "nameserver %s\n", net.IP(list[:4]))
 		}
 		if err := os.WriteFile("/etc/resolv.conf", []byte(resolvers.String()), 0o644); err != nil {
 			return err
 		}
-		fmt.Printf("%s holds %s/%d from %s for %d seconds\n", device.Name, held.address, prefix, held.server, duration)
+		fmt.Printf("%s holds %s/%d from %s for %d seconds\n", device.Name, acknowledgedLease.address, prefix, acknowledgedLease.server, duration)
 		// The next request names the held address and leaves the server option out, so any server on the
 		// link may answer it.
 		time.Sleep(time.Duration(duration/2) * time.Second)
-		requested, server = held.address, nil
+		requested, server = acknowledgedLease.address, nil
 	}
 }
 

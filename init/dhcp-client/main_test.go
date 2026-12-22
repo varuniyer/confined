@@ -11,18 +11,18 @@ var transaction, hardware = []byte{1, 2, 3, 4}, net.HardwareAddr{2, 0, 0, 0, 0, 
 // answerPacket returns an offer of 192.0.2.7 from the server 192.0.2.1 behind an IPv4 header of 20 bytes
 // plus the added ones.
 func answerPacket(addedHeader int, options ...byte) []byte {
-	bootp := make([]byte, 240)
-	bootp[0] = 2
-	copy(bootp[4:8], transaction)
-	copy(bootp[16:20], []byte{192, 0, 2, 7})
-	copy(bootp[28:34], hardware)
-	bootp = append(bootp, options...)
+	dhcpMessage := make([]byte, 240)
+	dhcpMessage[0] = 2
+	copy(dhcpMessage[4:8], transaction)
+	copy(dhcpMessage[16:20], []byte{192, 0, 2, 7})
+	copy(dhcpMessage[28:34], hardware)
+	dhcpMessage = append(dhcpMessage, options...)
 	packet := make([]byte, 20+addedHeader+8)
 	packet[0], packet[9] = byte(0x40+(20+addedHeader)/4), 17
-	binary.BigEndian.PutUint16(packet[2:], uint16(len(packet)+len(bootp)))
+	binary.BigEndian.PutUint16(packet[2:], uint16(len(packet)+len(dhcpMessage)))
 	binary.BigEndian.PutUint16(packet[20+addedHeader+2:], 68)
-	binary.BigEndian.PutUint16(packet[20+addedHeader+4:], uint16(8+len(bootp)))
-	return append(packet, bootp...)
+	binary.BigEndian.PutUint16(packet[20+addedHeader+4:], uint16(8+len(dhcpMessage)))
+	return append(packet, dhcpMessage...)
 }
 
 func TestAnswerLease(t *testing.T) {
