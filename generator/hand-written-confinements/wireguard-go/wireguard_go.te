@@ -3,7 +3,7 @@ policy_module(wireguard_go, 1.0.0)
 type wireguard_go_t;
 type wireguard_go_exec_t;
 init_daemon_domain(wireguard_go_t, wireguard_go_exec_t)
-# sandbox.conf sets NoNewPrivileges, under which systemd enters a domain only with
+# service-restrictions.conf sets NoNewPrivileges, under which systemd enters a domain only with
 # nnp_transition.
 init_nnp_daemon_domain(wireguard_go_t)
 
