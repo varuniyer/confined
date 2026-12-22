@@ -59,11 +59,15 @@ type step struct {
 }
 
 // The launch image of the init applies a confinement to itself before it becomes the service. The system
-// calls are numbers of the machine's architecture, and a port list permits TCP on those ports alone.
+// calls are numbers of the machine's architecture. A port list permits TCP on those ports alone, and
+// any path list permits the files beneath the listed paths and the command alone.
 type confinement struct {
-	AllowedSyscalls *[]int `json:"allowed_syscalls"`
-	ConnectTCPPorts *[]int `json:"connect_tcp_ports"`
-	BindTCPPorts    *[]int `json:"bind_tcp_ports"`
+	AllowedSyscalls *[]int    `json:"allowed_syscalls"`
+	ConnectTCPPorts *[]int    `json:"connect_tcp_ports"`
+	BindTCPPorts    *[]int    `json:"bind_tcp_ports"`
+	ReadPaths       *[]string `json:"read_paths"`
+	WritePaths      *[]string `json:"write_paths"`
+	ExecutePaths    *[]string `json:"execute_paths"`
 }
 
 // ids name the user and the group that a process runs as, with its supplementary groups empty. Its
@@ -333,6 +337,9 @@ func (c configuration) refusal() error {
 	if drop := c.DropPrivileges; drop != nil && (drop.ConnectTCPPorts != nil || drop.BindTCPPorts != nil) {
 		return fmt.Errorf("drop_privileges: the table holds a TCP port list, and the reaper runs under empty ones")
 	}
+	if drop := c.DropPrivileges; drop != nil && (drop.ReadPaths != nil || drop.WritePaths != nil || drop.ExecutePaths != nil) {
+		return fmt.Errorf("drop_privileges: the table holds a path list, and the reaper reaches its own file alone")
+	}
 	// users names the holder of each user id that is taken. The services join it after their own loop,
 	// because two services can share a user, and each helper joins it at its own check.
 	users, serviceUsers := map[int]string{}, map[int]string{}
@@ -366,6 +373,15 @@ func (c configuration) refusal() error {
 				// The filter compares 32 bits, in which a number past them equals another call's.
 				if number < 0 || number > math.MaxInt32 {
 					return fmt.Errorf("%s: the system call number %d is outside 0 to %d", confined.name, number, math.MaxInt32)
+				}
+			}
+		}
+		for _, list := range []*[]string{confined.ReadPaths, confined.WritePaths, confined.ExecutePaths} {
+			if list != nil {
+				for _, path := range *list {
+					if !filepath.IsAbs(path) {
+						return fmt.Errorf("%s: the path %q is other than an absolute path", confined.name, path)
+					}
 				}
 			}
 		}
@@ -853,7 +869,8 @@ func launch(c launchSettings, command []string) error {
 	// the scopes. Scope 1 is LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET and scope 2 is LANDLOCK_SCOPE_SIGNAL, so
 	// the process connects to abstract sockets and sends signals inside its own domain alone.
 	handled := [3]uint64{2: 1 | 2}
-	if c.opensCommandAlone {
+	restrictsFiles := c.opensCommandAlone || c.ReadPaths != nil || c.WritePaths != nil || c.ExecutePaths != nil
+	if restrictsFiles {
 		// The 16 filesystem accesses of Landlock's version 6 are the bits from LANDLOCK_ACCESS_FS_EXECUTE on.
 		handled[0] = 1<<16 - 1
 	}
@@ -883,19 +900,50 @@ func launch(c launchSettings, command []string) error {
 	if errno != 0 {
 		return fmt.Errorf("landlock_create_ruleset: %w", errno)
 	}
-	if c.opensCommandAlone {
+	// permit adds a landlock_path_beneath_attr rule, which holds the accesses in 8 bytes and a descriptor in 4.
+	// Its type is LANDLOCK_RULE_PATH_BENEATH, and a rule on a file takes the accesses of a file alone.
+	permit := func(path string, access uint64) error {
 		// The flag 0x200000 is O_PATH, which opens a file that the process may execute and may not read.
-		commandFile, err := syscall.Open(command[0], 0x200000|syscall.O_CLOEXEC, 0)
+		file, err := syscall.Open(path, 0x200000|syscall.O_CLOEXEC, 0)
 		if err != nil {
-			return fmt.Errorf("%s: %w", command[0], err)
+			return fmt.Errorf("%s: %w", path, err)
 		}
-		// The rule is a landlock_path_beneath_attr, which holds LANDLOCK_ACCESS_FS_EXECUTE and
-		// LANDLOCK_ACCESS_FS_READ_FILE in 8 bytes and the descriptor in 4. Its type is LANDLOCK_RULE_PATH_BENEATH.
+		var status syscall.Stat_t
+		if err := syscall.Fstat(file, &status); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if status.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+			access &= 1 | 2 | 4 | 16384 | 32768
+		}
 		var rule [12]byte
-		binary.NativeEndian.PutUint64(rule[:], 1|4)
-		binary.NativeEndian.PutUint32(rule[8:], uint32(commandFile))
+		binary.NativeEndian.PutUint64(rule[:], access)
+		binary.NativeEndian.PutUint32(rule[8:], uint32(file))
 		if _, _, errno := syscall.Syscall6(445, ruleset, 1, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
-			return fmt.Errorf("landlock_add_rule: %w", errno)
+			return fmt.Errorf("%s: landlock_add_rule: %w", path, errno)
+		}
+		return nil
+	}
+	if restrictsFiles {
+		if err := permit(command[0], 1|4); err != nil {
+			return err
+		}
+	}
+	// Each list's accesses are LANDLOCK_ACCESS_FS bits: EXECUTE 1, WRITE_FILE 2, READ_FILE 4, READ_DIR 8, REMOVE_DIR
+	// 16, REMOVE_FILE 32, MAKE_DIR 128, MAKE_REG 256, MAKE_SOCK 512, MAKE_FIFO 1024, MAKE_SYM 4096, REFER 8192, TRUNCATE 16384.
+	for _, list := range []struct {
+		paths  *[]string
+		access uint64
+	}{
+		{c.ReadPaths, 4 | 8},
+		{c.WritePaths, 2 | 4 | 8 | 16 | 32 | 128 | 256 | 512 | 1024 | 4096 | 8192 | 16384},
+		{c.ExecutePaths, 1 | 4},
+	} {
+		if list.paths != nil {
+			for _, path := range *list.paths {
+				if err := permit(path, list.access); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	for _, rule := range rules {

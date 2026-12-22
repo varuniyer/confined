@@ -675,6 +675,22 @@ func TestLaunchRefusesAPortListWhereItCannotReadWhetherMPTCPIsOn(t *testing.T) {
 	}
 }
 
+func TestLaunchedProcessReachesTheListedPathsAlone(t *testing.T) {
+	read, write, other := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, directory := range []string{read, other} {
+		if err := os.WriteFile(directory+"/file", []byte("content\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := `for f in "$0/file" "$2/file"; do cat "$f" >/dev/null 2>&1 && echo read || echo refused; done
+for d in "$0" "$1"; do touch "$d/new" 2>/dev/null && echo wrote || echo refused; done`
+	settings := `{"read_paths": ["` + read + `", "/etc"], "write_paths": ["` + write + `", "/dev/null"], "execute_paths": ["/usr"]}`
+	output, err := exec.Command(os.Args[0], "launch", settings, "/bin/sh", "-c", script, read, write, other).CombinedOutput()
+	if expected := "read\nrefused\nrefused\nwrote\n"; err != nil || string(output) != expected {
+		t.Errorf("the launched shell printed %q %v in place of %q", output, err, expected)
+	}
+}
+
 func TestLaunchedProcessSignalsAndReachesAbstractSocketsInItsOwnDomainAlone(t *testing.T) {
 	// The harness shares the network namespace of the test, which holds the socket outside the domain.
 	suffix := strconv.Itoa(os.Getpid())
