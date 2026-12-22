@@ -1,7 +1,7 @@
 package main
 
 import (
-	"confined/init/connections"
+	"confined/init/connection-handling"
 	"io"
 	"net"
 	"os"
@@ -19,7 +19,7 @@ func TestMain(testSuite *testing.M) {
 		descriptors, _ := strconv.ParseUint(os.Args[2], 10, 64)
 		syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: descriptors, Max: descriptors})
 		milliseconds, _ := strconv.Atoi(os.Args[3])
-		connections.IdleTimeout = time.Duration(milliseconds) * time.Millisecond
+		connectionhandling.IdleTimeout = time.Duration(milliseconds) * time.Millisecond
 		os.Args = os.Args[3:]
 		main()
 	}
@@ -105,7 +105,7 @@ func TestLimiterGoesOnAfterItRanOutOfDescriptors(t *testing.T) {
 
 func TestLimiterClosesAConnectionBeyondTheMaximumOpenConnections(t *testing.T) {
 	address := startLimiter(t, "4096", "60000")
-	for range connections.MaximumOpenConnections {
+	for range connectionhandling.MaximumOpenConnections {
 		client, err := net.Dial("tcp4", address)
 		if err != nil {
 			t.Fatal(err)
@@ -115,7 +115,7 @@ func TestLimiterClosesAConnectionBeyondTheMaximumOpenConnections(t *testing.T) {
 	// The limiter counts a connection once it accepted it, which follows the client's connect.
 	time.Sleep(500 * time.Millisecond)
 	if joinsToService(address) {
-		t.Errorf("the limiter joined a connection beyond %d open ones", connections.MaximumOpenConnections)
+		t.Errorf("the limiter joined a connection beyond %d open ones", connectionhandling.MaximumOpenConnections)
 	}
 }
 

@@ -4,7 +4,7 @@
 package main
 
 import (
-	"confined/init/connections"
+	"confined/init/connection-handling"
 	"fmt"
 	"net"
 	"net/netip"
@@ -49,7 +49,7 @@ func main() {
 	var lock sync.Mutex
 	sources := map[netip.Addr]*source{}
 	for {
-		accepted, ended := connections.Accept(listener, "connection-limiter")
+		accepted, ended := connectionhandling.Accept(listener, "connection-limiter")
 		remote := accepted.RemoteAddr().(*net.TCPAddr).AddrPort()
 		address := remote.Addr().Unmap()
 		admitted := false
@@ -111,7 +111,7 @@ func main() {
 				local := accepted.LocalAddr().(*net.TCPAddr).AddrPort()
 				fmt.Fprintf(service, "PROXY TCP4 %s %s %d %d\r\n", address, local.Addr().Unmap(), remote.Port(), local.Port())
 			}
-			connections.Join(accepted, service)
+			connectionhandling.Join(accepted, service)
 		}()
 	}
 }

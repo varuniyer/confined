@@ -1,6 +1,6 @@
-// Package connections holds what the connection limiter and the outbound proxy share: how each accepts
+// Package connectionhandling holds what the connection limiter and the outbound proxy share: how each accepts
 // a connection, how many connections each holds open, and how each joins two connections.
-package connections
+package connectionhandling
 
 import (
 	"errors"

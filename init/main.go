@@ -3,7 +3,7 @@
 package main
 
 import (
-	"confined/init/relay"
+	"confined/init/log-copier"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -555,13 +555,13 @@ var swapLimitAbsent sync.Once
 
 // waitStatusChannels holds, for each child that a caller waits for, the channel that receives its wait status.
 // childrenThatEndInitWhenExited names each child that the reaper watches. outputs names each pipe that a
-// child writes and a relay copies to the log. waitStatusChannelsLock guards the three maps.
+// child writes and a log copier copies to the log. waitStatusChannelsLock guards the three maps.
 var (
 	waitStatusChannelsLock        sync.Mutex
 	waitStatusChannels            = map[int]chan syscall.WaitStatus{}
 	childrenThatEndInitWhenExited = map[int]string{}
 	outputs                       = map[*os.File]string{}
-	relays                        sync.WaitGroup
+	logCopiers                    sync.WaitGroup
 	logLock                       sync.Mutex
 	// The standard error that PID 1 inherits stops reaching the console in the real root of an SELinux
 	// system, so each image of the init opens the console itself.
@@ -595,9 +595,9 @@ func reap() {
 	}
 }
 
-// The channel that start returns receives the child's wait status once the relay has logged every line of
+// The channel that start returns receives the child's wait status once the log copier has logged every line of
 // the child's output. It receives the status a second after the child ended while a process still holds
-// the output's pipe open, and the relay goes on logging until the init's next image.
+// the output's pipe open, and the log copier goes on logging until the init's next image.
 func start(name string, command, environment []string, files []*os.File, cgroup *string, limits map[string]string, endsInitWhenExited bool) (int, chan syscall.WaitStatus, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -626,7 +626,7 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		// System V objects and POSIX message queues live in the interprocess communication namespace, which ends with its last process.
 		child.SysProcAttr.Cloneflags = syscall.CLONE_NEWIPC
 	}
-	ended, relayed, done := make(chan syscall.WaitStatus, 1), make(chan struct{}), make(chan syscall.WaitStatus, 1)
+	ended, copyEnded, done := make(chan syscall.WaitStatus, 1), make(chan struct{}), make(chan syscall.WaitStatus, 1)
 	waitStatusChannelsLock.Lock()
 	// The child starts in the init's cgroup, which its launch image leaves for the cgroup of its settings.
 	err = child.Start()
@@ -647,12 +647,12 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		reader.Close()
 		return 0, nil, err
 	}
-	relays.Add(1)
+	logCopiers.Add(1)
 	go func() {
 		// A step is the one child without a cgroup.
-		relay.Lines(reader, name, cgroup != nil, logLine)
-		close(relayed)
-		relays.Done()
+		logcopier.Lines(reader, name, cgroup != nil, logLine)
+		close(copyEnded)
+		logCopiers.Done()
 		waitStatusChannelsLock.Lock()
 		delete(outputs, reader)
 		waitStatusChannelsLock.Unlock()
@@ -661,7 +661,7 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 	go func() {
 		status := <-ended
 		select {
-		case <-relayed:
+		case <-copyEnded:
 		case <-time.After(time.Second):
 		}
 		done <- status
@@ -1581,11 +1581,11 @@ func main() {
 	}
 	// reap waits under this lock, which stays held, so the reaper receives each child that ends from here on.
 	waitStatusChannelsLock.Lock()
-	// The expired deadline ends each relay after the lines it has read, and the reaper reads the rest.
+	// The expired deadline ends each log copier after the lines it has read, and the reaper reads the rest.
 	for output := range outputs {
 		output.SetReadDeadline(time.Now())
 	}
-	relays.Wait()
+	logCopiers.Wait()
 	own, err := os.Executable()
 	command := []string{filepath.Join(filepath.Dir(own), "reaper")}
 	for pid, name := range childrenThatEndInitWhenExited {

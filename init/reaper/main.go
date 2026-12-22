@@ -4,7 +4,7 @@
 package main
 
 import (
-	"confined/init/relay"
+	"confined/init/log-copier"
 	"fmt"
 	"os"
 	"strconv"
@@ -22,8 +22,8 @@ func main() {
 		logLock.Unlock()
 	}
 	childrenThatEndInitWhenExited := map[int]string{}
-	// relayed holds, for each name, a channel that closes at the end of each output of that name.
-	relayed := map[string][]chan struct{}{}
+	// copyEnds holds, for each name, a channel that closes at the end of each output of that name.
+	copyEnds := map[string][]chan struct{}{}
 	for _, argument := range os.Args[1:] {
 		kind, numberAndName, _ := strings.Cut(argument, ":")
 		text, name, _ := strings.Cut(numberAndName, ":")
@@ -33,9 +33,9 @@ func main() {
 			childrenThatEndInitWhenExited[argumentNumber] = name
 		case err == nil && kind == "output":
 			ended := make(chan struct{})
-			relayed[name] = append(relayed[name], ended)
+			copyEnds[name] = append(copyEnds[name], ended)
 			go func() {
-				relay.Lines(os.NewFile(uintptr(argumentNumber), name), name, true, logLine)
+				logcopier.Lines(os.NewFile(uintptr(argumentNumber), name), name, true, logLine)
 				close(ended)
 			}()
 		default:
@@ -58,7 +58,7 @@ func main() {
 			// still runs can hold an output of this name open.
 			bound := time.After(time.Second)
 		outputs:
-			for _, ended := range relayed[name] {
+			for _, ended := range copyEnds[name] {
 				select {
 				case <-ended:
 				case <-bound:

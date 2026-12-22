@@ -5,7 +5,7 @@ package main
 
 import (
 	"bufio"
-	"confined/init/connections"
+	"confined/init/connection-handling"
 	"context"
 	"fmt"
 	"io"
@@ -30,7 +30,7 @@ func main() {
 		os.Exit(2)
 	}
 	for {
-		accepted, ended := connections.Accept(listener, "outbound-proxy")
+		accepted, ended := connectionhandling.Accept(listener, "outbound-proxy")
 		go func() {
 			defer ended()
 			defer accepted.Close()
@@ -74,7 +74,7 @@ func main() {
 			// The bytes that arrived after the request belong to the destination.
 			bytesAfterRequest, _ := buffered.Peek(buffered.Buffered())
 			destination.Write(bytesAfterRequest)
-			connections.Join(accepted, destination)
+			connectionhandling.Join(accepted, destination)
 		}()
 	}
 }

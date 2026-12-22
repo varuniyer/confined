@@ -1,5 +1,5 @@
-// Package relay copies the output of a child to the log, line by line, for the init and the reaper.
-package relay
+// Package logcopier copies the output of a child to the log, line by line, for the init and the reaper.
+package logcopier
 
 import (
 	"bufio"
