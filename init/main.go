@@ -120,6 +120,7 @@ type launchSettings struct {
 	Capabilities *[]string `json:"capabilities"`
 	confinement
 	NetworkNamespaceDescriptor *int `json:"network_namespace_descriptor"`
+	OutsideDomains             bool `json:"outside_domains"`
 	opensCommandAlone          bool
 }
 
@@ -165,6 +166,7 @@ type service struct {
 	confinement
 	SELinuxContext *string         `json:"selinux_context"`
 	PrivateNetwork *privateNetwork `json:"private_network"`
+	OutsideDomains bool            `json:"outside_domains"`
 }
 
 // A kernelSetting is a sysctl and the value that the init writes to it. With highestAccepted, the value
@@ -478,6 +480,9 @@ func (c configuration) refusal() error {
 		}
 		if (s.UserID != nil || s.GroupID != nil) && !s.ids.named() {
 			return fmt.Errorf("%s: a service names a user_id and a group_id greater than 0 together", s.Name)
+		}
+		if s.OutsideDomains && (s.ids != (ids{}) || s.Capabilities != nil || s.confinement != (confinement{}) || s.PrivateNetwork != nil) {
+			return fmt.Errorf("%s: outside_domains is for a service of user 0 without ids, capabilities, confinement settings, and private_network", s.Name)
 		}
 		for _, directory := range s.OwnedDirectories {
 			if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory || directory == "/" {
@@ -864,6 +869,10 @@ func launch(c launchSettings, command []string) error {
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 {
 			return errno
 		}
+	}
+	// A service outside every domain has no port, path, or system call list left to apply.
+	if c.OutsideDomains {
+		return syscall.Exec(command[0], command, os.Environ())
 	}
 	// The ruleset's three words are the handled filesystem accesses, the handled network accesses, and
 	// the scopes. Scope 1 is LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET and scope 2 is LANDLOCK_SCOPE_SIGNAL, so
@@ -1344,8 +1353,8 @@ func supervise(s service, started chan<- error) {
 				if path, err := exec.LookPath(command[0]); err == nil {
 					command[0] = path
 				}
-				// Every service starts through the launch image, which makes the service's Landlock domain.
-				command, files = throughLaunch(command, files, launchSettings{ids: s.ids, Capabilities: s.Capabilities, confinement: s.confinement}, networkNamespace, cgroup)
+				// Every service starts through the launch image, which makes its Landlock domain unless it is outside_domains.
+				command, files = throughLaunch(command, files, launchSettings{ids: s.ids, Capabilities: s.Capabilities, confinement: s.confinement, OutsideDomains: s.OutsideDomains}, networkNamespace, cgroup)
 			} else {
 				for _, release := range slices.Backward(releases) {
 					release()

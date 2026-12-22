@@ -66,12 +66,12 @@ func main() {
 	// order the packages come, and requestNames maps every other constant of golang.org/x/sys/unix, among
 	// which the ioctl requests are, to its names.
 	systemCallNames, requestNames := map[int64]string{}, map[int64][]string{}
-	for _, ssaPackage := range program.AllPackages() {
-		path := ssaPackage.Pkg.Path()
+	for _, staticSingleAssignmentPackage := range program.AllPackages() {
+		path := staticSingleAssignmentPackage.Pkg.Path()
 		if path != "syscall" && path != "golang.org/x/sys/unix" {
 			continue
 		}
-		scope := ssaPackage.Pkg.Scope()
+		scope := staticSingleAssignmentPackage.Pkg.Scope()
 		for _, name := range scope.Names() {
 			declared, isConstant := scope.Lookup(name).(*types.Const)
 			if !isConstant || declared.Val().Kind() != constant.Int {
@@ -82,7 +82,7 @@ func main() {
 				continue
 			}
 			if strings.HasPrefix(name, "SYS_") {
-				if kept, named := systemCallNames[value]; !named || name < kept {
+				if existingName, named := systemCallNames[value]; !named || name < existingName {
 					systemCallNames[value] = name
 				}
 			} else if path == "golang.org/x/sys/unix" {
@@ -114,14 +114,14 @@ func main() {
 				// Each of these functions takes the system call's number as its first argument.
 				switch callee.Name() {
 				case "Syscall", "Syscall6", "RawSyscall", "RawSyscall6", "SyscallNoError", "RawSyscallNoError", "rawSyscallNoError", "rawVforkSyscall", "AllThreadsSyscall", "AllThreadsSyscall6":
-					number, isConstant := arguments[0].(*ssa.Const)
+					systemCallNumber, isConstant := arguments[0].(*ssa.Const)
 					if !isConstant {
 						unresolved["system call in "+function.String()] = true
 						continue
 					}
-					name, known := systemCallNames[number.Int64()]
+					name, known := systemCallNames[systemCallNumber.Int64()]
 					if !known {
-						name = fmt.Sprint(number.Int64())
+						name = fmt.Sprint(systemCallNumber.Int64())
 					}
 					systemCalls[name] = true
 					if name == "SYS_IOCTL" && len(arguments) > 2 {
@@ -145,8 +145,8 @@ func main() {
 			for _, line := range strings.Split(string(content), "\n") {
 				if fields := strings.Fields(line); len(fields) == 3 && fields[0] == "#define" && strings.HasPrefix(fields[1], "SYS_") {
 					name := fields[2]
-					if number, err := strconv.ParseInt(fields[2], 10, 64); err == nil && systemCallNames[number] != "" {
-						name = systemCallNames[number]
+					if systemCallNumber, err := strconv.ParseInt(fields[2], 10, 64); err == nil && systemCallNames[systemCallNumber] != "" {
+						name = systemCallNames[systemCallNumber]
 					}
 					systemCalls[name] = true
 				}

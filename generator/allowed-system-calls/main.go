@@ -19,7 +19,7 @@ import (
 )
 
 func run(architecture string, listPaths []string) error {
-	architectureNumbers, known := numbers[architecture]
+	architectureNumbers, known := systemCallNumbersByName[architecture]
 	if !known {
 		return fmt.Errorf("numbers.go holds no architecture named %s", architecture)
 	}
@@ -29,14 +29,14 @@ func run(architecture string, listPaths []string) error {
 	weakFunctions := map[string]bool{}
 	allowed := map[int64]bool{}
 	add := func(path, numberOrName string) error {
-		number, known := architectureNumbers[strings.ToLower(strings.TrimPrefix(numberOrName, "SYS_"))]
+		systemCallNumber, known := architectureNumbers[strings.ToLower(strings.TrimPrefix(numberOrName, "SYS_"))]
 		if parsed, err := strconv.ParseInt(numberOrName, 10, 32); err == nil {
-			number, known = parsed, true
+			systemCallNumber, known = parsed, true
 		}
 		if !known {
 			return fmt.Errorf("%s: %s has no system call named %s", path, architecture, numberOrName)
 		}
-		allowed[number] = true
+		allowed[systemCallNumber] = true
 		return nil
 	}
 	for _, path := range listPaths {
@@ -70,7 +70,7 @@ func run(architecture string, listPaths []string) error {
 		}
 	}
 	for function := range weakFunctions {
-		if _, tabled := rows[function]; tabled {
+		if _, hasRow := rows[function]; hasRow {
 			libcFunctions[function] = "a weak line"
 		}
 	}
@@ -81,17 +81,17 @@ func run(architecture string, listPaths []string) error {
 	for pending := libcFunctions; len(pending) > 0; {
 		next := map[string]string{}
 		for function, path := range pending {
-			row, tabled := rows[function]
-			if !tabled {
+			row, hasRow := rows[function]
+			if !hasRow {
 				return fmt.Errorf("%s: the libc function %s needs a row in a table", path, function)
 			}
 			for _, field := range row {
-				if needed, isNeed := strings.CutPrefix(field, "needs:"); isNeed {
+				if needed, hasNeedsPrefix := strings.CutPrefix(field, "needs:"); hasNeedsPrefix {
 					if _, seen := libcFunctions[needed]; !seen {
 						next[needed] = "the row of " + function
 					}
 				} else if weak, isWeak := strings.CutPrefix(field, "weak:"); isWeak {
-					if _, tabled := rows[weak]; tabled && libcFunctions[weak] == "" {
+					if _, hasRow := rows[weak]; hasRow && libcFunctions[weak] == "" {
 						next[weak] = "the row of " + function
 					}
 				} else if field == "unresolved" {
@@ -110,8 +110,8 @@ func run(architecture string, listPaths []string) error {
 		return fmt.Errorf("the lists hold no system call")
 	}
 	sorted := make([]int64, 0, len(allowed))
-	for number := range allowed {
-		sorted = append(sorted, number)
+	for systemCallNumber := range allowed {
+		sorted = append(sorted, systemCallNumber)
 	}
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
 	// The object holds the one member that the init reads, so a configuration takes it as it is.

@@ -151,7 +151,7 @@ func scan(into *body, name, line string) {
 	arguments = append(arguments, strings.TrimSpace(match[3][start:]))
 	// Each input constraint takes the argument at its position, and outputs and clobbers take none.
 	position := 0
-	var number *string
+	var systemCallNumber *string
 	for _, constraint := range strings.Split(match[2], ",") {
 		if strings.HasPrefix(constraint, "=") || strings.HasPrefix(constraint, "~") {
 			continue
@@ -159,15 +159,15 @@ func scan(into *body, name, line string) {
 		if (constraint == "{x8}" || constraint == "{ax}" || constraint == "{rax}") && position < len(arguments) {
 			if value := integer.FindStringSubmatch(arguments[position]); value != nil {
 				constant := value[1] + value[2]
-				number = &constant
+				systemCallNumber = &constant
 			}
 		}
 		position++
 	}
-	if number == nil {
+	if systemCallNumber == nil {
 		into.operations = append(into.operations, "unresolved system call in "+name)
 	} else {
-		into.operations = append(into.operations, "syscall "+*number)
+		into.operations = append(into.operations, "syscall "+*systemCallNumber)
 	}
 }
 

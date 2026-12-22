@@ -2,7 +2,7 @@
 
 package main
 
-var numbers = map[string]map[string]int64{
+var systemCallNumbersByName = map[string]map[string]int64{
 	"amd64": {
 		"accept":                  43,
 		"accept4":                 288,

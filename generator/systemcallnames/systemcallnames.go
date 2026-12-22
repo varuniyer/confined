@@ -32,11 +32,11 @@ func Numbers(architecture string) (map[string]map[string]int64, error) {
 			if !isSystemCall || !isConstant {
 				continue
 			}
-			number, exact := constant.Int64Val(declared.Val())
+			systemCallNumber, exact := constant.Int64Val(declared.Val())
 			if !exact {
 				return nil, fmt.Errorf("%s.%s of %s is no int64", loadedPackage.PkgPath, constantName, architecture)
 			}
-			packageNumbers[loadedPackage.PkgPath][strings.ToLower(name)] = number
+			packageNumbers[loadedPackage.PkgPath][strings.ToLower(name)] = systemCallNumber
 		}
 	}
 	return packageNumbers, nil

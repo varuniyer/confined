@@ -51,12 +51,12 @@ func allowedSystemCalls(t *testing.T, commands, architecture string, arguments .
 func TestSyncFileRangeReachesTheFilter(t *testing.T) {
 	commands := buildCommands(t)
 	for _, program := range []string{"./testdata/sync-file-range-system-call", "./testdata/sync-file-range-unix"} {
-		for architecture, number := range map[string]int64{"arm64": 84, "amd64": 277} {
+		for architecture, systemCallNumber := range map[string]int64{"arm64": 84, "amd64": 277} {
 			t.Run(program+" "+architecture, func(t *testing.T) {
 				// Each run of go-system-calls is a new process, whose maps take a new order.
 				for run := 0; run < 3; run++ {
-					if allowed := allowedSystemCalls(t, commands, architecture, program); !slices.Contains(allowed, number) {
-						t.Fatalf("the filter lacks %d: %v", number, allowed)
+					if allowed := allowedSystemCalls(t, commands, architecture, program); !slices.Contains(allowed, systemCallNumber) {
+						t.Fatalf("the filter lacks %d: %v", systemCallNumber, allowed)
 					}
 				}
 			})
@@ -67,13 +67,13 @@ func TestSyncFileRangeReachesTheFilter(t *testing.T) {
 // The numbers are the kernel's: getppid is 173 in arm64's table and 110 in amd64's.
 func TestANeverCalledFunctionsSystemCallStaysOutOfTheFilter(t *testing.T) {
 	commands := buildCommands(t)
-	for architecture, numbers := range map[string]struct{ syncFileRange, getppid int64 }{"arm64": {84, 173}, "amd64": {277, 110}} {
+	for architecture, expectedNumbers := range map[string]struct{ syncFileRange, getppid int64 }{"arm64": {84, 173}, "amd64": {277, 110}} {
 		t.Run(architecture, func(t *testing.T) {
-			if allowed := allowedSystemCalls(t, commands, architecture, "./testdata/two-commands"); !slices.Contains(allowed, numbers.syncFileRange) || !slices.Contains(allowed, numbers.getppid) {
-				t.Fatalf("the filter of every run lacks %d or %d: %v", numbers.syncFileRange, numbers.getppid, allowed)
+			if allowed := allowedSystemCalls(t, commands, architecture, "./testdata/two-commands"); !slices.Contains(allowed, expectedNumbers.syncFileRange) || !slices.Contains(allowed, expectedNumbers.getppid) {
+				t.Fatalf("the filter of every run lacks %d or %d: %v", expectedNumbers.syncFileRange, expectedNumbers.getppid, allowed)
 			}
-			if allowed := allowedSystemCalls(t, commands, architecture, "-never-called", "syncCommand", "./testdata/two-commands"); slices.Contains(allowed, numbers.syncFileRange) || !slices.Contains(allowed, numbers.getppid) {
-				t.Fatalf("the filter of the runs without syncCommand holds %d or lacks %d: %v", numbers.syncFileRange, numbers.getppid, allowed)
+			if allowed := allowedSystemCalls(t, commands, architecture, "-never-called", "syncCommand", "./testdata/two-commands"); slices.Contains(allowed, expectedNumbers.syncFileRange) || !slices.Contains(allowed, expectedNumbers.getppid) {
+				t.Fatalf("the filter of the runs without syncCommand holds %d or lacks %d: %v", expectedNumbers.syncFileRange, expectedNumbers.getppid, allowed)
 			}
 		})
 	}
