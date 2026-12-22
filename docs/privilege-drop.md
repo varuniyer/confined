@@ -1,17 +1,17 @@
 # An init that drops its privileges
 
-With a `drop_privileges` table in its configuration, PID 1 holds privileges only while it sets the machine up. It performs the steps and starts every service once, each with its sockets, network namespace, cgroup, helpers, and confinement (see [A service's settings](service-settings.md)). It then takes the `user_id` and `group_id` that the table names, as a service takes its own (see [A service's user and group](service-user-and-group.md)). It sets no-new-privileges and applies to itself the confinement that the table holds. It executes the reaper in its place, so the memory that held the configuration is gone. From then on PID 1 reaps children and copies the services' output to the console.
+With a `drop_privileges` table in its configuration, PID 1 holds privileges only while it sets the machine up. It performs the steps and starts every service once, each with its sockets, network namespace, cgroup, helpers, and confinement (see [A service's settings](service-settings.md)). It then takes the `user_number` and `group_number` that the table names, as a service takes its own (see [A service's user and group](service-user-and-group.md)). It sets no-new-privileges and applies to itself the confinement that the table holds. It executes the reaper in its place, so the memory that held the configuration is gone. From then on PID 1 reaps children and copies the services' output to the console.
 
 Once PID 1 holds no capability, the kernel restarts the machine when the reaper ends. When a service with `restart`, a connection limiter, or an outbound proxy ends, the reaper ends, the kernel panics because PID 1 ended, and `panic=10` on the kernel command line restarts the machine ten seconds later. A start that fails restarts the machine too, and the init refuses a service with `every_seconds`. Work that needs a privilege after the start runs as a service of its own, which holds that privilege from its start.
 
-Give the table's `user_id` to the reaper alone, because a process that runs as the same user can trace the reaper and send it signals. The init refuses a service or a helper that names that `user_id`.
+Give the table's `user_number` to the reaper alone, because a process that runs as the same user can trace the reaper and send it signals. The init refuses a service or a helper that names that `user_number`.
 
 The generator derives the reaper's `allowed_system_calls` entry (see [The system call filter of a Go program](generator.md#the-system-call-filter-of-a-go-program)), and the repository holds it for each architecture (see [The system call lists of the init's commands](builds-and-releases.md#the-system-call-lists-of-the-inits-commands)). The table takes that member beside its ids:
 
 ```
 "drop_privileges": {
-  "user_id": 990,
-  "group_id": 990,
+  "user_number": 990,
+  "group_number": 990,
   "allowed_system_calls": [17, 19, 20]
 }
 ```

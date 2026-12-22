@@ -27,10 +27,10 @@ import (
 )
 
 type filesystem struct {
-	Target  string   `json:"target"`
-	Type    string   `json:"type"`
-	Flags   []string `json:"flags"`
-	Options string   `json:"options"`
+	Target       string   `json:"target"`
+	Filesystem   string   `json:"filesystem"`
+	MountFlags   []string `json:"mount_flags"`
+	MountOptions string   `json:"mount_options"`
 }
 
 type mountStep struct {
@@ -39,23 +39,23 @@ type mountStep struct {
 }
 
 type partitionStep struct {
-	GPTName string `json:"gpt_name"`
+	PartitionTableName string `json:"partition_table_name"`
 	filesystem
 }
 
 type switchRootStep struct {
-	Target string `json:"target"`
-	Init   string `json:"init"`
+	Target  string `json:"target"`
+	NewInit string `json:"new_init"`
 }
 
 // A step sets exactly one of its actions.
 type step struct {
-	Mount      *mountStep      `json:"mount"`
-	Partition  *partitionStep  `json:"partition"`
-	Run        []string        `json:"run"`
-	Reexec     bool            `json:"reexec"`
-	SwitchRoot *switchRootStep `json:"switch_root"`
-	Seconds    *int            `json:"seconds"`
+	Mount          *mountStep      `json:"mount"`
+	Partition      *partitionStep  `json:"partition"`
+	RunCommand     []string        `json:"run_command"`
+	ExecuteAgain   bool            `json:"execute_again"`
+	SwitchRoot     *switchRootStep `json:"switch_root"`
+	TimeoutSeconds *int            `json:"timeout_seconds"`
 }
 
 // The launch image of the init applies a confinement to itself before it becomes the service. The system
@@ -73,13 +73,13 @@ type confinement struct {
 // ids name the user and the group that a process runs as, with its supplementary groups empty. Its
 // capability sets are empty too, unless its service lists capabilities.
 type ids struct {
-	UserID  *int `json:"user_id"`
-	GroupID *int `json:"group_id"`
+	UserNumber  *int `json:"user_number"`
+	GroupNumber *int `json:"group_number"`
 }
 
 // named reports whether the ids name both a user and a group greater than 0.
 func (i ids) named() bool {
-	return i.UserID != nil && i.GroupID != nil && *i.UserID > 0 && *i.GroupID > 0
+	return i.UserNumber != nil && i.GroupNumber != nil && *i.UserNumber > 0 && *i.GroupNumber > 0
 }
 
 // capabilityNames holds each capability at the index that is its number in the kernel.
@@ -101,14 +101,14 @@ func limitsCapabilities(i ids, capabilities *[]string) (kept uint64, limits bool
 			kept |= 1 << slices.Index(capabilityNames, name)
 		}
 	}
-	return kept, i.UserID != nil || capabilities != nil
+	return kept, i.UserNumber != nil || capabilities != nil
 }
 
 // setsNoNewPrivileges reports whether the launch image sets no-new-privileges on a process with these
 // settings. A process without any of them keeps the capabilities of user 0, and an exec of it still
 // enters the SELinux domain or takes the file capabilities that its policy and its file name.
 func setsNoNewPrivileges(i ids, capabilities *[]string, c confinement, joinsPrivateNetwork bool) bool {
-	return i.UserID != nil || capabilities != nil || c != (confinement{}) || joinsPrivateNetwork
+	return i.UserNumber != nil || capabilities != nil || c != (confinement{}) || joinsPrivateNetwork
 }
 
 // launchSettings is what the init passes to its launch image: the cgroup to enter, the ids and
@@ -295,7 +295,7 @@ func (s step) actions() []string {
 	for _, action := range []struct {
 		name string
 		set  bool
-	}{{"mount", s.Mount != nil}, {"partition", s.Partition != nil}, {"run", len(s.Run) > 0}, {"reexec", s.Reexec}, {"switch_root", s.SwitchRoot != nil}} {
+	}{{"mount", s.Mount != nil}, {"partition", s.Partition != nil}, {"run_command", len(s.RunCommand) > 0}, {"execute_again", s.ExecuteAgain}, {"switch_root", s.SwitchRoot != nil}} {
 		if action.set {
 			set = append(set, action.name)
 		}
@@ -317,15 +317,15 @@ func (c configuration) refusal() error {
 		if set := s.actions(); len(set) != 1 {
 			return fmt.Errorf("step %d sets the actions %v, and a step sets exactly one", index, set)
 		}
-		if s.Seconds != nil && *s.Seconds < 1 {
-			return fmt.Errorf("step %d: seconds is 1 or more", index)
+		if s.TimeoutSeconds != nil && *s.TimeoutSeconds < 1 {
+			return fmt.Errorf("step %d: timeout_seconds is 1 or more", index)
 		}
 		var flags []string
 		if s.Mount != nil {
-			flags = s.Mount.Flags
+			flags = s.Mount.MountFlags
 		}
 		if s.Partition != nil {
-			flags = s.Partition.Flags
+			flags = s.Partition.MountFlags
 		}
 		for _, flag := range flags {
 			if _, known := mountFlags[flag]; !known {
@@ -334,7 +334,7 @@ func (c configuration) refusal() error {
 		}
 	}
 	if drop := c.DropPrivileges; drop != nil && !drop.ids.named() {
-		return fmt.Errorf("drop_privileges needs a user_id and a group_id greater than 0")
+		return fmt.Errorf("drop_privileges needs a user_number and a group_number greater than 0")
 	}
 	if drop := c.DropPrivileges; drop != nil && (drop.ConnectTCPPorts != nil || drop.BindTCPPorts != nil) {
 		return fmt.Errorf("drop_privileges: the table holds a TCP port list, and the reaper runs under empty ones")
@@ -342,11 +342,11 @@ func (c configuration) refusal() error {
 	if drop := c.DropPrivileges; drop != nil && (drop.ReadPaths != nil || drop.WritePaths != nil || drop.ExecutePaths != nil) {
 		return fmt.Errorf("drop_privileges: the table holds a path list, and the reaper reaches its own file alone")
 	}
-	// users names the holder of each user id that is taken. The services join it after their own loop,
+	// users names the holder of each user_number that is taken. The services join it after their own loop,
 	// because two services can share a user, and each helper joins it at its own check.
 	users, serviceUsers := map[int]string{}, map[int]string{}
 	if c.DropPrivileges != nil {
-		users[*c.DropPrivileges.UserID] = "the reaper"
+		users[*c.DropPrivileges.UserNumber] = "the reaper"
 	}
 	type namedConfinement struct {
 		name string
@@ -478,8 +478,8 @@ func (c configuration) refusal() error {
 		if c.DropPrivileges != nil && s.EverySeconds != nil {
 			return fmt.Errorf("%s: every_seconds needs an init that keeps its privileges", s.Name)
 		}
-		if (s.UserID != nil || s.GroupID != nil) && !s.ids.named() {
-			return fmt.Errorf("%s: a service names a user_id and a group_id greater than 0 together", s.Name)
+		if (s.UserNumber != nil || s.GroupNumber != nil) && !s.ids.named() {
+			return fmt.Errorf("%s: a service names a user_number and a group_number greater than 0 together", s.Name)
 		}
 		if s.OutsideDomains && (s.ids != (ids{}) || s.Capabilities != nil || s.confinement != (confinement{}) || s.PrivateNetwork != nil) {
 			return fmt.Errorf("%s: outside_domains is for a service of user 0 without ids, capabilities, confinement settings, and private_network", s.Name)
@@ -496,14 +496,14 @@ func (c configuration) refusal() error {
 				}
 			}
 		}
-		if s.UserID == nil && len(s.OwnedDirectories) > 0 {
-			return fmt.Errorf("%s: owned_directories needs a user_id and a group_id", s.Name)
+		if s.UserNumber == nil && len(s.OwnedDirectories) > 0 {
+			return fmt.Errorf("%s: owned_directories needs a user_number and a group_number", s.Name)
 		}
-		if s.UserID != nil {
-			if holder, held := users[*s.UserID]; held {
-				return fmt.Errorf("%s: user_id %d belongs to %s", s.Name, *s.UserID, holder)
+		if s.UserNumber != nil {
+			if holder, held := users[*s.UserNumber]; held {
+				return fmt.Errorf("%s: user_number %d belongs to %s", s.Name, *s.UserNumber, holder)
 			}
-			serviceUsers[*s.UserID] = "the service " + s.Name
+			serviceUsers[*s.UserNumber] = "the service " + s.Name
 		}
 	}
 	for user, holder := range serviceUsers {
@@ -527,15 +527,15 @@ func (c configuration) refusal() error {
 		}
 		for _, helper := range helpers {
 			if !helper.named() {
-				return fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names a user_id and a group_id greater than 0", s.Name)
+				return fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names a user_number and a group_number greater than 0", s.Name)
 			}
 			if helper.AllowedSystemCalls == nil {
 				return fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names the allowed_system_calls of its helper", s.Name)
 			}
-			if holder, held := users[*helper.UserID]; held {
-				return fmt.Errorf("%s: the user_id %d of a helper belongs to %s", s.Name, *helper.UserID, holder)
+			if holder, held := users[*helper.UserNumber]; held {
+				return fmt.Errorf("%s: the user_number %d of a helper belongs to %s", s.Name, *helper.UserNumber, holder)
 			}
-			users[*helper.UserID] = "a helper of the service " + s.Name
+			users[*helper.UserNumber] = "a helper of the service " + s.Name
 		}
 	}
 	return nil
@@ -671,13 +671,13 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 
 func mount(source string, onto filesystem) error {
 	var flags uintptr
-	for _, name := range onto.Flags {
+	for _, name := range onto.MountFlags {
 		flags |= mountFlags[name]
 	}
 	if err := os.MkdirAll(onto.Target, 0o755); err != nil {
 		return err
 	}
-	return syscall.Mount(source, onto.Target, onto.Type, flags, onto.Options)
+	return syscall.Mount(source, onto.Target, onto.Filesystem, flags, onto.MountOptions)
 }
 
 // partitionDevice reads the kernel's own list of block devices, so it needs no udev.
@@ -699,37 +699,37 @@ func partitionDevice(name string, deadline time.Time) (string, error) {
 
 func perform(index int, s step) error {
 	seconds := 90
-	if s.Seconds != nil {
-		seconds = *s.Seconds
+	if s.TimeoutSeconds != nil {
+		seconds = *s.TimeoutSeconds
 	}
 	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
 	switch {
 	case s.Mount != nil:
 		return mount(s.Mount.Source, s.Mount.filesystem)
 	case s.Partition != nil:
-		device, err := partitionDevice(s.Partition.GPTName, deadline)
+		device, err := partitionDevice(s.Partition.PartitionTableName, deadline)
 		if err != nil {
 			return err
 		}
 		return mount(device, s.Partition.filesystem)
-	case len(s.Run) > 0:
-		pid, done, err := start(s.Run[0], s.Run, nil, nil, nil, nil, false)
+	case len(s.RunCommand) > 0:
+		pid, done, err := start(s.RunCommand[0], s.RunCommand, nil, nil, nil, nil, false)
 		if err != nil {
 			return err
 		}
 		select {
 		case status := <-done:
 			if status.ExitStatus() != 0 {
-				return fmt.Errorf("%v ended with status %d", s.Run, status.ExitStatus())
+				return fmt.Errorf("%v ended with status %d", s.RunCommand, status.ExitStatus())
 			}
 			return nil
 		case <-time.After(time.Until(deadline)):
 			syscall.Kill(pid, syscall.SIGKILL)
-			return fmt.Errorf("%v ran past %d seconds", s.Run, seconds)
+			return fmt.Errorf("%v ran past %d seconds", s.RunCommand, seconds)
 		}
-	case s.Reexec:
+	case s.ExecuteAgain:
 		// A new policy gives PID 1 its own domain only at an exec, so the next step starts in a new image.
-		return syscall.Exec("/proc/self/exe", []string{"reexec", strconv.Itoa(index + 1)}, os.Environ())
+		return syscall.Exec("/proc/self/exe", []string{"execute_again", strconv.Itoa(index + 1)}, os.Environ())
 	}
 	// The one action that the step sets is switch_root.
 	root := s.SwitchRoot.Target
@@ -750,7 +750,7 @@ func perform(index int, s step) error {
 	if err := os.Chdir("/"); err != nil {
 		return err
 	}
-	return syscall.Exec(s.SwitchRoot.Init, []string{s.SwitchRoot.Init}, []string{pathAssignment})
+	return syscall.Exec(s.SwitchRoot.NewInit, []string{s.SwitchRoot.NewInit}, []string{pathAssignment})
 }
 
 // architectureNumbers holds an architecture's seccomp value and the numbers of the system calls that
@@ -831,7 +831,7 @@ func launch(c launchSettings, command []string) error {
 				return fmt.Errorf("dropping capability %d from the bounding set: %w", capability, errno)
 			}
 		}
-		if c.UserID != nil {
+		if c.UserNumber != nil {
 			// The prctl call is PR_SET_KEEPCAPS, under which this thread keeps its permitted set when the
 			// user changes from 0.
 			if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 8, 1, 0); errno != 0 {
@@ -840,10 +840,10 @@ func launch(c launchSettings, command []string) error {
 			if err := syscall.Setgroups(nil); err != nil {
 				return fmt.Errorf("setgroups: %w", err)
 			}
-			if err := syscall.Setresgid(*c.GroupID, *c.GroupID, *c.GroupID); err != nil {
+			if err := syscall.Setresgid(*c.GroupNumber, *c.GroupNumber, *c.GroupNumber); err != nil {
 				return fmt.Errorf("setresgid: %w", err)
 			}
-			if err := syscall.Setresuid(*c.UserID, *c.UserID, *c.UserID); err != nil {
+			if err := syscall.Setresuid(*c.UserNumber, *c.UserNumber, *c.UserNumber); err != nil {
 				return fmt.Errorf("setresuid: %w", err)
 			}
 		}
@@ -1003,9 +1003,9 @@ func verify(pid int, s service, cgroup string, networkNamespace *os.File) error 
 		if s.AllowedSystemCalls != nil && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
 			return fmt.Errorf("%s runs without its system call filter", s.Name)
 		}
-		if s.UserID != nil {
+		if s.UserNumber != nil {
 			// Each line holds the real, effective, saved, and filesystem id.
-			for line, id := range map[string]int{"Uid": *s.UserID, "Gid": *s.GroupID} {
+			for line, id := range map[string]int{"Uid": *s.UserNumber, "Gid": *s.GroupNumber} {
 				if !strings.Contains(string(status), fmt.Sprintf("\n%s:\t%d\t%d\t%d\t%d\n", line, id, id, id, id)) {
 					return fmt.Errorf("%s runs with another %s than %d", s.Name, line, id)
 				}
@@ -1284,7 +1284,7 @@ func supervise(s service, started chan<- error) {
 					unix.Close()
 				}
 				if err == nil {
-					err = os.Chown(socketPath, *limited.UserID, *limited.GroupID)
+					err = os.Chown(socketPath, *limited.UserNumber, *limited.GroupNumber)
 				}
 				if err == nil {
 					err = os.Chmod(socketPath, 0o600)
@@ -1330,7 +1330,7 @@ func supervise(s service, started chan<- error) {
 				}
 			}
 			if err == nil {
-				err = syscall.Fchown(descriptor, *s.UserID, *s.GroupID)
+				err = syscall.Fchown(descriptor, *s.UserNumber, *s.GroupNumber)
 			}
 			if err == nil {
 				err = syscall.Fchmod(descriptor, 0o700)
@@ -1473,9 +1473,9 @@ func main() {
 		}
 	}
 	// The kernel and a switch-root name the init by its path, so that image executes itself once under
-	// the name reexec, with the environment that every later image of the init starts with.
-	if os.Getpid() == 1 && (len(os.Args) != 2 || os.Args[0] != "reexec") {
-		logLine("failed", fmt.Sprintf("executing %s again: %v", os.Args[0], syscall.Exec(os.Args[0], []string{"reexec", "0"}, []string{pathAssignment})))
+	// the name execute_again, with the environment that every later image of the init starts with.
+	if os.Getpid() == 1 && (len(os.Args) != 2 || os.Args[0] != "execute_again") {
+		logLine("failed", fmt.Sprintf("executing %s again: %v", os.Args[0], syscall.Exec(os.Args[0], []string{"execute_again", "0"}, []string{pathAssignment})))
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
 	}
 	// The launch image is always a child of the init.
@@ -1514,7 +1514,7 @@ func main() {
 	// step, and so does a second write of the core pattern, which a step's command can have changed.
 	settingsWritten := false
 	for index := first; err == nil && index < len(loaded.Steps); index++ {
-		if len(loaded.Steps[index].Run) > 0 && !settingsWritten {
+		if len(loaded.Steps[index].RunCommand) > 0 && !settingsWritten {
 			settingsWritten = true
 			err = writeKernelSettings(kernelSettings)
 		}

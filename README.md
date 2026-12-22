@@ -13,7 +13,7 @@ You need Go, and Podman to run the init as PID 1 of a container.
 2. Write a configuration with one service that runs as a user of its own (see [A service's settings](docs/service-settings.md)):
    ```
    cat > build/confined.json <<'EOF'
-   {"services": [{"name": "hello", "command": ["/usr/bin/sh", "-c", "echo hello from user $(id -u); exec sleep infinity"], "user_id": 1001, "group_id": 1001}]}
+   {"services": [{"name": "hello", "command": ["/usr/bin/sh", "-c", "echo hello from user $(id -u); exec sleep infinity"], "user_number": 1001, "group_number": 1001}]}
    EOF
    ```
 3. Run the init as PID 1 with that configuration (see [How the init starts](docs/init-start.md)). It logs the service's line, and Ctrl-C stops it. The container holds `CAP_SYS_ADMIN`, with which the init makes the service's IPC namespace:
@@ -29,7 +29,7 @@ You need Go, and Podman to run the init as PID 1 of a container.
 
 ## Documentation
 
-- [How the init starts](docs/init-start.md) covers the umask, the configuration's path, the environment, the `reexec` step, the steps' output, and the kernel settings.
+- [How the init starts](docs/init-start.md) covers the umask, the configuration's path, the environment, the `execute_again` step, the steps' output, and the kernel settings.
 - [The configuration's steps](docs/steps.md) covers the members of `/etc/confined.json` and each step.
 - [A service's settings](docs/service-settings.md) covers each setting of a service, its connection limiters, its private network, and its confinement.
 - [A service's user and group](docs/service-user-and-group.md) covers the ids of a service and of each helper.
