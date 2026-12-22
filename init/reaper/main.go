@@ -1,5 +1,5 @@
 // The reaper command takes the init's place as PID 1 once the init has dropped its privileges. It reaps
-// every child and copies each output to standard error. It ends when a child that must keep running
+// every child and copies each output to standard error. It ends when a child that ends the init when it exits
 // ends, and the kernel panics when PID 1 ends.
 package main
 
@@ -21,21 +21,21 @@ func main() {
 		fmt.Fprintf(os.Stderr, "confined: %s: %s\n", name, line)
 		logLock.Unlock()
 	}
-	mustKeepRunning := map[int]string{}
+	childrenThatEndInitWhenExited := map[int]string{}
 	// relayed holds, for each name, a channel that closes at the end of each output of that name.
 	relayed := map[string][]chan struct{}{}
 	for _, argument := range os.Args[1:] {
 		kind, numberAndName, _ := strings.Cut(argument, ":")
 		text, name, _ := strings.Cut(numberAndName, ":")
-		number, err := strconv.Atoi(text)
+		argumentNumber, err := strconv.Atoi(text)
 		switch {
 		case err == nil && kind == "child":
-			mustKeepRunning[number] = name
+			childrenThatEndInitWhenExited[argumentNumber] = name
 		case err == nil && kind == "output":
 			ended := make(chan struct{})
 			relayed[name] = append(relayed[name], ended)
 			go func() {
-				relay.Lines(os.NewFile(uintptr(number), name), name, true, logLine)
+				relay.Lines(os.NewFile(uintptr(argumentNumber), name), name, true, logLine)
 				close(ended)
 			}()
 		default:
@@ -53,7 +53,7 @@ func main() {
 			logLine("reaper", "waiting for a child: "+err.Error())
 			break
 		}
-		if name, must := mustKeepRunning[pid]; must {
+		if name, listed := childrenThatEndInitWhenExited[pid]; listed {
 			// The child's last lines explain its end. The wait stops after a second, because a process that
 			// still runs can hold an output of this name open.
 			bound := time.After(time.Second)

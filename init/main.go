@@ -254,11 +254,11 @@ func writeKernelSettings(settings []kernelSetting) error {
 				_, err = file.WriteString(value)
 				file.Close()
 			}
-			number, _ := strconv.Atoi(value)
-			if !setting.highestAccepted || !errors.Is(err, syscall.EINVAL) || number == 0 {
+			parsedValue, _ := strconv.Atoi(value)
+			if !setting.highestAccepted || !errors.Is(err, syscall.EINVAL) || parsedValue == 0 {
 				break
 			}
-			value = strconv.Itoa(number - 1)
+			value = strconv.Itoa(parsedValue - 1)
 		}
 		buildOption, dependsOnBuild := kernelBuildOption[setting.name]
 		switch {
@@ -333,13 +333,13 @@ func (settings configuration) refusal() error {
 			}
 		}
 	}
-	if drop := settings.DropPrivileges; drop != nil && !drop.userAndGroup.named() {
+	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && !dropPrivilegesSettings.userAndGroup.named() {
 		return fmt.Errorf("drop_privileges needs a user_number and a group_number greater than 0")
 	}
-	if drop := settings.DropPrivileges; drop != nil && (drop.ConnectTCPPorts != nil || drop.BindTCPPorts != nil) {
+	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ConnectTCPPorts != nil || dropPrivilegesSettings.BindTCPPorts != nil) {
 		return fmt.Errorf("drop_privileges: the table holds a TCP port list, and the reaper runs under empty ones")
 	}
-	if drop := settings.DropPrivileges; drop != nil && (drop.ReadPaths != nil || drop.WritePaths != nil || drop.ExecutePaths != nil) {
+	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ReadPaths != nil || dropPrivilegesSettings.WritePaths != nil || dropPrivilegesSettings.ExecutePaths != nil) {
 		return fmt.Errorf("drop_privileges: the table holds a path list, and the reaper reaches its own file alone")
 	}
 	// users names the holder of each user_number that is taken. The services join it after their own loop,
@@ -365,37 +365,37 @@ func (settings configuration) refusal() error {
 			confinements = append(confinements, namedConfinement{configuredService.Name + ": private_network", configuredService.PrivateNetwork.confinement})
 		}
 	}
-	for _, confined := range confinements {
+	for _, confinementEntry := range confinements {
 		// A filter of execve alone answers the write and the exit of its process with an error.
-		if confined.AllowedSystemCalls != nil && len(*confined.AllowedSystemCalls) == 0 {
-			return fmt.Errorf("%s: allowed_system_calls needs one number or more", confined.name)
+		if confinementEntry.AllowedSystemCalls != nil && len(*confinementEntry.AllowedSystemCalls) == 0 {
+			return fmt.Errorf("%s: allowed_system_calls needs one number or more", confinementEntry.name)
 		}
-		if confined.AllowedSystemCalls != nil {
-			for _, number := range *confined.AllowedSystemCalls {
+		if confinementEntry.AllowedSystemCalls != nil {
+			for _, systemCallNumber := range *confinementEntry.AllowedSystemCalls {
 				// The filter compares 32 bits, in which a number past them equals another call's.
-				if number < 0 || number > math.MaxInt32 {
-					return fmt.Errorf("%s: the system call number %d is outside 0 to %d", confined.name, number, math.MaxInt32)
+				if systemCallNumber < 0 || systemCallNumber > math.MaxInt32 {
+					return fmt.Errorf("%s: the system call number %d is outside 0 to %d", confinementEntry.name, systemCallNumber, math.MaxInt32)
 				}
 			}
 		}
-		for _, list := range []*[]string{confined.ReadPaths, confined.WritePaths, confined.ExecutePaths} {
+		for _, list := range []*[]string{confinementEntry.ReadPaths, confinementEntry.WritePaths, confinementEntry.ExecutePaths} {
 			if list != nil {
 				for _, path := range *list {
 					if !filepath.IsAbs(path) {
-						return fmt.Errorf("%s: the path %q is other than an absolute path", confined.name, path)
+						return fmt.Errorf("%s: the path %q is other than an absolute path", confinementEntry.name, path)
 					}
 				}
 			}
 		}
 		var ports []int
-		for _, list := range []*[]int{confined.ConnectTCPPorts, confined.BindTCPPorts} {
+		for _, list := range []*[]int{confinementEntry.ConnectTCPPorts, confinementEntry.BindTCPPorts} {
 			if list != nil {
 				ports = append(ports, *list...)
 			}
 		}
 		for _, port := range ports {
 			if port < 0 || port > 65535 {
-				return fmt.Errorf("%s: the TCP port %d is outside 0 to 65535", confined.name, port)
+				return fmt.Errorf("%s: the TCP port %d is outside 0 to 65535", confinementEntry.name, port)
 			}
 		}
 	}
@@ -429,7 +429,7 @@ func (settings configuration) refusal() error {
 		}
 		for _, entry := range configuredService.Listen {
 			protocol, port, _ := strings.Cut(entry, ":")
-			if number, err := strconv.ParseUint(port, 10, 16); protocol != "tcp" && protocol != "udp" || err != nil || number == 0 {
+			if portNumber, err := strconv.ParseUint(port, 10, 16); protocol != "tcp" && protocol != "udp" || err != nil || portNumber == 0 {
 				return fmt.Errorf("%s: the listen entry %q is other than tcp:<port> or udp:<port> with a port from 1 to 65535", configuredService.Name, entry)
 			}
 		}
@@ -467,7 +467,7 @@ func (settings configuration) refusal() error {
 			}
 			for _, destination := range network.Destinations {
 				host, port, err := net.SplitHostPort(destination)
-				if number, portErr := strconv.ParseUint(port, 10, 16); err != nil || host == "" || portErr != nil || number == 0 {
+				if portNumber, portErr := strconv.ParseUint(port, 10, 16); err != nil || host == "" || portErr != nil || portNumber == 0 {
 					return fmt.Errorf("%s: the destination %q is other than a host, a colon, and a port from 1 to 65535", configuredService.Name, destination)
 				}
 			}
@@ -553,16 +553,16 @@ const swapLimit = "memory.swap.max"
 
 var swapLimitAbsent sync.Once
 
-// exits holds, for each child that a caller waits for, the channel that receives its wait status.
-// childrenThatMustKeepRunning names each child that the reaper watches. outputs names each pipe that a
-// child writes and a relay copies to the log. exitsLock guards the three maps.
+// waitStatusChannels holds, for each child that a caller waits for, the channel that receives its wait status.
+// childrenThatEndInitWhenExited names each child that the reaper watches. outputs names each pipe that a
+// child writes and a relay copies to the log. waitStatusChannelsLock guards the three maps.
 var (
-	exitsLock                   sync.Mutex
-	exits                       = map[int]chan syscall.WaitStatus{}
-	childrenThatMustKeepRunning = map[int]string{}
-	outputs                     = map[*os.File]string{}
-	relays                      sync.WaitGroup
-	logLock                     sync.Mutex
+	waitStatusChannelsLock        sync.Mutex
+	waitStatusChannels            = map[int]chan syscall.WaitStatus{}
+	childrenThatEndInitWhenExited = map[int]string{}
+	outputs                       = map[*os.File]string{}
+	relays                        sync.WaitGroup
+	logLock                       sync.Mutex
 	// The standard error that PID 1 inherits stops reaching the console in the real root of an SELinux
 	// system, so each image of the init opens the console itself.
 	logOutput = os.Stderr
@@ -581,13 +581,13 @@ func reap() {
 	for range childSignals {
 		for {
 			var status syscall.WaitStatus
-			exitsLock.Lock()
+			waitStatusChannelsLock.Lock()
 			pid, err := syscall.Wait4(-1, &status, syscall.WNOHANG, nil)
-			if done, waited := exits[pid]; waited {
+			if done, waited := waitStatusChannels[pid]; waited {
 				done <- status
-				delete(exits, pid)
+				delete(waitStatusChannels, pid)
 			}
-			exitsLock.Unlock()
+			waitStatusChannelsLock.Unlock()
 			if pid <= 0 || err != nil {
 				break
 			}
@@ -598,7 +598,7 @@ func reap() {
 // The channel that start returns receives the child's wait status once the relay has logged every line of
 // the child's output. It receives the status a second after the child ended while a process still holds
 // the output's pipe open, and the relay goes on logging until the init's next image.
-func start(name string, command, environment []string, files []*os.File, cgroup *string, limits map[string]string, mustKeepRunning bool) (int, chan syscall.WaitStatus, error) {
+func start(name string, command, environment []string, files []*os.File, cgroup *string, limits map[string]string, endsInitWhenExited bool) (int, chan syscall.WaitStatus, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return 0, nil, err
@@ -623,11 +623,11 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 				return 0, nil, err
 			}
 		}
-		// System V objects and POSIX message queues live in the IPC namespace, which ends with its last process.
+		// System V objects and POSIX message queues live in the interprocess communication namespace, which ends with its last process.
 		child.SysProcAttr.Cloneflags = syscall.CLONE_NEWIPC
 	}
 	ended, relayed, done := make(chan syscall.WaitStatus, 1), make(chan struct{}), make(chan syscall.WaitStatus, 1)
-	exitsLock.Lock()
+	waitStatusChannelsLock.Lock()
 	// The child starts in the init's cgroup, which its launch image leaves for the cgroup of its settings.
 	err = child.Start()
 	var pid int
@@ -635,13 +635,13 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		pid = child.Process.Pid
 		// reap waits for every child by its number, so the descriptor that Start opened for this one goes.
 		child.Process.Release()
-		exits[pid] = ended
+		waitStatusChannels[pid] = ended
 		outputs[reader] = name
-		if mustKeepRunning && loaded.DropPrivileges != nil {
-			childrenThatMustKeepRunning[pid] = name
+		if endsInitWhenExited && loaded.DropPrivileges != nil {
+			childrenThatEndInitWhenExited[pid] = name
 		}
 	}
-	exitsLock.Unlock()
+	waitStatusChannelsLock.Unlock()
 	writer.Close()
 	if err != nil {
 		reader.Close()
@@ -653,9 +653,9 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		relay.Lines(reader, name, cgroup != nil, logLine)
 		close(relayed)
 		relays.Done()
-		exitsLock.Lock()
+		waitStatusChannelsLock.Lock()
 		delete(outputs, reader)
-		exitsLock.Unlock()
+		waitStatusChannelsLock.Unlock()
 		reader.Close()
 	}()
 	go func() {
@@ -767,7 +767,7 @@ var systemCallNumbers = map[string]architectureNumbers{
 
 // systemCallFilter returns the seccomp program of an allowed_system_calls list. Its fixed rules come ahead
 // of the list, so they hold for a call that the list names.
-func systemCallFilter(allowed []int, numbers architectureNumbers) []syscall.SockFilter {
+func systemCallFilter(allowed []int, callNumbers architectureNumbers) []syscall.SockFilter {
 	// The return value 0x00050000 is SECCOMP_RET_ERRNO, which fails the call with the error in its low bits.
 	const loadWord, jumpEqual, returnValue, failWith = 0x20, 0x15, 0x06, 0x00050000
 	// The kernel's data holds the call's number at offset 0, the architecture at 4, and the low word of
@@ -775,27 +775,27 @@ func systemCallFilter(allowed []int, numbers architectureNumbers) []syscall.Sock
 	loadNumber := syscall.SockFilter{Code: loadWord, K: 0}
 	refuse := syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.EPERM)}
 	// A rule's instructions run for its call alone, and one that ends in loadNumber goes on to the list.
-	rule := func(number uint32, instructions ...syscall.SockFilter) []syscall.SockFilter {
-		return append([]syscall.SockFilter{{Code: jumpEqual, Jf: uint8(len(instructions)), K: number}}, instructions...)
+	rule := func(systemCallNumber uint32, instructions ...syscall.SockFilter) []syscall.SockFilter {
+		return append([]syscall.SockFilter{{Code: jumpEqual, Jf: uint8(len(instructions)), K: systemCallNumber}}, instructions...)
 	}
 	// The mask holds CLONE_NEWTIME, CLONE_NEWNS, CLONE_NEWCGROUP, CLONE_NEWUTS, CLONE_NEWIPC,
 	// CLONE_NEWUSER, CLONE_NEWPID, and CLONE_NEWNET, and the code 0x45 jumps where a bit of it is set.
 	withoutNamespace := []syscall.SockFilter{{Code: loadWord, K: 16}, {Code: 0x45, Jf: 1, K: 0x7e020080}, refuse, loadNumber}
 	filter := []syscall.SockFilter{
 		{Code: loadWord, K: 4},
-		{Code: jumpEqual, Jt: 1, K: numbers.architecture},
+		{Code: jumpEqual, Jt: 1, K: callNumbers.architecture},
 		{Code: returnValue, K: 0x80000000}, // SECCOMP_RET_KILL_PROCESS
 		loadNumber,
 	}
-	filter = append(filter, rule(numbers.clone, withoutNamespace...)...)
-	filter = append(filter, rule(numbers.unshare, withoutNamespace...)...)
-	filter = append(filter, rule(numbers.setns, refuse)...)
-	filter = append(filter, rule(numbers.clone3, syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.ENOSYS)})...)
+	filter = append(filter, rule(callNumbers.clone, withoutNamespace...)...)
+	filter = append(filter, rule(callNumbers.unshare, withoutNamespace...)...)
+	filter = append(filter, rule(callNumbers.setns, refuse)...)
+	filter = append(filter, rule(callNumbers.clone3, syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.ENOSYS)})...)
 	// TIOCSTI and TIOCLINUX put input into a terminal.
-	filter = append(filter, rule(numbers.ioctl, syscall.SockFilter{Code: loadWord, K: 24}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 0x5412}, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x541c}, refuse, loadNumber)...)
+	filter = append(filter, rule(callNumbers.ioctl, syscall.SockFilter{Code: loadWord, K: 24}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 0x5412}, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x541c}, refuse, loadNumber)...)
 	// With write and exit_group, an image whose execve failed reports the error and ends.
-	for _, number := range append(allowed, int(numbers.execve), int(numbers.write), int(numbers.exitGroup)) {
-		filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: uint32(number)}, syscall.SockFilter{Code: returnValue, K: 0x7fff0000}) // SECCOMP_RET_ALLOW
+	for _, systemCallNumber := range append(allowed, int(callNumbers.execve), int(callNumbers.write), int(callNumbers.exitGroup)) {
+		filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: uint32(systemCallNumber)}, syscall.SockFilter{Code: returnValue, K: 0x7fff0000}) // SECCOMP_RET_ALLOW
 	}
 	return append(filter, refuse)
 }
@@ -964,11 +964,11 @@ func launch(settings launchSettings, command []string) error {
 		return fmt.Errorf("landlock_restrict_self: %w", errno)
 	}
 	if settings.AllowedSystemCalls != nil {
-		numbers, known := systemCallNumbers[runtime.GOARCH]
+		callNumbers, known := systemCallNumbers[runtime.GOARCH]
 		if !known {
 			return fmt.Errorf("no system call numbers for %s", runtime.GOARCH)
 		}
-		filter := systemCallFilter(*settings.AllowedSystemCalls, numbers)
+		filter := systemCallFilter(*settings.AllowedSystemCalls, callNumbers)
 		// The prctl call is PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
 			return errno
@@ -1026,9 +1026,9 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 				return fmt.Errorf("%s runs in cgroup %q", configuredService.Name, membership)
 			}
 		}
-		if initIPC, err := os.Readlink("/proc/self/ns/ipc"); err == nil {
-			if running, err := os.Readlink(process + "/ns/ipc"); err == nil && running == initIPC {
-				return fmt.Errorf("%s runs in the init's IPC namespace", configuredService.Name)
+		if initInterprocessCommunicationNamespace, err := os.Readlink("/proc/self/ns/ipc"); err == nil {
+			if running, err := os.Readlink(process + "/ns/ipc"); err == nil && running == initInterprocessCommunicationNamespace {
+				return fmt.Errorf("%s runs in the init's interprocess communication namespace", configuredService.Name)
 			}
 		}
 		if networkNamespace != nil {
@@ -1052,11 +1052,11 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 		os.WriteFile(cgroup+"/cgroup.kill", []byte("1"), 0)
 		// A launch image that has yet to enter the cgroup ends by its number, which stays its own until
 		// reap has waited for it.
-		exitsLock.Lock()
-		if _, running := exits[pid]; running {
+		waitStatusChannelsLock.Lock()
+		if _, running := waitStatusChannels[pid]; running {
 			syscall.Kill(pid, syscall.SIGKILL)
 		}
-		exitsLock.Unlock()
+		waitStatusChannelsLock.Unlock()
 		// The next start makes the directory anew, because some kernels end at once each process
 		// that starts in a cgroup after its cgroup.kill was written.
 		for deadline := time.Now().Add(time.Second); os.Remove(cgroup) != nil && time.Now().Before(deadline); {
@@ -1258,30 +1258,30 @@ func supervise(configuredService service, started chan<- error) {
 			socketPath := "/run/confined/" + configuredService.Name + "-" + strconv.Itoa(index) + ".sock"
 			limiterCgroup := cgroup + limiterCgroupEnding + strconv.Itoa(index)
 			own, err := os.Executable()
-			var tcp, unix net.Listener
-			var tcpFile, unixFile *os.File
+			var tcpListener, unixListener net.Listener
+			var tcpListenerFile, unixListenerFile *os.File
 			if err == nil {
 				// Every limiter passes through the directory, and each socket admits its own limiter alone.
 				err = os.MkdirAll(filepath.Dir(socketPath), 0o711)
 			}
 			if err == nil {
 				os.Remove(socketPath)
-				tcp, err = net.Listen("tcp4", limitedListener.Address)
+				tcpListener, err = net.Listen("tcp4", limitedListener.Address)
 			}
 			if err == nil {
-				tcpFile, err = tcp.(*net.TCPListener).File()
-				tcp.Close()
+				tcpListenerFile, err = tcpListener.(*net.TCPListener).File()
+				tcpListener.Close()
 			}
 			releases = append(releases, func() {
-				tcpFile.Close()
+				tcpListenerFile.Close()
 				os.Remove(socketPath)
 			})
 			if err == nil && limitedListener.ServiceAddress == nil {
-				if unix, err = net.Listen("unix", socketPath); err == nil {
-					unixFile, err = unix.(*net.UnixListener).File()
-					// The descriptor of unixFile keeps the socket, and the path stays for the limiter.
-					unix.(*net.UnixListener).SetUnlinkOnClose(false)
-					unix.Close()
+				if unixListener, err = net.Listen("unix", socketPath); err == nil {
+					unixListenerFile, err = unixListener.(*net.UnixListener).File()
+					// The descriptor of unixListenerFile keeps the socket, and the path stays for the limiter.
+					unixListener.(*net.UnixListener).SetUnlinkOnClose(false)
+					unixListener.Close()
 				}
 				if err == nil {
 					err = os.Chown(socketPath, *limitedListener.UserNumber, *limitedListener.GroupNumber)
@@ -1289,7 +1289,7 @@ func supervise(configuredService service, started chan<- error) {
 				if err == nil {
 					err = os.Chmod(socketPath, 0o600)
 				}
-				files = append(files, unixFile)
+				files = append(files, unixListenerFile)
 			}
 			if err != nil {
 				return fmt.Errorf("listening on %s: %w", limitedListener.Address, err)
@@ -1306,7 +1306,7 @@ func supervise(configuredService service, started chan<- error) {
 				command[1] = *limitedListener.ServiceAddress
 				limiterNamespace = networkNamespace
 			}
-			endLimiter, err := startHelper(configuredService.Name+"-limiter", command, launchSettings{userAndGroup: limitedListener.userAndGroup, confinement: limitedListener.confinement}, limiterNamespace, limiterCgroup, tcpFile)
+			endLimiter, err := startHelper(configuredService.Name+"-limiter", command, launchSettings{userAndGroup: limitedListener.userAndGroup, confinement: limitedListener.confinement}, limiterNamespace, limiterCgroup, tcpListenerFile)
 			releases = append(releases, endLimiter)
 			if err != nil {
 				return fmt.Errorf("connection limiter: %w", err)
@@ -1580,7 +1580,7 @@ func main() {
 	case <-allStarted:
 	}
 	// reap waits under this lock, which stays held, so the reaper receives each child that ends from here on.
-	exitsLock.Lock()
+	waitStatusChannelsLock.Lock()
 	// The expired deadline ends each relay after the lines it has read, and the reaper reads the rest.
 	for output := range outputs {
 		output.SetReadDeadline(time.Now())
@@ -1588,8 +1588,8 @@ func main() {
 	relays.Wait()
 	own, err := os.Executable()
 	command := []string{filepath.Join(filepath.Dir(own), "reaper")}
-	for pid, name := range childrenThatMustKeepRunning {
-		if _, running := exits[pid]; !running {
+	for pid, name := range childrenThatEndInitWhenExited {
+		if _, running := waitStatusChannels[pid]; !running {
 			err = fmt.Errorf("%s ended before the init dropped its privileges", name)
 		}
 		command = append(command, "child:"+strconv.Itoa(pid)+":"+name)

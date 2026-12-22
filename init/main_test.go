@@ -20,11 +20,11 @@ import (
 // everySystemCall is an allowed_system_calls list of each number from 0 to 599, under which a process runs
 // through the launch image and its filter allows each call.
 var everySystemCall = func() string {
-	numbers := "0"
-	for number := 1; number < 600; number++ {
-		numbers += "," + strconv.Itoa(number)
+	callList := "0"
+	for call := 1; call < 600; call++ {
+		callList += "," + strconv.Itoa(call)
 	}
-	return numbers
+	return callList
 }()
 
 // The test binary becomes the init as PID 1, where the shell of performAsPID1 executes it, and as the
@@ -72,10 +72,10 @@ func TestMain(testSuite *testing.M) {
 	}
 	// The test binary under this argument makes the calls of the filter's fixed rules and writes their errors.
 	if len(os.Args) > 2 && os.Args[1] == "namespace-and-terminal-calls" {
-		numbers := systemCallNumbers[runtime.GOARCH]
+		callNumbers := systemCallNumbers[runtime.GOARCH]
 		var character, attributes [64]byte
-		_, _, errSetns := syscall.RawSyscall(uintptr(numbers.setns), 0, 0, 0)
-		_, _, errClone3 := syscall.RawSyscall(uintptr(numbers.clone3), 0, 0, 0)
+		_, _, errSetns := syscall.RawSyscall(uintptr(callNumbers.setns), 0, 0, 0)
+		_, _, errClone3 := syscall.RawSyscall(uintptr(callNumbers.clone3), 0, 0, 0)
 		_, _, errInput := syscall.RawSyscall(syscall.SYS_IOCTL, 0, 0x5412, uintptr(unsafe.Pointer(&character)))
 		_, _, errAttributes := syscall.RawSyscall(syscall.SYS_IOCTL, 0, 0x5401, uintptr(unsafe.Pointer(&attributes)))
 		os.WriteFile(os.Args[2], []byte(fmt.Sprintf("unshare with CLONE_NEWNET: %v\nunshare with CLONE_FS: %v\nsetns: %v\nclone3: %v\nioctl with TIOCSTI: %v\nioctl with TCGETS: %v\na child process: %v\n",
@@ -132,7 +132,7 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 	if err := os.WriteFile(directory+"/confined.json", []byte(configuration), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	shell := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && mount -t proc proc /proc && mount --bind sys /proc/sys && touch /etc/null && mount --bind /dev/null /etc/null && mount -t tmpfs tmpfs /dev && touch /dev/null && mount --bind /etc/null /dev/null && exec env GODEBUG=gctrace=1 CONFINED_STEP=1 LD_PRELOAD=/hostile.so PATH=/hostile "$0" "$@"`, binary}, arguments...)...)
+	shellCommand := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && mount -t proc proc /proc && mount --bind sys /proc/sys && touch /etc/null && mount --bind /dev/null /etc/null && mount -t tmpfs tmpfs /dev && touch /dev/null && mount --bind /etc/null /dev/null && exec env GODEBUG=gctrace=1 CONFINED_STEP=1 LD_PRELOAD=/hostile.so PATH=/hostile "$0" "$@"`, binary}, arguments...)...)
 	// The init writes its kernel settings into files of the test, so the testing machine keeps its own.
 	for _, setting := range append([]kernelSetting{{name: "kernel.modules_disabled"}}, kernelSettings...) {
 		file := directory + "/sys/" + strings.ReplaceAll(setting.name, ".", "/")
@@ -143,13 +143,13 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 			t.Fatal(err)
 		}
 	}
-	shell.Dir = directory
+	shellCommand.Dir = directory
 	// The /dev of the shell holds null alone, so the init logs to its standard error.
 	logged, err := os.Create(directory + "/logged")
 	if err != nil {
 		t.Fatal(err)
 	}
-	shell.Stderr = logged
+	shellCommand.Stderr = logged
 	// The user namespace maps every number of the test's own to itself. The init holds each capability inside
 	// it alone, so an init that fails leaves the root filesystem writable and the machine running.
 	ownIdentifierRanges, err := os.ReadFile("/proc/self/uid_map")
@@ -162,14 +162,14 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 		fmt.Sscan(extent, &first, &outside, &count)
 		everyIdentifierRange = append(everyIdentifierRange, syscall.SysProcIDMap{ContainerID: first, HostID: first, Size: count})
 	}
-	shell.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWUSER, Unshareflags: syscall.CLONE_NEWNS,
+	shellCommand.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWUSER, Unshareflags: syscall.CLONE_NEWNS,
 		UidMappings: everyIdentifierRange, GidMappings: everyIdentifierRange, GidMappingsEnableSetgroups: true}
-	if err := shell.Start(); err != nil {
+	if err := shellCommand.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		shell.Process.Kill()
-		shell.Wait()
+		shellCommand.Process.Kill()
+		shellCommand.Wait()
 	})
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if _, err := os.Stat(directory + "/done"); err == nil {
@@ -727,7 +727,7 @@ func TestFilterRefusesNamespaceAndTerminalInputCallsThatItsListNames(t *testing.
 	}
 }
 
-func TestEachServiceAndHelperRunsInAnIPCNamespaceOfItsOwn(t *testing.T) {
+func TestEachServiceAndHelperRunsInAnInterprocessCommunicationNamespaceOfItsOwn(t *testing.T) {
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "readlink /proc/self/ns/ipc > step; `+backgroundCommandsAfterFile("second",
 		"for process in $(cat /sys/fs/cgroup/first-limiter-0/cgroup.procs); do readlink /proc/$process/ns/ipc > helper; done")+`"]}], "services": [
 		{"name": "first", "command": ["/bin/sh", "-c", "readlink /proc/self/ns/ipc > first; sleep 30"],
@@ -737,12 +737,12 @@ func TestEachServiceAndHelperRunsInAnIPCNamespaceOfItsOwn(t *testing.T) {
 	for _, file := range []string{"step", "first", "second", "helper"} {
 		namespace, err := os.ReadFile(directory + "/" + file)
 		if err != nil || !strings.HasPrefix(string(namespace), "ipc:[") {
-			t.Errorf("the IPC namespace of %s read %q %v", file, namespace, err)
+			t.Errorf("the interprocess communication namespace of %s read %q %v", file, namespace, err)
 		}
 		namespaces[string(namespace)] = true
 	}
 	if len(namespaces) != 4 {
-		t.Errorf("the step, two services, and a helper run in %d IPC namespaces: %v", len(namespaces), namespaces)
+		t.Errorf("the step, two services, and a helper run in %d interprocess communication namespaces: %v", len(namespaces), namespaces)
 	}
 }
 
