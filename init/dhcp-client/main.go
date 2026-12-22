@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	discover, offer, request, acknowledge                  = 1, 2, 3, 5
-	optionMask, optionRouter, optionResolvers, optionMaximumTransmissionUnit   = 1, 3, 6, 26
-	optionRequested, optionLease, optionType, optionServer = 50, 51, 53, 54
-	optionParameters, optionEnd                            = 55, 255
+	discover, offer, request, acknowledge                                    = 1, 2, 3, 5
+	optionMask, optionRouter, optionResolvers, optionMaximumTransmissionUnit = 1, 3, 6, 26
+	optionRequested, optionLease, optionType, optionServer                   = 50, 51, 53, 54
+	optionParameters, optionEnd                                              = 55, 255
 )
 
 type lease struct {
