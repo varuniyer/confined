@@ -1,4 +1,4 @@
-// Package logcopier copies the output of a child to the log, line by line, for the init and the reaper.
+// Package logcopier copies the output of a child to the log, line by line, for the init and the subreaper.
 package logcopier
 
 import (

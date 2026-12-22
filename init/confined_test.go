@@ -30,11 +30,11 @@ var everySystemCall = func() string {
 // The test binary becomes the init as PID 1, where the shell of performAsPID1 executes it, and as the
 // launch image.
 func TestMain(testSuite *testing.M) {
-	// The test binary under this name stands in the reaper's place and logs what the reaper could reach.
-	if filepath.Base(os.Args[0]) == "reaper" {
+	// The test binary under this name stands in the subreaper's place and logs what the subreaper could reach.
+	if filepath.Base(os.Args[0]) == "subreaper" {
 		_, errOpen := os.Open("/etc/confined.json")
 		_, errConnect := net.Dial("tcp", "127.0.0.1:1")
-		fmt.Fprintf(os.Stderr, "in the reaper's place: %v, %v\n", errOpen, errConnect)
+		fmt.Fprintf(os.Stderr, "in the subreaper's place: %v, %v\n", errOpen, errConnect)
 		time.Sleep(time.Minute)
 	}
 	// The test binary under this argument tries each way to memory that is writable and executable.
@@ -261,15 +261,15 @@ func TestEveryProcessStartsWithTheStatedEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Dir(own) + "/reaper"); err != nil {
-		t.Skip("the reaper and the connection limiter lie beside the test binary only after go build -o")
+	if _, err := os.Stat(filepath.Dir(own) + "/subreaper"); err != nil {
+		t.Skip("the subreaper and the connection limiter lie beside the test binary only after go build -o")
 	}
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "cat /proc/$$/environ > step; `+backgroundCommandsAfterFile("service",
-		"until grep -qx reaper /proc/1/comm; do sleep 0.01; done; cat /proc/1/environ > reaper; for process in /proc/[0-9]*; do if grep -qx connection-limi $process/comm; then cat $process/environ > helper; fi; done")+`"]}],
+		"until grep -qx subreaper /proc/1/comm; do sleep 0.01; done; cat /proc/1/environ > subreaper; for process in /proc/[0-9]*; do if grep -qx connection-limi $process/comm; then cat $process/environ > helper; fi; done")+`"]}],
 		"services": [{"name": "confined-test", "command": ["/bin/sh", "-c", "cat /proc/$$/environ > service; sleep 60"],
 		"environment": ["OF_THE_SERVICE=1"], "limited_listen": [{"address": "127.0.0.1:48211", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1,
 			"user_number": 2001, "group_number": 2001, "allowed_system_calls": [`+everySystemCall+`]}]}], "drop_privileges": {"user_number": 990, "group_number": 990}}`)
-	for process, expected := range map[string]string{"step": pathAssignment + "\x00", "service": pathAssignment + "\x00OF_THE_SERVICE=1\x00", "helper": pathAssignment + "\x00", "reaper": pathAssignment + "\x00"} {
+	for process, expected := range map[string]string{"step": pathAssignment + "\x00", "service": pathAssignment + "\x00OF_THE_SERVICE=1\x00", "helper": pathAssignment + "\x00", "subreaper": pathAssignment + "\x00"} {
 		if environment, err := os.ReadFile(directory + "/" + process); err != nil || string(environment) != expected {
 			t.Errorf("the %s started with the environment %q %v", process, environment, err)
 		}
@@ -534,7 +534,7 @@ func TestInitKillsALaunchImageThatNeverExecutesItsCommand(t *testing.T) {
 	}
 }
 
-func TestInitOnOneProcessorReapsAndLogsWhileAFrozenCgroupHoldsALaunchImage(t *testing.T) {
+func TestInitOnOneProcessorWaitsForEveryChildAndLogsWhileAFrozenCgroupHoldsALaunchImage(t *testing.T) {
 	// The process that the step leaves thaws the cgroup after 15 seconds, so an init that waits for the thaw ends the test too.
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "mkdir /sys/fs/cgroup/confined-test-frozen && echo 1 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze && cat /proc/uptime > began; (sleep 15; touch thawed; echo 0 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze) > thaw 2>&1 &"]}],
 		"services": [{"name": "early", "command": ["/bin/sh", "-c", "sleep 1; echo a line of early"]},
@@ -782,18 +782,18 @@ func TestInitPassesOverAnAbsentKernelSettingOfABuildOption(t *testing.T) {
 	}
 }
 
-func TestReaperOpensNoFileAndNoTCPConnection(t *testing.T) {
+func TestSubreaperOpensNoFileAndNoTCPConnection(t *testing.T) {
 	own, err := os.ReadFile(os.Args[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 	commands := t.TempDir()
-	for _, command := range []string{"init", "reaper"} {
+	for _, command := range []string{"init", "subreaper"} {
 		if err := os.WriteFile(commands+"/"+command, own, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// The reaper's user reaches the stand-in through both temporary directories.
+	// The subreaper's user reaches the stand-in through both temporary directories.
 	for _, reached := range []string{commands, filepath.Dir(commands)} {
 		if err := os.Chmod(reached, 0o755); err != nil {
 			t.Fatal(err)
@@ -802,7 +802,7 @@ func TestReaperOpensNoFileAndNoTCPConnection(t *testing.T) {
 	directory := performAsPID1(t, commands+"/init", `{"services": [{"name": "first", "command": ["/bin/sh", "-c", "until grep -q place logged; do sleep 0.01; done; touch done; sleep 30"]}],
 		"drop_privileges": {"user_number": 990, "group_number": 990}}`)
 	logged, err := os.ReadFile(directory + "/logged")
-	if err != nil || string(logged) != "confined: services: all started\nin the reaper's place: open /etc/confined.json: permission denied, dial tcp 127.0.0.1:1: connect: permission denied\n" {
+	if err != nil || string(logged) != "confined: services: all started\nin the subreaper's place: open /etc/confined.json: permission denied, dial tcp 127.0.0.1:1: connect: permission denied\n" {
 		t.Errorf("the init logged %q %v", logged, err)
 	}
 }

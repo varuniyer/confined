@@ -20,11 +20,11 @@ You need Go, and Podman to run the init as PID 1 of a container.
    ```
    podman run --rm --systemd=always --cap-add=sys_admin -v ./build:/usr/lib/confined:ro,Z -v ./build/confined.json:/etc/confined.json:ro,Z registry.fedoraproject.org/fedora:45 /usr/lib/confined/init
    ```
-4. Derive the system call filter of a program, here the reaper's (see [An init that drops its privileges](docs/privilege-drop.md)):
+4. Derive the system call filter of a program, here the subreaper's (see [An init that drops its privileges](docs/privilege-drop.md)):
    ```
    (cd generator && CGO_ENABLED=0 go build -o ../build/ ./go-system-calls ./allowed-system-calls)
-   (cd init && ../build/go-system-calls ./reaper) > build/reaper.list
-   build/allowed-system-calls "$(go env GOARCH)" build/reaper.list
+   (cd init && ../build/go-system-calls ./subreaper) > build/subreaper.list
+   build/allowed-system-calls "$(go env GOARCH)" build/subreaper.list
    ```
 
 ## Documentation
@@ -33,7 +33,7 @@ You need Go, and Podman to run the init as PID 1 of a container.
 - [The configuration's steps](docs/steps.md) covers the members of `/etc/confined.json` and each step.
 - [A service's settings](docs/service-settings.md) covers each setting of a service, its connection limiters, its private network, and its confinement.
 - [A service's user and group](docs/service-user-and-group.md) covers the user and group numbers of a service and of each helper.
-- [An init that drops its privileges](docs/privilege-drop.md) covers the `drop_privileges` table and the reaper.
+- [An init that drops its privileges](docs/privilege-drop.md) covers the `drop_privileges` table and the subreaper.
 - [The generator](docs/generator.md) covers what the generator derives and its hand-written confinements.
 - [Builds and releases](docs/builds-and-releases.md) covers the CI runs, the releases, the committed system call lists, and the daily run.
 - [Repository layout](docs/layout.md) names what each directory holds.

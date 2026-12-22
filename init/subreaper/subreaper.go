@@ -1,4 +1,4 @@
-// The reaper command takes the init's place as PID 1 once the init has dropped its privileges. It reaps
+// The subreaper command takes the init's place as PID 1 once the init has dropped its privileges. It waits for
 // every child and copies each output to standard error. It ends when a child that ends the init when it exits
 // ends, and the kernel panics when PID 1 ends.
 package main
@@ -39,7 +39,7 @@ func main() {
 				close(ended)
 			}()
 		default:
-			fmt.Fprintln(os.Stderr, "usage: reaper <child:<pid>:<name>|output:<descriptor>:<name>>...")
+			fmt.Fprintln(os.Stderr, "usage: subreaper <child:<pid>:<name>|output:<descriptor>:<name>>...")
 			os.Exit(2)
 		}
 	}
@@ -50,7 +50,7 @@ func main() {
 			continue
 		}
 		if err != nil {
-			logLine("reaper", "waiting for a child: "+err.Error())
+			logLine("subreaper", "waiting for a child: "+err.Error())
 			break
 		}
 		if name, listed := childrenThatEndInitWhenExited[pid]; listed {
@@ -69,7 +69,7 @@ func main() {
 			break
 		}
 	}
-	// A panic writes no file data, so the reaper writes what the services left in memory.
+	// A panic writes no file data, so the subreaper writes what the services left in memory.
 	syscall.Sync()
 	os.Exit(1)
 }

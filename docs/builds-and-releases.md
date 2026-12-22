@@ -12,12 +12,12 @@ A release holds every command for arm64 and amd64. It also holds `generator-go.m
 
 ## The system call lists of the init's commands
 
-`generator/init-system-calls/` holds what the generator prints for the init, the reaper, the connection limiter, and the outbound proxy on each architecture: a `.list` file and a `.json` file (see [The system call filter of a Go program](generator.md#the-system-call-filter-of-a-go-program)). The init's files lie in the directory itself and each other command's in a directory of its name. Each run writes the files again after the module update and fails with their diff when one changed. A module update or a new Go release that changes the generator's output therefore shows in the run, whose error names the Go release that it ran. After such a failure or a change to one of the four commands, these commands write the files again under the newest stable Go release:
+`generator/init-system-calls/` holds what the generator prints for the init, the subreaper, the connection limiter, and the outbound proxy on each architecture: a `.list` file and a `.json` file (see [The system call filter of a Go program](generator.md#the-system-call-filter-of-a-go-program)). The init's files lie in the directory itself and each other command's in a directory of its name. Each run writes the files again after the module update and fails with their diff when one changed. A module update or a new Go release that changes the generator's output therefore shows in the run, whose error names the Go release that it ran. After such a failure or a change to one of the four commands, these commands write the files again under the newest stable Go release:
 
 ```
 export CGO_ENABLED=0
 (cd generator && go build -o ../build/ ./go-system-calls ./allowed-system-calls)
-for command in . reaper connection-limiter outbound-proxy; do
+for command in . subreaper connection-limiter outbound-proxy; do
   for architecture in arm64 amd64; do
     (cd init && GOARCH=$architecture ../build/go-system-calls ./$command > ../generator/init-system-calls/$command/$architecture.list)
     build/allowed-system-calls $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.json

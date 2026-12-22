@@ -6,11 +6,11 @@ The first analyzer covers Go programs.
 
 ## The system call filter of a Go program
 
-These two commands derive the `allowed_system_calls` entry of a Go program, here the reaper's:
+These two commands derive the `allowed_system_calls` entry of a Go program, here the subreaper's:
 
 ```
-(cd init && go-system-calls ./reaper) > reaper.list
-allowed-system-calls arm64 reaper.list
+(cd init && go-system-calls ./subreaper) > subreaper.list
+allowed-system-calls arm64 subreaper.list
 ```
 
 `allowed-system-calls` derives the entry from the list of `go-system-calls` and prints a JSON object whose one member is `allowed_system_calls`, a list of system call numbers. The `.list` file that `go-system-calls` printed holds each call under the name that the program's source gives it, or under the first in sorted order of the names that the standard library's `syscall` package and `golang.org/x/sys/unix` give a number with several names. The same two commands derive the entry of the connection limiter from `./connection-limiter` and the entry of the outbound proxy from `./outbound-proxy`.

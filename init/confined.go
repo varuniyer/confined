@@ -1,4 +1,4 @@
-// The confined command must run as PID 1, because it reaps every orphan and restarts the machine when
+// The confined command must run as PID 1, because it waits for every orphan and restarts the machine when
 // a step of /etc/confined.json fails.
 package main
 
@@ -113,7 +113,7 @@ func setsNoNewPrivileges(identity userAndGroup, capabilities *[]string, appliedC
 
 // launchSettings is what the init passes to its launch image: the cgroup to enter, the user and group numbers and
 // capabilities to take, the confinement to apply, and the number of the descriptor that holds the network namespace to join. The
-// init sets opensCommandAlone for the reaper, whose one file is its command.
+// init sets opensCommandAlone for the subreaper, whose one file is its command.
 type launchSettings struct {
 	Cgroup *string `json:"cgroup"`
 	userAndGroup
@@ -283,8 +283,8 @@ const initCgroup = "/sys/fs/cgroup/init"
 // A helper's cgroup carries its service's name and one of these endings, the limiter's with its table's index.
 const limiterCgroupEnding, proxyCgroupEnding = "-limiter-", "-proxy"
 
-// dropPrivileges holds the user, the group, and the confinement under which the reaper command runs. The
-// reaper ends, and PID 1 with it, when a helper or a service with Restart ends.
+// dropPrivileges holds the user, the group, and the confinement under which the subreaper command runs. The
+// subreaper ends, and PID 1 with it, when a helper or a service with Restart ends.
 type dropPrivileges struct {
 	userAndGroup
 	confinement
@@ -337,16 +337,16 @@ func (settings configuration) refusal() error {
 		return fmt.Errorf("drop_privileges needs a user_number and a group_number greater than 0")
 	}
 	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ConnectTCPPorts != nil || dropPrivilegesSettings.BindTCPPorts != nil) {
-		return fmt.Errorf("drop_privileges: the table holds a TCP port list, and the reaper runs under empty ones")
+		return fmt.Errorf("drop_privileges: the table holds a TCP port list, and the subreaper runs under empty ones")
 	}
 	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ReadPaths != nil || dropPrivilegesSettings.WritePaths != nil || dropPrivilegesSettings.ExecutePaths != nil) {
-		return fmt.Errorf("drop_privileges: the table holds a path list, and the reaper reaches its own file alone")
+		return fmt.Errorf("drop_privileges: the table holds a path list, and the subreaper reaches its own file alone")
 	}
 	// users names the holder of each user_number that is taken. The services join it after their own loop,
 	// because two services can share a user, and each helper joins it at its own check.
 	users, serviceUsers := map[int]string{}, map[int]string{}
 	if settings.DropPrivileges != nil {
-		users[*settings.DropPrivileges.UserNumber] = "the reaper"
+		users[*settings.DropPrivileges.UserNumber] = "the subreaper"
 	}
 	type namedConfinement struct {
 		name string
@@ -554,7 +554,7 @@ const swapLimit = "memory.swap.max"
 var swapLimitAbsent sync.Once
 
 // waitStatusChannels holds, for each child that a caller waits for, the channel that receives its wait status.
-// childrenThatEndInitWhenExited names each child that the reaper watches. outputs names each pipe that a
+// childrenThatEndInitWhenExited names each child that the subreaper watches. outputs names each pipe that a
 // child writes and a log copier copies to the log. waitStatusChannelsLock guards the three maps.
 var (
 	waitStatusChannelsLock        sync.Mutex
@@ -574,8 +574,8 @@ func logLine(name, line string) {
 	logLock.Unlock()
 }
 
-// reap collects every child, the orphans that PID 1 inherits included, so one loop is the only caller of wait.
-func reap() {
+// waitForEveryChild collects every child, the orphans that PID 1 inherits included, so one loop is the only caller of wait.
+func waitForEveryChild() {
 	childSignals := make(chan os.Signal, 1)
 	signal.Notify(childSignals, syscall.SIGCHLD)
 	for range childSignals {
@@ -633,7 +633,7 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 	var pid int
 	if err == nil {
 		pid = child.Process.Pid
-		// reap waits for every child by its number, so the descriptor that Start opened for this one goes.
+		// waitForEveryChild waits for every child by its number, so the descriptor that Start opened for this one goes.
 		child.Process.Release()
 		waitStatusChannels[pid] = ended
 		outputs[reader] = name
@@ -1051,7 +1051,7 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 	if mismatch == errNeverExecuted {
 		os.WriteFile(cgroup+"/cgroup.kill", []byte("1"), 0)
 		// A launch image that has yet to enter the cgroup ends by its number, which stays its own until
-		// reap has waited for it.
+		// waitForEveryChild has waited for it.
 		waitStatusChannelsLock.Lock()
 		if _, running := waitStatusChannels[pid]; running {
 			syscall.Kill(pid, syscall.SIGKILL)
@@ -1493,7 +1493,7 @@ func main() {
 	if console, err := os.OpenFile("/dev/console", os.O_WRONLY, 0); err == nil {
 		logOutput = console
 	}
-	go reap()
+	go waitForEveryChild()
 	file, err := os.Open("/etc/confined.json")
 	if err == nil {
 		// A misspelled key would otherwise start its service without the confinement the key names.
@@ -1579,15 +1579,15 @@ func main() {
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
 	case <-allStarted:
 	}
-	// reap waits under this lock, which stays held, so the reaper receives each child that ends from here on.
+	// waitForEveryChild waits under this lock, which stays held, so the subreaper receives each child that ends from here on.
 	waitStatusChannelsLock.Lock()
-	// The expired deadline ends each log copier after the lines it has read, and the reaper reads the rest.
+	// The expired deadline ends each log copier after the lines it has read, and the subreaper reads the rest.
 	for output := range outputs {
 		output.SetReadDeadline(time.Now())
 	}
 	logCopiers.Wait()
 	own, err := os.Executable()
-	command := []string{filepath.Join(filepath.Dir(own), "reaper")}
+	command := []string{filepath.Join(filepath.Dir(own), "subreaper")}
 	for pid, name := range childrenThatEndInitWhenExited {
 		if _, running := waitStatusChannels[pid]; !running {
 			err = fmt.Errorf("%s ended before the init dropped its privileges", name)
