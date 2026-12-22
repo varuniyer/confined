@@ -50,7 +50,7 @@ func allowedSystemCalls(t *testing.T, commands, architecture string, arguments .
 // sync_file_range2 as well, and 277 in amd64's.
 func TestSyncFileRangeReachesTheFilter(t *testing.T) {
 	commands := buildCommands(t)
-	for _, program := range []string{"./testdata/sync-file-range-syscall", "./testdata/sync-file-range-unix"} {
+	for _, program := range []string{"./testdata/sync-file-range-system-call", "./testdata/sync-file-range-unix"} {
 		for architecture, number := range map[string]int64{"arm64": 84, "amd64": 277} {
 			t.Run(program+" "+architecture, func(t *testing.T) {
 				// Each run of go-system-calls is a new process, whose maps take a new order.

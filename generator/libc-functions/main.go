@@ -27,7 +27,7 @@ func main() {
 		lines, _ := program.Operations(name)
 		isUnresolved := false
 		for _, line := range lines {
-			if number, isSyscall := strings.CutPrefix(line, "syscall "); isSyscall {
+			if number, isSystemCall := strings.CutPrefix(line, "syscall "); isSystemCall {
 				fields = append(fields, number)
 			} else if declared, isDeclared := strings.CutPrefix(line, "libc "); isDeclared {
 				fields = append(fields, "needs:"+declared)

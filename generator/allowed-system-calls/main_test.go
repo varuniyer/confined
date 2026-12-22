@@ -3,13 +3,13 @@ package main
 import (
 	"testing"
 
-	"confined/generator/syscallnames"
+	"confined/generator/systemcallnames"
 )
 
 // The table holds every SYS_ name of both packages under the number that the package gives it.
 func TestTableHoldsEveryNameOfBothPackages(t *testing.T) {
 	for _, architecture := range []string{"arm64", "amd64"} {
-		packageNumbers, err := syscallnames.Numbers(architecture)
+		packageNumbers, err := systemcallnames.Numbers(architecture)
 		if err != nil {
 			t.Fatal(err)
 		}

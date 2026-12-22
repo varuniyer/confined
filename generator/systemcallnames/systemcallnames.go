@@ -1,6 +1,6 @@
-// Package syscallnames reads the system call numbers that the standard library's syscall package and
+// Package systemcallnames reads the system call numbers that the standard library's syscall package and
 // golang.org/x/sys/unix name for Linux on one architecture.
-package syscallnames
+package systemcallnames
 
 import (
 	"fmt"
@@ -27,9 +27,9 @@ func Numbers(architecture string) (map[string]map[string]int64, error) {
 		packageNumbers[loadedPackage.PkgPath] = map[string]int64{}
 		scope := loadedPackage.Types.Scope()
 		for _, constantName := range scope.Names() {
-			name, isSyscall := strings.CutPrefix(constantName, "SYS_")
+			name, isSystemCall := strings.CutPrefix(constantName, "SYS_")
 			declared, isConstant := scope.Lookup(constantName).(*types.Const)
-			if !isSyscall || !isConstant {
+			if !isSystemCall || !isConstant {
 				continue
 			}
 			number, exact := constant.Int64Val(declared.Val())

@@ -62,10 +62,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	// syscallNames maps the value of each SYS_ constant to the first of its names in sorted order, in whichever
+	// systemCallNames maps the value of each SYS_ constant to the first of its names in sorted order, in whichever
 	// order the packages come, and requestNames maps every other constant of golang.org/x/sys/unix, among
 	// which the ioctl requests are, to its names.
-	syscallNames, requestNames := map[int64]string{}, map[int64][]string{}
+	systemCallNames, requestNames := map[int64]string{}, map[int64][]string{}
 	for _, ssaPackage := range program.AllPackages() {
 		path := ssaPackage.Pkg.Path()
 		if path != "syscall" && path != "golang.org/x/sys/unix" {
@@ -82,8 +82,8 @@ func main() {
 				continue
 			}
 			if strings.HasPrefix(name, "SYS_") {
-				if kept, named := syscallNames[value]; !named || name < kept {
-					syscallNames[value] = name
+				if kept, named := systemCallNames[value]; !named || name < kept {
+					systemCallNames[value] = name
 				}
 			} else if path == "golang.org/x/sys/unix" {
 				requestNames[value] = append(requestNames[value], name)
@@ -91,7 +91,7 @@ func main() {
 		}
 	}
 
-	syscalls, requests, unresolved := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	systemCalls, requests, unresolved := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var lines []string
 	reachable := rta.Analyze(roots, false).Reachable
 	for function := range reachable {
@@ -119,11 +119,11 @@ func main() {
 						unresolved["system call in "+function.String()] = true
 						continue
 					}
-					name, known := syscallNames[number.Int64()]
+					name, known := systemCallNames[number.Int64()]
 					if !known {
 						name = fmt.Sprint(number.Int64())
 					}
-					syscalls[name] = true
+					systemCalls[name] = true
 					if name == "SYS_IOCTL" && len(arguments) > 2 {
 						if request, isConstant := arguments[2].(*ssa.Const); isConstant {
 							requests[fmt.Sprintf("%#x ", request.Int64())+strings.Join(requestNames[request.Int64()], "|")] = true
@@ -145,16 +145,16 @@ func main() {
 			for _, line := range strings.Split(string(content), "\n") {
 				if fields := strings.Fields(line); len(fields) == 3 && fields[0] == "#define" && strings.HasPrefix(fields[1], "SYS_") {
 					name := fields[2]
-					if number, err := strconv.ParseInt(fields[2], 10, 64); err == nil && syscallNames[number] != "" {
-						name = syscallNames[number]
+					if number, err := strconv.ParseInt(fields[2], 10, 64); err == nil && systemCallNames[number] != "" {
+						name = systemCallNames[number]
 					}
-					syscalls[name] = true
+					systemCalls[name] = true
 				}
 			}
 		}
 	})
 	fmt.Fprintf(os.Stderr, "reachable functions: %d\n", len(reachable))
-	for prefix, items := range map[string]map[string]bool{"syscall": syscalls, "ioctl": requests, "unresolved": unresolved} {
+	for prefix, items := range map[string]map[string]bool{"syscall": systemCalls, "ioctl": requests, "unresolved": unresolved} {
 		for item := range items {
 			lines = append(lines, prefix+" "+item)
 		}
