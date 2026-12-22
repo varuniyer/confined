@@ -1,4 +1,4 @@
-// The libc-table command prints a "row" line for each function of a libc's LLVM IR and assembly files:
+// The libc-functions command prints a "row" line for each function of a libc's LLVM IR and assembly files:
 // the function's name, the numbers of the system calls it reaches, a "needs:" or "weak:" field for each
 // function the files only declare, and "unresolved" when it reaches a system call with a variable number.
 package main
@@ -13,12 +13,12 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: libc-table <file.ll or file.s>...")
+		fmt.Fprintln(os.Stderr, "usage: libc-functions <file.ll or file.s>...")
 		os.Exit(2)
 	}
 	program, err := llvmir.Load(os.Args[1:])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "libc-table:", err)
+		fmt.Fprintln(os.Stderr, "libc-functions:", err)
 		os.Exit(1)
 	}
 	fmt.Println("architecture", program.Architecture)

@@ -6,13 +6,13 @@ Once PID 1 holds no capability, the kernel restarts the machine when the reaper 
 
 Give the table's `user_id` to the reaper alone, because a process that runs as the same user can trace the reaper and send it signals. The init refuses a service or a helper that names that `user_id`.
 
-The generator derives the reaper's `allowed_syscalls` entry (see [The system call filter of a Go program](generator.md#the-system-call-filter-of-a-go-program)), and the repository holds it for each architecture (see [The system call lists of the init's commands](builds-and-releases.md#the-system-call-lists-of-the-inits-commands)). The table takes that member beside its ids:
+The generator derives the reaper's `allowed_system_calls` entry (see [The system call filter of a Go program](generator.md#the-system-call-filter-of-a-go-program)), and the repository holds it for each architecture (see [The system call lists of the init's commands](builds-and-releases.md#the-system-call-lists-of-the-inits-commands)). The table takes that member beside its ids:
 
 ```
 "drop_privileges": {
   "user_id": 990,
   "group_id": 990,
-  "allowed_syscalls": [17, 19, 20]
+  "allowed_system_calls": [17, 19, 20]
 }
 ```
 

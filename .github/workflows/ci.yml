@@ -51,11 +51,11 @@ jobs:
       # A changed list shows that a module update or a new Go release changed what the generator prints
       # for the init, the reaper, or a helper.
       - run: |
-          (cd generator && go build -o "$RUNNER_TEMP" ./go-operations ./allowed-syscalls)
+          (cd generator && go build -o "$RUNNER_TEMP" ./go-system-calls ./allowed-system-calls)
           for command in . reaper connection-limiter outbound-proxy; do
             for architecture in arm64 amd64; do
-              (cd init && GOARCH=$architecture "$RUNNER_TEMP/go-operations" ./$command > ../generator/init-system-calls/$command/$architecture.list)
-              "$RUNNER_TEMP/allowed-syscalls" $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.json
+              (cd init && GOARCH=$architecture "$RUNNER_TEMP/go-system-calls" ./$command > ../generator/init-system-calls/$command/$architecture.list)
+              "$RUNNER_TEMP/allowed-system-calls" $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.json
             done
           done
           if ! git diff --exit-code generator/init-system-calls; then

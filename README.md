@@ -22,9 +22,9 @@ You need Go, and Podman to run the init as PID 1 of a container.
    ```
 4. Derive the system call filter of a program, here the reaper's (see [An init that drops its privileges](docs/privilege-drop.md)):
    ```
-   (cd generator && CGO_ENABLED=0 go build -o ../build/ ./go-operations ./allowed-syscalls)
-   (cd init && ../build/go-operations ./reaper) > build/reaper.list
-   build/allowed-syscalls "$(go env GOARCH)" build/reaper.list
+   (cd generator && CGO_ENABLED=0 go build -o ../build/ ./go-system-calls ./allowed-system-calls)
+   (cd init && ../build/go-system-calls ./reaper) > build/reaper.list
+   build/allowed-system-calls "$(go env GOARCH)" build/reaper.list
    ```
 
 ## Documentation

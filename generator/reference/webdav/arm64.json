@@ -1,5 +1,5 @@
 {
-  "allowed_syscalls": [
+  "allowed_system_calls": [
     17,
     19,
     20,

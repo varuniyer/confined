@@ -62,12 +62,12 @@ type step struct {
 // calls are numbers of the machine's architecture. A port list permits TCP on those ports alone, and
 // any path list permits the files beneath the listed paths and the command alone.
 type confinement struct {
-	AllowedSyscalls *[]int    `json:"allowed_syscalls"`
-	ConnectTCPPorts *[]int    `json:"connect_tcp_ports"`
-	BindTCPPorts    *[]int    `json:"bind_tcp_ports"`
-	ReadPaths       *[]string `json:"read_paths"`
-	WritePaths      *[]string `json:"write_paths"`
-	ExecutePaths    *[]string `json:"execute_paths"`
+	AllowedSystemCalls *[]int    `json:"allowed_system_calls"`
+	ConnectTCPPorts    *[]int    `json:"connect_tcp_ports"`
+	BindTCPPorts       *[]int    `json:"bind_tcp_ports"`
+	ReadPaths          *[]string `json:"read_paths"`
+	WritePaths         *[]string `json:"write_paths"`
+	ExecutePaths       *[]string `json:"execute_paths"`
 }
 
 // ids name the user and the group that a process runs as, with its supplementary groups empty. Its
@@ -365,11 +365,11 @@ func (c configuration) refusal() error {
 	}
 	for _, confined := range confinements {
 		// A filter of execve alone answers the write and the exit of its process with an error.
-		if confined.AllowedSyscalls != nil && len(*confined.AllowedSyscalls) == 0 {
-			return fmt.Errorf("%s: allowed_syscalls needs one number or more", confined.name)
+		if confined.AllowedSystemCalls != nil && len(*confined.AllowedSystemCalls) == 0 {
+			return fmt.Errorf("%s: allowed_system_calls needs one number or more", confined.name)
 		}
-		if confined.AllowedSyscalls != nil {
-			for _, number := range *confined.AllowedSyscalls {
+		if confined.AllowedSystemCalls != nil {
+			for _, number := range *confined.AllowedSystemCalls {
 				// The filter compares 32 bits, in which a number past them equals another call's.
 				if number < 0 || number > math.MaxInt32 {
 					return fmt.Errorf("%s: the system call number %d is outside 0 to %d", confined.name, number, math.MaxInt32)
@@ -524,8 +524,8 @@ func (c configuration) refusal() error {
 			if !helper.named() {
 				return fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names a user_id and a group_id greater than 0", s.Name)
 			}
-			if helper.AllowedSyscalls == nil {
-				return fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names the allowed_syscalls of its helper", s.Name)
+			if helper.AllowedSystemCalls == nil {
+				return fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names the allowed_system_calls of its helper", s.Name)
 			}
 			if holder, held := users[*helper.UserID]; held {
 				return fmt.Errorf("%s: the user_id %d of a helper belongs to %s", s.Name, *helper.UserID, holder)
@@ -760,7 +760,7 @@ var systemCallNumbers = map[string]architectureNumbers{
 	"amd64": {architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, execve: 59, write: 1, exitGroup: 231},
 }
 
-// systemCallFilter returns the seccomp program of an allowed_syscalls list. Its fixed rules come ahead
+// systemCallFilter returns the seccomp program of an allowed_system_calls list. Its fixed rules come ahead
 // of the list, so they hold for a call that the list names.
 func systemCallFilter(allowed []int, numbers architectureNumbers) []syscall.SockFilter {
 	// The return value 0x00050000 is SECCOMP_RET_ERRNO, which fails the call with the error in its low bits.
@@ -954,12 +954,12 @@ func launch(c launchSettings, command []string) error {
 	if _, _, errno := syscall.Syscall(446, ruleset, 0, 0); errno != 0 {
 		return fmt.Errorf("landlock_restrict_self: %w", errno)
 	}
-	if c.AllowedSyscalls != nil {
+	if c.AllowedSystemCalls != nil {
 		numbers, known := systemCallNumbers[runtime.GOARCH]
 		if !known {
 			return fmt.Errorf("no system call numbers for %s", runtime.GOARCH)
 		}
-		filter := systemCallFilter(*c.AllowedSyscalls, numbers)
+		filter := systemCallFilter(*c.AllowedSystemCalls, numbers)
 		// The prctl call is PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
 			return errno
@@ -991,7 +991,7 @@ func verify(pid int, s service, cgroup string, networkNamespace *os.File) error 
 		if setsNoNewPrivileges(s.ids, s.Capabilities, s.confinement, networkNamespace != nil) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
 			return fmt.Errorf("%s runs without no-new-privileges", s.Name)
 		}
-		if s.AllowedSyscalls != nil && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
+		if s.AllowedSystemCalls != nil && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
 			return fmt.Errorf("%s runs without its system call filter", s.Name)
 		}
 		if s.UserID != nil {
@@ -1598,7 +1598,7 @@ func main() {
 	}
 	if err == nil {
 		err = launch(launchSettings{ids: loaded.DropPrivileges.ids, opensCommandAlone: true,
-			confinement: confinement{AllowedSyscalls: loaded.DropPrivileges.AllowedSyscalls, ConnectTCPPorts: &[]int{}, BindTCPPorts: &[]int{}}}, command)
+			confinement: confinement{AllowedSystemCalls: loaded.DropPrivileges.AllowedSystemCalls, ConnectTCPPorts: &[]int{}, BindTCPPorts: &[]int{}}}, command)
 	}
 	logLine("failed", err.Error())
 	stop(syscall.LINUX_REBOOT_CMD_RESTART)

@@ -10,40 +10,40 @@ import (
 	"testing"
 )
 
-// buildCommands compiles go-operations and allowed-syscalls into a new directory, which it returns.
+// buildCommands compiles go-system-calls and allowed-system-calls into a new directory, which it returns.
 func buildCommands(t *testing.T) string {
 	commands := t.TempDir()
-	build := exec.Command("go", "build", "-o", commands+string(filepath.Separator), ".", "../allowed-syscalls")
+	build := exec.Command("go", "build", "-o", commands+string(filepath.Separator), ".", "../allowed-system-calls")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, output)
 	}
 	return commands
 }
 
-// allowedSyscalls returns the numbers that allowed-syscalls derives for the architecture from the list
-// that go-operations prints under the arguments.
-func allowedSyscalls(t *testing.T, commands, architecture string, arguments ...string) []int64 {
-	operations := exec.Command(filepath.Join(commands, "go-operations"), arguments...)
+// allowedSystemCalls returns the numbers that allowed-system-calls derives for the architecture from the list
+// that go-system-calls prints under the arguments.
+func allowedSystemCalls(t *testing.T, commands, architecture string, arguments ...string) []int64 {
+	operations := exec.Command(filepath.Join(commands, "go-system-calls"), arguments...)
 	operations.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+architecture)
 	list, err := operations.Output()
 	if err != nil {
-		t.Fatalf("go-operations: %v", err)
+		t.Fatalf("go-system-calls: %v", err)
 	}
 	listPath := filepath.Join(t.TempDir(), "program.list")
 	if err := os.WriteFile(listPath, list, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := exec.Command(filepath.Join(commands, "allowed-syscalls"), architecture, listPath).CombinedOutput()
+	encoded, err := exec.Command(filepath.Join(commands, "allowed-system-calls"), architecture, listPath).CombinedOutput()
 	if err != nil {
-		t.Fatalf("allowed-syscalls: %v\n%s", err, encoded)
+		t.Fatalf("allowed-system-calls: %v\n%s", err, encoded)
 	}
 	var entry struct {
-		AllowedSyscalls []int64 `json:"allowed_syscalls"`
+		AllowedSystemCalls []int64 `json:"allowed_system_calls"`
 	}
 	if err := json.Unmarshal(encoded, &entry); err != nil {
 		t.Fatal(err)
 	}
-	return entry.AllowedSyscalls
+	return entry.AllowedSystemCalls
 }
 
 // The numbers are the kernel's: sync_file_range is 84 in arm64's table, where the kernel names it
@@ -53,9 +53,9 @@ func TestSyncFileRangeReachesTheFilter(t *testing.T) {
 	for _, program := range []string{"./testdata/sync-file-range-syscall", "./testdata/sync-file-range-unix"} {
 		for architecture, number := range map[string]int64{"arm64": 84, "amd64": 277} {
 			t.Run(program+" "+architecture, func(t *testing.T) {
-				// Each run of go-operations is a new process, whose maps take a new order.
+				// Each run of go-system-calls is a new process, whose maps take a new order.
 				for run := 0; run < 3; run++ {
-					if allowed := allowedSyscalls(t, commands, architecture, program); !slices.Contains(allowed, number) {
+					if allowed := allowedSystemCalls(t, commands, architecture, program); !slices.Contains(allowed, number) {
 						t.Fatalf("the filter lacks %d: %v", number, allowed)
 					}
 				}
@@ -69,16 +69,16 @@ func TestANeverCalledFunctionsSystemCallStaysOutOfTheFilter(t *testing.T) {
 	commands := buildCommands(t)
 	for architecture, numbers := range map[string]struct{ syncFileRange, getppid int64 }{"arm64": {84, 173}, "amd64": {277, 110}} {
 		t.Run(architecture, func(t *testing.T) {
-			if allowed := allowedSyscalls(t, commands, architecture, "./testdata/two-commands"); !slices.Contains(allowed, numbers.syncFileRange) || !slices.Contains(allowed, numbers.getppid) {
+			if allowed := allowedSystemCalls(t, commands, architecture, "./testdata/two-commands"); !slices.Contains(allowed, numbers.syncFileRange) || !slices.Contains(allowed, numbers.getppid) {
 				t.Fatalf("the filter of every run lacks %d or %d: %v", numbers.syncFileRange, numbers.getppid, allowed)
 			}
-			if allowed := allowedSyscalls(t, commands, architecture, "-never-called", "syncCommand", "./testdata/two-commands"); slices.Contains(allowed, numbers.syncFileRange) || !slices.Contains(allowed, numbers.getppid) {
+			if allowed := allowedSystemCalls(t, commands, architecture, "-never-called", "syncCommand", "./testdata/two-commands"); slices.Contains(allowed, numbers.syncFileRange) || !slices.Contains(allowed, numbers.getppid) {
 				t.Fatalf("the filter of the runs without syncCommand holds %d or lacks %d: %v", numbers.syncFileRange, numbers.getppid, allowed)
 			}
 		})
 	}
-	refusal, err := exec.Command(filepath.Join(commands, "go-operations"), "-never-called", "syncCommand,absent", "./testdata/two-commands").CombinedOutput()
+	refusal, err := exec.Command(filepath.Join(commands, "go-system-calls"), "-never-called", "syncCommand,absent", "./testdata/two-commands").CombinedOutput()
 	if err == nil || !strings.Contains(string(refusal), "absent") {
-		t.Fatalf("go-operations took a function that the program lacks: %v\n%s", err, refusal)
+		t.Fatalf("go-system-calls took a function that the program lacks: %v\n%s", err, refusal)
 	}
 }

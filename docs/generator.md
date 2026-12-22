@@ -6,36 +6,36 @@ The first analyzer covers Go programs.
 
 ## The system call filter of a Go program
 
-These two commands derive the `allowed_syscalls` entry of a Go program, here the reaper's:
+These two commands derive the `allowed_system_calls` entry of a Go program, here the reaper's:
 
 ```
-(cd init && go-operations ./reaper) > reaper.list
-allowed-syscalls arm64 reaper.list
+(cd init && go-system-calls ./reaper) > reaper.list
+allowed-system-calls arm64 reaper.list
 ```
 
-`allowed-syscalls` derives the entry from the list of `go-operations` and prints a JSON object whose one member is `allowed_syscalls`, a list of system call numbers. The `.list` file that `go-operations` printed holds each call under the name that the program's source gives it, or under the first in sorted order of the names that the standard library's `syscall` package and `golang.org/x/sys/unix` give a number with several names. The same two commands derive the entry of the connection limiter from `./connection-limiter` and the entry of the outbound proxy from `./outbound-proxy`.
+`allowed-system-calls` derives the entry from the list of `go-system-calls` and prints a JSON object whose one member is `allowed_system_calls`, a list of system call numbers. The `.list` file that `go-system-calls` printed holds each call under the name that the program's source gives it, or under the first in sorted order of the names that the standard library's `syscall` package and `golang.org/x/sys/unix` give a number with several names. The same two commands derive the entry of the connection limiter from `./connection-limiter` and the entry of the outbound proxy from `./outbound-proxy`.
 
 ### One binary with several commands
 
 A binary that holds a long-running server and a short command, such as one that hashes a password typed at a terminal, reaches the system calls of both from its `main` function. `-never-called` derives the list of the runs that skip every function it names. The names are functions of the main package, separated by commas:
 
 ```
-go-operations -never-called hashCommand . > server.list
+go-system-calls -never-called hashCommand . > server.list
 ```
 
-`go-operations` then skips every call that a named function makes, in its body or in a function literal inside it. Every function that a run executes lies on a chain of calls from `main` or from a package's initialization. In a run that skips the named functions, every such chain lies outside them, so the list holds each system call of that run that the list without the flag holds. The list therefore fits a filter that the init applies before it starts the program, for a service whose arguments keep the program out of the named functions. A run that does call one makes system calls outside the list, and the filter ends it.
+`go-system-calls` then skips every call that a named function makes, in its body or in a function literal inside it. Every function that a run executes lies on a chain of calls from `main` or from a package's initialization. In a run that skips the named functions, every such chain lies outside them, so the list holds each system call of that run that the list without the flag holds. The list therefore fits a filter that the init applies before it starts the program, for a service whose arguments keep the program out of the named functions. A run that does call one makes system calls outside the list, and the filter ends it.
 
 ## Reference cases
 
 `generator/reference/` holds, for each program, a confinement written by hand and tested on a running system. The generator's output for that program is compared with it.
 
 - `generator/reference/wireguard-go/` holds the module and sandbox settings under which wireguard-go 0.0.20250522 created its interface, took a key, port, and peer from `wg`, completed a handshake, carried traffic, took an MTU change and a port change, and removed its socket on stop, with zero denials logged (Fedora 45, selinux-policy 45.33, enforcing, hidden denials shown, 2026-12-18).
-- `generator/reference/wireguard-go/arm64.list` and `arm64.json` hold what `go-operations` and `allowed-syscalls` print for wireguard-go 0.0.20250522, 111 system calls. wireguard-go ran as user 0 under that filter in the init on EC2, where a kernel WireGuard interface in a network namespace completed a handshake with it, answered 3 of 3 pings, carried a 20 MB download, and kept running for 60 seconds on its first start (m9g.medium, Fedora 45, kernel 7.3.9, enforcing, two boots, 2026-12-21).
+- `generator/reference/wireguard-go/arm64.list` and `arm64.json` hold what `go-system-calls` and `allowed-system-calls` print for wireguard-go 0.0.20250522, 111 system calls. wireguard-go ran as user 0 under that filter in the init on EC2, where a kernel WireGuard interface in a network namespace completed a handshake with it, answered 3 of 3 pings, carried a 20 MB download, and kept running for 60 seconds on its first start (m9g.medium, Fedora 45, kernel 7.3.9, enforcing, two boots, 2026-12-21).
 - `generator/reference/webdav/arm64.list` and `arm64.json` hold the same for hacdias's webdav v6.0.0, 95 system calls. The server ran as a user of its own under that filter and answered a PUT with 201, a GET with the file, a PROPFIND with 207, and a wrong password with 401, in four boots in the init on the same EC2 machine (2026-12-21).
 
 Both lists cover arm64, the one architecture they ran on. The commands that write them take the program's source at the named release:
 
 ```
-(cd wireguard-go && GOARCH=arm64 go-operations .) > generator/reference/wireguard-go/arm64.list
-allowed-syscalls arm64 generator/reference/wireguard-go/arm64.list > generator/reference/wireguard-go/arm64.json
+(cd wireguard-go && GOARCH=arm64 go-system-calls .) > generator/reference/wireguard-go/arm64.list
+allowed-system-calls arm64 generator/reference/wireguard-go/arm64.list > generator/reference/wireguard-go/arm64.json
 ```

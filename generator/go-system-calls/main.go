@@ -1,6 +1,6 @@
-// The go-operations command prints the system calls and ioctl requests that a Go program's main function
+// The go-system-calls command prints the system calls and ioctl requests that a Go program's main function
 // can reach and the system calls that the runtime's assembly defines, as the "syscall", "ioctl", and
-// "unresolved" lines that allowed-syscalls reads. A number that is a variable at its call is unresolved.
+// "unresolved" lines that allowed-system-calls reads. A number that is a variable at its call is unresolved.
 package main
 
 import (
@@ -25,7 +25,7 @@ func main() {
 	neverCalled := flag.String("never-called", "", "functions of the main package that the listed runs of the program skip, separated by commas")
 	flag.Parse()
 	if flag.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: go-operations [-never-called function,...] <main package pattern>")
+		fmt.Fprintln(os.Stderr, "usage: go-system-calls [-never-called function,...] <main package pattern>")
 		os.Exit(2)
 	}
 	// The go command on PATH can pass its work to the Go release that GOTOOLCHAIN or go.mod names, and
@@ -33,13 +33,13 @@ func main() {
 	// own go goes first.
 	selectedRoot, err := exec.Command("go", "env", "GOROOT").Output()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "go-operations: go env GOROOT:", err)
+		fmt.Fprintln(os.Stderr, "go-system-calls: go env GOROOT:", err)
 		os.Exit(1)
 	}
 	os.Setenv("PATH", filepath.Join(strings.TrimSpace(string(selectedRoot)), "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	loaded, err := packages.Load(&packages.Config{Mode: packages.LoadAllSyntax}, flag.Arg(0))
 	if err != nil || packages.PrintErrors(loaded) > 0 {
-		fmt.Fprintln(os.Stderr, "go-operations: the package did not load", err)
+		fmt.Fprintln(os.Stderr, "go-system-calls: the package did not load", err)
 		os.Exit(1)
 	}
 	program, initial := ssautil.AllPackages(loaded, ssa.InstantiateGenerics)
@@ -51,14 +51,14 @@ func main() {
 		for _, name := range strings.FieldsFunc(*neverCalled, func(separator rune) bool { return separator == ',' }) {
 			function := mainPackage.Func(name)
 			if function == nil {
-				fmt.Fprintln(os.Stderr, "go-operations: the main package has no function named", name)
+				fmt.Fprintln(os.Stderr, "go-system-calls: the main package has no function named", name)
 				os.Exit(1)
 			}
 			function.Blocks = nil
 		}
 	}
 	if len(roots) == 0 {
-		fmt.Fprintln(os.Stderr, "go-operations: the pattern names no main package")
+		fmt.Fprintln(os.Stderr, "go-system-calls: the pattern names no main package")
 		os.Exit(1)
 	}
 

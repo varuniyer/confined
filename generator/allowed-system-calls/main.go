@@ -1,8 +1,8 @@
 //go:generate go run generate.go
 
-// The allowed-syscalls command turns lists of system calls into the allowed_syscalls entry of a service,
+// The allowed-system-calls command turns lists of system calls into the allowed_system_calls entry of a service,
 // as a JSON object on standard output, with names resolved to the numbers of the architecture in the first
-// argument. A "libc" line takes the system calls of that function's "row" line, which a libc-table file gives.
+// argument. A "libc" line takes the system calls of that function's "row" line, which a libc-functions file gives.
 package main
 
 import (
@@ -23,7 +23,7 @@ func run(architecture string, listPaths []string) error {
 	if !known {
 		return fmt.Errorf("numbers.go holds no architecture named %s", architecture)
 	}
-	// A row gives the fields of a libc-table line after the function's name.
+	// A row gives the fields of a libc-functions line after the function's name.
 	rows, libcFunctions := map[string][]string{}, map[string]string{}
 	// A weak function takes a row only when a table has one.
 	weakFunctions := map[string]bool{}
@@ -115,7 +115,7 @@ func run(architecture string, listPaths []string) error {
 	}
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
 	// The object holds the one member that the init reads, so a configuration takes it as it is.
-	encoded, err := json.MarshalIndent(map[string][]int64{"allowed_syscalls": sorted}, "", "  ")
+	encoded, err := json.MarshalIndent(map[string][]int64{"allowed_system_calls": sorted}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -125,11 +125,11 @@ func run(architecture string, listPaths []string) error {
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: allowed-syscalls <arm64|amd64> <list or table file>...")
+		fmt.Fprintln(os.Stderr, "usage: allowed-system-calls <arm64|amd64> <list or table file>...")
 		os.Exit(2)
 	}
 	if err := run(os.Args[1], os.Args[2:]); err != nil {
-		fmt.Fprintln(os.Stderr, "allowed-syscalls:", err)
+		fmt.Fprintln(os.Stderr, "allowed-system-calls:", err)
 		os.Exit(1)
 	}
 }

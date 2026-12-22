@@ -16,11 +16,11 @@ A release holds every command for arm64 and amd64. It also holds `generator-go.m
 
 ```
 export CGO_ENABLED=0
-(cd generator && go build -o ../build/ ./go-operations ./allowed-syscalls)
+(cd generator && go build -o ../build/ ./go-system-calls ./allowed-system-calls)
 for command in . reaper connection-limiter outbound-proxy; do
   for architecture in arm64 amd64; do
-    (cd init && GOARCH=$architecture ../build/go-operations ./$command > ../generator/init-system-calls/$command/$architecture.list)
-    build/allowed-syscalls $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.json
+    (cd init && GOARCH=$architecture ../build/go-system-calls ./$command > ../generator/init-system-calls/$command/$architecture.list)
+    build/allowed-system-calls $architecture generator/init-system-calls/$command/$architecture.list > generator/init-system-calls/$command/$architecture.json
   done
 done
 ```

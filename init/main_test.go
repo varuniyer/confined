@@ -17,7 +17,7 @@ import (
 	"unsafe"
 )
 
-// everySystemCall is an allowed_syscalls list of each number from 0 to 599, under which a process runs
+// everySystemCall is an allowed_system_calls list of each number from 0 to 599, under which a process runs
 // through the launch image and its filter allows each call.
 var everySystemCall = func() string {
 	numbers := "0"
@@ -268,7 +268,7 @@ func TestEveryProcessStartsWithTheStatedEnvironment(t *testing.T) {
 		"until grep -qx reaper /proc/1/comm; do sleep 0.01; done; cat /proc/1/environ > reaper; for process in /proc/[0-9]*; do if grep -qx connection-limi $process/comm; then cat $process/environ > helper; fi; done")+`"]}],
 		"services": [{"name": "confined-test", "command": ["/bin/sh", "-c", "cat /proc/$$/environ > service; sleep 60"],
 		"environment": ["OF_THE_SERVICE=1"], "limited_listen": [{"address": "127.0.0.1:48211", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1,
-			"user_id": 2001, "group_id": 2001, "allowed_syscalls": [`+everySystemCall+`]}]}], "drop_privileges": {"user_id": 990, "group_id": 990}}`)
+			"user_id": 2001, "group_id": 2001, "allowed_system_calls": [`+everySystemCall+`]}]}], "drop_privileges": {"user_id": 990, "group_id": 990}}`)
 	for process, expected := range map[string]string{"step": pathAssignment + "\x00", "service": pathAssignment + "\x00OF_THE_SERVICE=1\x00", "helper": pathAssignment + "\x00", "reaper": pathAssignment + "\x00"} {
 		if environment, err := os.ReadFile(directory + "/" + process); err != nil || string(environment) != expected {
 			t.Errorf("the %s started with the environment %q %v", process, environment, err)
@@ -307,7 +307,7 @@ func TestLaunchWithoutIdsKeepsTheBoundingSet(t *testing.T) {
 	}
 	line := regexp.MustCompile(`\nCapBnd:\t[0-9a-f]+\n`)
 	// With the filter, the launch image sets no-new-privileges, under which a user other than 0 makes its Landlock domain.
-	if launched, kept := line.FindString(launchedStatus(t, `{"allowed_syscalls": [`+everySystemCall+`]}`)), line.FindString(string(own)); launched != kept {
+	if launched, kept := line.FindString(launchedStatus(t, `{"allowed_system_calls": [`+everySystemCall+`]}`)), line.FindString(string(own)); launched != kept {
 		t.Errorf("a launch without ids runs with %q and the test with %q", launched, kept)
 	}
 }
@@ -381,7 +381,7 @@ func TestInitEndsTheLimiterOfAnAttemptWhoseNextSocketFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.AfterFunc(3500*time.Millisecond, func() { held.Close() })
-	limited := `"sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1, "group_id": 2001, "allowed_syscalls": [` + everySystemCall + `]`
+	limited := `"sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1, "group_id": 2001, "allowed_system_calls": [` + everySystemCall + `]`
 	// With these pauses, the init tries at its start and 1, 3, and 7 seconds later, when the address is free.
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "echo 1 4 > restart-pauses; `+leftByAStep("started",
 		"for process in /proc/[0-9]*; do if grep -qx connection-limi $process/comm; then echo; fi; done > limiters; ls /sys/fs/cgroup | grep -c confined-test-limiter > cgroups; ls -l /proc/1/fd | grep -c socket: > sockets; ls -l /proc/1/fd | grep -c pipe: > pipes")+`"]}, {"reexec": true}],
@@ -461,7 +461,7 @@ func TestInitDoublesThePauseOfAHelperThatKeepsFailing(t *testing.T) {
 	}
 	directory := performAsPID1(t, binary, `{"steps": [{"run": ["/bin/sh", "-c", "echo 1 4 > restart-pauses"]}, {"reexec": true}],
 		"services": [{"name": "first", "command": ["/bin/sh", "-c", "sleep 8; touch done"],
-		"limited_listen": [{"address": "127.0.0.1:48215", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_id": 2001, "group_id": 2001, "allowed_syscalls": [`+everySystemCall+`]}]}]}`)
+		"limited_listen": [{"address": "127.0.0.1:48215", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_id": 2001, "group_id": 2001, "allowed_system_calls": [`+everySystemCall+`]}]}]}`)
 	if pauses := nextStarts(t, directory, "first-limiter"); len(pauses) != 3 || !strings.Contains(pauses[0], " 2 ") || !strings.Contains(pauses[1], " 4 ") || !strings.Contains(pauses[2], " 4 ") {
 		logged, _ := os.ReadFile(directory + "/logged")
 		t.Errorf("the init logged the pauses %q in %q", pauses, logged)
@@ -507,7 +507,7 @@ func TestTheKernelRefusesWritableAndExecutableMemoryUnderTheInit(t *testing.T) {
 func TestLaunchImageReportsACommandThatFailedToExecuteUnderAnyFilter(t *testing.T) {
 	// The number 1 names a call that the launch image leaves alone on both architectures.
 	directory := performAsPID1(t, os.Args[0], `{"services": [
-		{"name": "first", "command": ["/dev/null/first"], "allowed_syscalls": [1]},
+		{"name": "first", "command": ["/dev/null/first"], "allowed_system_calls": [1]},
 		{"name": "second", "command": ["/bin/sh", "-c", "sleep 1 && touch done"], "wait": true}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil {
@@ -611,7 +611,7 @@ func TestInitWritesTheLimitsOfAServiceAndAHelperBeforeEachStarts(t *testing.T) {
 	// The first service reads its own limits at its start, and the second reads those of the first one's limiter.
 	directory := performAsPID1(t, os.Args[0], `{"services": [
 		{"name": "limited", "memory_max": "64M", "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited/memory.max /sys/fs/cgroup/limited/memory.swap.max /sys/fs/cgroup/limited/pids.max > service; sleep 30"],
-			"limited_listen": [{"address": "127.0.0.1:48216", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_id": 2001, "group_id": 2001, "allowed_syscalls": [`+everySystemCall+`]}]},
+			"limited_listen": [{"address": "127.0.0.1:48216", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_id": 2001, "group_id": 2001, "allowed_system_calls": [`+everySystemCall+`]}]},
 		{"name": "reading", "wait": true, "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited-limiter-0/memory.max /sys/fs/cgroup/limited-limiter-0/memory.swap.max /sys/fs/cgroup/limited-limiter-0/pids.max > helper; cat /sys/fs/cgroup/cgroup.subtree_control > controllers; cat /proc/1/cgroup > init; touch done"]}]}`)
 	if cgroup, err := os.ReadFile(directory + "/init"); err != nil || string(cgroup) != "0::/init\n" {
 		t.Errorf("PID 1 runs in the cgroup %q %v", cgroup, err)
@@ -703,7 +703,7 @@ func TestLaunchedProcessSignalsAndReachesAbstractSocketsInItsOwnDomainAlone(t *t
 	// it. The last service names its program without a slash.
 	directory := performAsPID1(t, os.Args[0], `{"services": [
 		{"name": "other", "command": ["/bin/sh", "-c", "echo $$ > other-service; exec sleep 30"]},
-		{"name": "filtered", "wait": true, "command": ["`+os.Args[0]+`", "signals-and-abstract-sockets", "filtered", "`+suffix+`"], "allowed_syscalls": [`+everySystemCall+`]},
+		{"name": "filtered", "wait": true, "command": ["`+os.Args[0]+`", "signals-and-abstract-sockets", "filtered", "`+suffix+`"], "allowed_system_calls": [`+everySystemCall+`]},
 		{"name": "without-a-setting", "wait": true, "command": ["`+os.Args[0]+`", "signals-and-abstract-sockets", "without-a-setting", "`+suffix+`"]},
 		{"name": "last", "wait": true, "command": ["touch", "done"]}]}`)
 	for service, noNewPrivileges := range map[string]string{"filtered": "1", "without-a-setting": "0"} {
@@ -717,7 +717,7 @@ func TestLaunchedProcessSignalsAndReachesAbstractSocketsInItsOwnDomainAlone(t *t
 
 func TestFilterRefusesNamespaceAndTerminalInputCallsThatItsListNames(t *testing.T) {
 	directory := performAsPID1(t, os.Args[0], `{"services": [
-		{"name": "filtered", "wait": true, "command": ["`+os.Args[0]+`", "namespace-and-terminal-calls", "filtered"], "allowed_syscalls": [`+everySystemCall+`]},
+		{"name": "filtered", "wait": true, "command": ["`+os.Args[0]+`", "namespace-and-terminal-calls", "filtered"], "allowed_system_calls": [`+everySystemCall+`]},
 		{"name": "last", "wait": true, "command": ["/bin/touch", "done"]}]}`)
 	expected := "unshare with CLONE_NEWNET: operation not permitted\nunshare with CLONE_FS: <nil>\nsetns: operation not permitted\nclone3: function not implemented\n" +
 		"ioctl with TIOCSTI: operation not permitted\nioctl with TCGETS: inappropriate ioctl for device\na child process: <nil>\n"
@@ -730,7 +730,7 @@ func TestEachServiceAndHelperRunsInAnIPCNamespaceOfItsOwn(t *testing.T) {
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/sh", "-c", "readlink /proc/self/ns/ipc > step; `+leftByAStep("second",
 		"for process in $(cat /sys/fs/cgroup/first-limiter-0/cgroup.procs); do readlink /proc/$process/ns/ipc > helper; done")+`"]}], "services": [
 		{"name": "first", "command": ["/bin/sh", "-c", "readlink /proc/self/ns/ipc > first; sleep 30"],
-			"limited_listen": [{"address": "127.0.0.1:48217", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_id": 2001, "group_id": 2001, "allowed_syscalls": [`+everySystemCall+`]}]},
+			"limited_listen": [{"address": "127.0.0.1:48217", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_id": 2001, "group_id": 2001, "allowed_system_calls": [`+everySystemCall+`]}]},
 		{"name": "second", "wait": true, "command": ["/bin/sh", "-c", "readlink /proc/self/ns/ipc > second"]}]}`)
 	namespaces := map[string]bool{}
 	for _, file := range []string{"step", "first", "second", "helper"} {
