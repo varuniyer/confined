@@ -1,6 +1,6 @@
 // The connection-limiter command accepts TCP connections on file descriptor 3 and joins each allowed one
 // to a service, at the path of its Unix socket or at its TCP address. It refuses a source outside the allowed prefixes, and it blocks a
-// source that passes a limit, so every service behind it gets the same limits.
+// source that passes a limit, so every service that it admits connections to gets the same limits.
 package main
 
 import (

@@ -68,8 +68,8 @@ func startLimiter(t *testing.T, descriptors, idleMilliseconds string) string {
 	return listener.Addr().String()
 }
 
-// sendsBack reports whether the limiter at the address joins a new connection to the service.
-func sendsBack(address string) bool {
+// joinsToService reports whether the limiter at the address joins a new connection to the service.
+func joinsToService(address string) bool {
 	client, err := net.Dial("tcp4", address)
 	if err != nil {
 		return false
@@ -96,16 +96,16 @@ func TestLimiterGoesOnAfterItRanOutOfDescriptors(t *testing.T) {
 		client.Close()
 	}
 	// The limiter closes its side of each of the 32 connections some time after the client's side.
-	for deadline := time.Now().Add(5 * time.Second); !sendsBack(address); time.Sleep(100 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); !joinsToService(address); time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the limiter joined no connection in the 5 seconds after 32 clients held it at 24 descriptors")
 		}
 	}
 }
 
-func TestLimiterClosesAConnectionBeyondTheMostOpen(t *testing.T) {
+func TestLimiterClosesAConnectionBeyondTheMaximumOpenConnections(t *testing.T) {
 	address := startLimiter(t, "4096", "60000")
-	for range connections.MostOpen {
+	for range connections.MaximumOpenConnections {
 		client, err := net.Dial("tcp4", address)
 		if err != nil {
 			t.Fatal(err)
@@ -114,8 +114,8 @@ func TestLimiterClosesAConnectionBeyondTheMostOpen(t *testing.T) {
 	}
 	// The limiter counts a connection once it accepted it, which follows the client's connect.
 	time.Sleep(500 * time.Millisecond)
-	if sendsBack(address) {
-		t.Errorf("the limiter joined a connection beyond %d open ones", connections.MostOpen)
+	if joinsToService(address) {
+		t.Errorf("the limiter joined a connection beyond %d open ones", connections.MaximumOpenConnections)
 	}
 }
 

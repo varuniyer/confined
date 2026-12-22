@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// MostOpen is the number of connections that one helper holds open at a time.
-const MostOpen = 1024
+// MaximumOpenConnections is the number of connections that one helper holds open at a time.
+const MaximumOpenConnections = 1024
 
 // IdleTimeout is how long a joined pair of connections stays open without a byte in either direction.
 var IdleTimeout = 30 * time.Minute
@@ -21,7 +21,7 @@ var open, lastLogged atomic.Int64
 
 // Accept returns the listener's next connection and the function that its handler calls at its end.
 // It waits a second after an error that passes, such as a process at its limit of descriptors, and it
-// closes a connection that arrives while MostOpen are open.
+// closes a connection that arrives while MaximumOpenConnections are open.
 func Accept(listener net.Listener, helper string) (net.Conn, func()) {
 	for {
 		accepted, err := listener.Accept()
@@ -35,14 +35,14 @@ func Accept(listener net.Listener, helper string) (net.Conn, func()) {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", helper, err)
 			os.Exit(1)
 		}
-		if open.Add(1) <= MostOpen {
+		if open.Add(1) <= MaximumOpenConnections {
 			return accepted, func() { open.Add(-1) }
 		}
 		open.Add(-1)
 		accepted.Close()
 		// One line a minute reports the closed connections, whatever their number.
 		if now, logged := time.Now().Unix(), lastLogged.Load(); now-logged >= 60 && lastLogged.CompareAndSwap(logged, now) {
-			fmt.Fprintf(os.Stderr, "%s: closed a connection, because %d are open\n", helper, MostOpen)
+			fmt.Fprintf(os.Stderr, "%s: closed a connection, because %d are open\n", helper, MaximumOpenConnections)
 		}
 	}
 }

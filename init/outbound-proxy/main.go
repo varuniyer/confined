@@ -71,9 +71,9 @@ func main() {
 			}
 			defer destination.Close()
 			io.WriteString(accepted, "HTTP/1.1 200 Connection established\r\n\r\n")
-			// The bytes that arrived behind the request belong to the destination.
-			behind, _ := buffered.Peek(buffered.Buffered())
-			destination.Write(behind)
+			// The bytes that arrived after the request belong to the destination.
+			bytesAfterRequest, _ := buffered.Peek(buffered.Buffered())
+			destination.Write(bytesAfterRequest)
 			connections.Join(accepted, destination)
 		}()
 	}

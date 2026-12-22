@@ -13,18 +13,18 @@ import (
 const (
 	// lineBytes is the length at which a line is cut. The rest of the line follows as the next line.
 	lineBytes = 256
-	// burstLines is the number of lines that a name logs at once.
-	burstLines = 40
+	// lineAllowance is the number of lines that a name logs at once.
+	lineAllowance = 40
 )
 
-// lineInterval is the time after which a name that used up its burstLines logs one more line.
+// lineInterval is the time after which a name that used up its lineAllowance logs one more line.
 var lineInterval = 10 * time.Second
 
 // A lineLimit holds what one name may still log, so every output of that name and each new start share it.
 type lineLimit struct {
-	lines   int
-	counted time.Time
-	dropped int
+	lines            int
+	counted          time.Time
+	droppedLineCount int
 }
 
 var (
@@ -32,21 +32,21 @@ var (
 	lineLimits = map[string]*lineLimit{}
 )
 
-// Lines logs each line from the child's pipe under the name until the pipe ends or fails. With limited
+// Lines logs each line from the child's pipe under the name until the pipe ends or fails. With limitsLines
 // set, it drops the lines beyond the name's limit and logs their number ahead of the name's next line,
 // at the pipe's end, or a lineInterval after the first of them, whichever comes first.
-func Lines(childPipe io.Reader, name string, limited bool, log func(name, line string)) {
+func Lines(childPipe io.Reader, name string, limitsLines bool, log func(name, line string)) {
 	lock.Lock()
 	limit, known := lineLimits[name]
 	if !known {
-		limit = &lineLimit{lines: burstLines, counted: time.Now()}
+		limit = &lineLimit{lines: lineAllowance, counted: time.Now()}
 		lineLimits[name] = limit
 	}
 	lock.Unlock()
 	logDropped := func() {
-		if limit.dropped > 0 {
-			log(name, fmt.Sprintf("dropped %d lines", limit.dropped))
-			limit.dropped = 0
+		if limit.droppedLineCount > 0 {
+			log(name, fmt.Sprintf("dropped %d lines", limit.droppedLineCount))
+			limit.droppedLineCount = 0
 		}
 	}
 	buffered := bufio.NewReaderSize(childPipe, lineBytes)
@@ -56,9 +56,9 @@ func Lines(childPipe io.Reader, name string, limited bool, log func(name, line s
 		if len(line) > 0 {
 			lock.Lock()
 			elapsedIntervals := int(time.Since(limit.counted) / lineInterval)
-			limit.lines, limit.counted = min(burstLines, limit.lines+elapsedIntervals), limit.counted.Add(time.Duration(elapsedIntervals)*lineInterval)
-			if !limited || limit.lines > 0 {
-				if limited {
+			limit.lines, limit.counted = min(lineAllowance, limit.lines+elapsedIntervals), limit.counted.Add(time.Duration(elapsedIntervals)*lineInterval)
+			if !limitsLines || limit.lines > 0 {
+				if limitsLines {
 					limit.lines--
 				}
 				logDropped()
@@ -69,9 +69,9 @@ func Lines(childPipe io.Reader, name string, limited bool, log func(name, line s
 					return character
 				}, strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")))
 			} else {
-				limit.dropped++
+				limit.droppedLineCount++
 				// A name that goes quiet logs no next line, so the first dropped line of a count sets the time of its report.
-				if limit.dropped == 1 {
+				if limit.droppedLineCount == 1 {
 					time.AfterFunc(lineInterval, func() {
 						lock.Lock()
 						logDropped()

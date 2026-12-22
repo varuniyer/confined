@@ -9,10 +9,10 @@ import (
 // Each configuration that the init refuses names a part of the reason.
 func TestRefusal(t *testing.T) {
 	helper := `"user_number": 2001, "group_number": 2001, "allowed_system_calls": [1]`
-	limited := `"address": "192.0.2.1:80", "sources": ["192.0.2.0/24"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1, ` + helper
+	limitedListenFragment := `"address": "192.0.2.1:80", "sources": ["192.0.2.0/24"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1, ` + helper
 	for text, reason := range map[string]string{
-		`{"services": [{"name": "a", "command": ["/bin/true"], "user_number": 1001, "group_number": 1001, "owned_directories": ["/var/lib/a"], "limited_listen": [{` + limited + `}]}], "drop_privileges": {"user_number": 990, "group_number": 990}}`: "",
-		`{"steps": [{"mount": {"source": "tmpfs", "target": "/tmp", "filesystem": "tmpfs"}, "run_command": ["/bin/true"]}]}`:                                                                                                                           "step 0 sets the actions [mount run_command], and a step sets exactly one",
+		`{"services": [{"name": "a", "command": ["/bin/true"], "user_number": 1001, "group_number": 1001, "owned_directories": ["/var/lib/a"], "limited_listen": [{` + limitedListenFragment + `}]}], "drop_privileges": {"user_number": 990, "group_number": 990}}`: "",
+		`{"steps": [{"mount": {"source": "tmpfs", "target": "/tmp", "filesystem": "tmpfs"}, "run_command": ["/bin/true"]}]}`:                                                                                                                                         "step 0 sets the actions [mount run_command], and a step sets exactly one",
 		`{"steps": [{"execute_again": true}, {"timeout_seconds": 5}]}`:                            "step 1 sets the actions [], and a step sets exactly one",
 		`{"services": [{"name": "a", "command": ["/bin/true"], "listen": ["tcp:80", "udp:53"]}]}`: "",
 		`{"services": [{"name": "a", "command": ["/bin/true"], "listen": ["80"]}]}`:               `a: the listen entry "80" is other than tcp:<port> or udp:<port>`,
@@ -95,7 +95,7 @@ func TestRefusal(t *testing.T) {
 		`{"services": [{"name": "a", "command": ["/bin/true"], "user_number": 990, "group_number": 990}], "drop_privileges": {"user_number": 990, "group_number": 990}}`: "a: user_number 990 belongs to the reaper",
 		`{"services": [{"name": "a", "command": ["/bin/true"], "limited_listen": [{"address": "192.0.2.1:80", "sources": ["192.0.2.0/24"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 0, "allowed_system_calls": [1]}]}]}`: "a: each limited_listen and each private_network with a proxy_port names a user_number",
 		`{"services": [{"name": "a", "command": ["/bin/true"], "private_network": {"proxy_port": 3128, "destinations": ["example.org:443"], "user_number": 2001, "group_number": 2001}}]}`:                                                           "names the allowed_system_calls",
-		`{"services": [{"name": "a", "command": ["/bin/true"], "user_number": 2001, "group_number": 2001, "limited_listen": [{` + limited + `}]}]}`:                                                                                                  "a: the user_number 2001 of a helper belongs to the service a",
+		`{"services": [{"name": "a", "command": ["/bin/true"], "user_number": 2001, "group_number": 2001, "limited_listen": [{` + limitedListenFragment + `}]}]}`:                                                                                    "a: the user_number 2001 of a helper belongs to the service a",
 	} {
 		var decoded configuration
 		if err := json.Unmarshal([]byte(text), &decoded); err != nil {

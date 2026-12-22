@@ -60,7 +60,7 @@ type step struct {
 
 // The launch image of the init applies a confinement to itself before it becomes the service. The system
 // calls are numbers of the machine's architecture. A port list permits TCP on those ports alone, and
-// any path list permits the files beneath the listed paths and the command alone.
+// any path list permits the files inside the listed paths and the command alone.
 type confinement struct {
 	AllowedSystemCalls *[]int    `json:"allowed_system_calls"`
 	ConnectTCPPorts    *[]int    `json:"connect_tcp_ports"`
@@ -93,15 +93,15 @@ var capabilityNames = []string{
 	"CAP_AUDIT_READ", "CAP_PERFMON", "CAP_BPF", "CAP_CHECKPOINT_RESTORE",
 }
 
-// limitsCapabilities reports whether a process with these settings holds only the capabilities of kept,
+// limitsCapabilities reports whether a process with these settings holds only the capabilities of capabilityBits,
 // which has one bit for each listed number. A process as user 0 without a list keeps the init's.
-func limitsCapabilities(identity userAndGroup, capabilities *[]string) (kept uint64, limits bool) {
+func limitsCapabilities(identity userAndGroup, capabilities *[]string) (capabilityBits uint64, limits bool) {
 	if capabilities != nil {
 		for _, name := range *capabilities {
-			kept |= 1 << slices.Index(capabilityNames, name)
+			capabilityBits |= 1 << slices.Index(capabilityNames, name)
 		}
 	}
-	return kept, identity.UserNumber != nil || capabilities != nil
+	return capabilityBits, identity.UserNumber != nil || capabilities != nil
 }
 
 // setsNoNewPrivileges reports whether the launch image sets no-new-privileges on a process with these
@@ -245,7 +245,7 @@ var kernelSettings = []kernelSetting{
 func writeKernelSettings(settings []kernelSetting) error {
 	// The first user namespace maps every number to itself in one extent.
 	userNamespaceMap, _ := os.ReadFile("/proc/self/uid_map")
-	keptFromUserNamespace := 0
+	skippedSettingCount := 0
 	for _, setting := range settings {
 		var err error
 		for value := setting.value; ; {
@@ -266,13 +266,13 @@ func writeKernelSettings(settings []kernelSetting) error {
 		case os.IsNotExist(err) && dependsOnBuild:
 			logLine("kernel settings", fmt.Sprintf("passed over %s, which is absent, as in a kernel without %s", setting.name, buildOption))
 		case len(userNamespaceMap) > 0 && !slices.Equal(strings.Fields(string(userNamespaceMap)), []string{"0", "0", "4294967295"}) && (errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EROFS)):
-			keptFromUserNamespace++
+			skippedSettingCount++
 		default:
 			return fmt.Errorf("writing %s to %s: %w", setting.value, setting.name, err)
 		}
 	}
-	if keptFromUserNamespace > 0 {
-		logLine("kernel settings", fmt.Sprintf("passed over %d of %d, which the kernel keeps from a user namespace", keptFromUserNamespace, len(settings)))
+	if skippedSettingCount > 0 {
+		logLine("kernel settings", fmt.Sprintf("passed over %d of %d, which the kernel keeps from a user namespace", skippedSettingCount, len(settings)))
 	}
 	return nil
 }
@@ -358,8 +358,8 @@ func (settings configuration) refusal() error {
 	}
 	for _, configuredService := range settings.Services {
 		confinements = append(confinements, namedConfinement{configuredService.Name, configuredService.confinement})
-		for _, limited := range configuredService.LimitedListen {
-			confinements = append(confinements, namedConfinement{configuredService.Name + ": the limited_listen table of " + limited.Address, limited.confinement})
+		for _, limitedListener := range configuredService.LimitedListen {
+			confinements = append(confinements, namedConfinement{configuredService.Name + ": the limited_listen table of " + limitedListener.Address, limitedListener.confinement})
 		}
 		if configuredService.PrivateNetwork != nil {
 			confinements = append(confinements, namedConfinement{configuredService.Name + ": private_network", configuredService.PrivateNetwork.confinement})
@@ -433,29 +433,29 @@ func (settings configuration) refusal() error {
 				return fmt.Errorf("%s: the listen entry %q is other than tcp:<port> or udp:<port> with a port from 1 to 65535", configuredService.Name, entry)
 			}
 		}
-		for _, limited := range configuredService.LimitedListen {
-			addresses := []string{limited.Address}
-			if limited.ServiceAddress != nil {
-				addresses = append(addresses, *limited.ServiceAddress)
+		for _, limitedListener := range configuredService.LimitedListen {
+			addresses := []string{limitedListener.Address}
+			if limitedListener.ServiceAddress != nil {
+				addresses = append(addresses, *limitedListener.ServiceAddress)
 			}
 			for _, address := range addresses {
 				if parsed, err := netip.ParseAddrPort(address); err != nil || !parsed.Addr().Is4() || parsed.Port() == 0 {
 					return fmt.Errorf("%s: the limited_listen address %q is other than an IPv4 address, a colon, and a port from 1 to 65535", configuredService.Name, address)
 				}
 			}
-			if limited.ServiceAddress != nil && configuredService.PrivateNetwork == nil {
-				return fmt.Errorf("%s: the service_address %s needs a private_network", configuredService.Name, *limited.ServiceAddress)
+			if limitedListener.ServiceAddress != nil && configuredService.PrivateNetwork == nil {
+				return fmt.Errorf("%s: the service_address %s needs a private_network", configuredService.Name, *limitedListener.ServiceAddress)
 			}
-			if len(limited.Sources) == 0 {
-				return fmt.Errorf("%s: the limited_listen table of %s needs one source or more", configuredService.Name, limited.Address)
+			if len(limitedListener.Sources) == 0 {
+				return fmt.Errorf("%s: the limited_listen table of %s needs one source or more", configuredService.Name, limitedListener.Address)
 			}
-			for _, prefix := range limited.Sources {
+			for _, prefix := range limitedListener.Sources {
 				if _, err := netip.ParsePrefix(prefix); err != nil {
 					return fmt.Errorf("%s: the limited_listen source %q is other than an address, a slash, and a prefix length", configuredService.Name, prefix)
 				}
 			}
-			if limited.ConnectionsPerMinute < 1 || limited.OpenConnections < 1 || limited.BlockSeconds < 0 {
-				return fmt.Errorf("%s: the limited_listen table of %s needs connections_per_minute and open_connections of 1 or more and block_seconds of 0 or more", configuredService.Name, limited.Address)
+			if limitedListener.ConnectionsPerMinute < 1 || limitedListener.OpenConnections < 1 || limitedListener.BlockSeconds < 0 {
+				return fmt.Errorf("%s: the limited_listen table of %s needs connections_per_minute and open_connections of 1 or more and block_seconds of 0 or more", configuredService.Name, limitedListener.Address)
 			}
 		}
 		if network := configuredService.PrivateNetwork; network != nil {
@@ -489,9 +489,9 @@ func (settings configuration) refusal() error {
 				return fmt.Errorf("%s: the owned directory %q is other than an absolute path below / without '.', '..', and a doubled or last slash", configuredService.Name, directory)
 			}
 			for _, other := range settings.Services {
-				for _, outer := range other.OwnedDirectories {
-					if other.Name != configuredService.Name && (directory == outer || strings.HasPrefix(directory, outer+"/")) {
-						return fmt.Errorf("%s: the owned directory %s lies in the owned directory %s of %s", configuredService.Name, directory, outer, other.Name)
+				for _, otherDirectory := range other.OwnedDirectories {
+					if other.Name != configuredService.Name && (directory == otherDirectory || strings.HasPrefix(directory, otherDirectory+"/")) {
+						return fmt.Errorf("%s: the owned directory %s lies in the owned directory %s of %s", configuredService.Name, directory, otherDirectory, other.Name)
 					}
 				}
 			}
@@ -500,20 +500,20 @@ func (settings configuration) refusal() error {
 			return fmt.Errorf("%s: owned_directories needs a user_number and a group_number", configuredService.Name)
 		}
 		if configuredService.UserNumber != nil {
-			if holder, held := users[*configuredService.UserNumber]; held {
-				return fmt.Errorf("%s: user_number %d belongs to %s", configuredService.Name, *configuredService.UserNumber, holder)
+			if holderName, taken := users[*configuredService.UserNumber]; taken {
+				return fmt.Errorf("%s: user_number %d belongs to %s", configuredService.Name, *configuredService.UserNumber, holderName)
 			}
 			serviceUsers[*configuredService.UserNumber] = "the service " + configuredService.Name
 		}
 	}
-	for user, holder := range serviceUsers {
-		users[user] = holder
+	for user, holderName := range serviceUsers {
+		users[user] = holderName
 	}
 	for _, configuredService := range settings.Services {
 		var helpers []launchSettings
 		var cgroupEndings []string
-		for index, limited := range configuredService.LimitedListen {
-			helpers = append(helpers, launchSettings{userAndGroup: limited.userAndGroup, confinement: limited.confinement})
+		for index, limitedListener := range configuredService.LimitedListen {
+			helpers = append(helpers, launchSettings{userAndGroup: limitedListener.userAndGroup, confinement: limitedListener.confinement})
 			cgroupEndings = append(cgroupEndings, limiterCgroupEnding+strconv.Itoa(index))
 		}
 		if configuredService.PrivateNetwork != nil && configuredService.PrivateNetwork.ProxyPort != nil {
@@ -532,8 +532,8 @@ func (settings configuration) refusal() error {
 			if helper.AllowedSystemCalls == nil {
 				return fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names the allowed_system_calls of its helper", configuredService.Name)
 			}
-			if holder, held := users[*helper.UserNumber]; held {
-				return fmt.Errorf("%s: the user_number %d of a helper belongs to %s", configuredService.Name, *helper.UserNumber, holder)
+			if holderName, taken := users[*helper.UserNumber]; taken {
+				return fmt.Errorf("%s: the user_number %d of a helper belongs to %s", configuredService.Name, *helper.UserNumber, holderName)
 			}
 			users[*helper.UserNumber] = "a helper of the service " + configuredService.Name
 		}
@@ -669,15 +669,15 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 	return pid, done, nil
 }
 
-func mount(source string, onto filesystem) error {
+func mount(source string, mountedFilesystem filesystem) error {
 	var flags uintptr
-	for _, name := range onto.MountFlags {
+	for _, name := range mountedFilesystem.MountFlags {
 		flags |= mountFlags[name]
 	}
-	if err := os.MkdirAll(onto.Target, 0o755); err != nil {
+	if err := os.MkdirAll(mountedFilesystem.Target, 0o755); err != nil {
 		return err
 	}
-	return syscall.Mount(source, onto.Target, onto.Filesystem, flags, onto.MountOptions)
+	return syscall.Mount(source, mountedFilesystem.Target, mountedFilesystem.Filesystem, flags, mountedFilesystem.MountOptions)
 }
 
 // partitionDevice reads the kernel's own list of block devices, so it needs no udev.
@@ -818,11 +818,11 @@ func launch(settings launchSettings, command []string) error {
 	}
 	// The user and group numbers and capabilities follow setns, which takes CAP_SYS_ADMIN, and precede the filter, which the
 	// service keeps.
-	if kept, limits := limitsCapabilities(settings.userAndGroup, settings.Capabilities); limits {
+	if capabilityBits, limits := limitsCapabilities(settings.userAndGroup, settings.Capabilities); limits {
 		// The prctl call is PR_CAPBSET_DROP, which takes CAP_SETPCAP, so the bounding set goes before the
 		// user and group numbers. It fails with EINVAL past the kernel's last capability.
 		for capability := uintptr(0); ; capability++ {
-			if kept&(1<<capability) != 0 {
+			if capabilityBits&(1<<capability) != 0 {
 				continue
 			}
 			if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 24, capability, 0); errno == syscall.EINVAL {
@@ -849,7 +849,7 @@ func launch(settings launchSettings, command []string) error {
 		}
 		// The header names version 3 of the sets and the calling thread. The data holds the effective,
 		// permitted, and inheritable words of capabilities 0 to 31 and then those of 32 to 63.
-		low, high := uint32(kept), uint32(kept>>32)
+		low, high := uint32(capabilityBits), uint32(capabilityBits>>32)
 		header, sets := [2]uint32{0x20080522, 0}, [6]uint32{low, low, low, high, high, high}
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_CAPSET, uintptr(unsafe.Pointer(&header)), uintptr(unsafe.Pointer(&sets)), 0); errno != 0 {
 			return fmt.Errorf("capset: %w", errno)
@@ -857,7 +857,7 @@ func launch(settings launchSettings, command []string) error {
 		// The prctl call is PR_CAP_AMBIENT with PR_CAP_AMBIENT_RAISE. A user other than 0 keeps its
 		// capabilities across an exec through the ambient set.
 		for capability := range capabilityNames {
-			if kept&(1<<capability) != 0 {
+			if capabilityBits&(1<<capability) != 0 {
 				if _, _, errno := syscall.RawSyscall6(syscall.SYS_PRCTL, 47, 2, uintptr(capability), 0, 0, 0); errno != 0 {
 					return fmt.Errorf("raising %s in the ambient set: %w", capabilityNames[capability], errno)
 				}
@@ -1011,12 +1011,12 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 				}
 			}
 		}
-		if kept, limits := limitsCapabilities(configuredService.userAndGroup, configuredService.Capabilities); limits {
+		if capabilityBits, limits := limitsCapabilities(configuredService.userAndGroup, configuredService.Capabilities); limits {
 			// A service can give up listed capabilities itself, so each set holds no capability outside the list.
 			for _, set := range []string{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"} {
 				_, rest, _ := strings.Cut(string(status), "\n"+set+":\t")
 				line, _, _ := strings.Cut(rest, "\n")
-				if held, err := strconv.ParseUint(line, 16, 64); err != nil || held&^kept != 0 {
+				if capabilitySetBits, err := strconv.ParseUint(line, 16, 64); err != nil || capabilitySetBits&^capabilityBits != 0 {
 					return fmt.Errorf("%s runs with capabilities outside its list in %s", configuredService.Name, set)
 				}
 			}
@@ -1254,7 +1254,7 @@ func supervise(configuredService service, started chan<- error) {
 				return fmt.Errorf("outbound proxy: %w", err)
 			}
 		}
-		for index, limited := range configuredService.LimitedListen {
+		for index, limitedListener := range configuredService.LimitedListen {
 			socketPath := "/run/confined/" + configuredService.Name + "-" + strconv.Itoa(index) + ".sock"
 			limiterCgroup := cgroup + limiterCgroupEnding + strconv.Itoa(index)
 			own, err := os.Executable()
@@ -1266,7 +1266,7 @@ func supervise(configuredService service, started chan<- error) {
 			}
 			if err == nil {
 				os.Remove(socketPath)
-				tcp, err = net.Listen("tcp4", limited.Address)
+				tcp, err = net.Listen("tcp4", limitedListener.Address)
 			}
 			if err == nil {
 				tcpFile, err = tcp.(*net.TCPListener).File()
@@ -1276,7 +1276,7 @@ func supervise(configuredService service, started chan<- error) {
 				tcpFile.Close()
 				os.Remove(socketPath)
 			})
-			if err == nil && limited.ServiceAddress == nil {
+			if err == nil && limitedListener.ServiceAddress == nil {
 				if unix, err = net.Listen("unix", socketPath); err == nil {
 					unixFile, err = unix.(*net.UnixListener).File()
 					// The descriptor of unixFile keeps the socket, and the path stays for the limiter.
@@ -1284,7 +1284,7 @@ func supervise(configuredService service, started chan<- error) {
 					unix.Close()
 				}
 				if err == nil {
-					err = os.Chown(socketPath, *limited.UserNumber, *limited.GroupNumber)
+					err = os.Chown(socketPath, *limitedListener.UserNumber, *limitedListener.GroupNumber)
 				}
 				if err == nil {
 					err = os.Chmod(socketPath, 0o600)
@@ -1292,28 +1292,28 @@ func supervise(configuredService service, started chan<- error) {
 				files = append(files, unixFile)
 			}
 			if err != nil {
-				return fmt.Errorf("listening on %s: %w", limited.Address, err)
+				return fmt.Errorf("listening on %s: %w", limitedListener.Address, err)
 			}
 			format := "plain"
-			if limited.ProxyProtocol {
+			if limitedListener.ProxyProtocol {
 				format = "proxy-protocol"
 			}
-			command := append([]string{filepath.Join(filepath.Dir(own), "connection-limiter"), socketPath, strconv.Itoa(limited.ConnectionsPerMinute),
-				strconv.Itoa(limited.OpenConnections), strconv.Itoa(limited.BlockSeconds), format}, limited.Sources...)
+			command := append([]string{filepath.Join(filepath.Dir(own), "connection-limiter"), socketPath, strconv.Itoa(limitedListener.ConnectionsPerMinute),
+				strconv.Itoa(limitedListener.OpenConnections), strconv.Itoa(limitedListener.BlockSeconds), format}, limitedListener.Sources...)
 			// A limiter joins the service's network namespace only to reach an address that the service binds there.
 			var limiterNamespace *os.File
-			if limited.ServiceAddress != nil {
-				command[1] = *limited.ServiceAddress
+			if limitedListener.ServiceAddress != nil {
+				command[1] = *limitedListener.ServiceAddress
 				limiterNamespace = networkNamespace
 			}
-			endLimiter, err := startHelper(configuredService.Name+"-limiter", command, launchSettings{userAndGroup: limited.userAndGroup, confinement: limited.confinement}, limiterNamespace, limiterCgroup, tcpFile)
+			endLimiter, err := startHelper(configuredService.Name+"-limiter", command, launchSettings{userAndGroup: limitedListener.userAndGroup, confinement: limitedListener.confinement}, limiterNamespace, limiterCgroup, tcpFile)
 			releases = append(releases, endLimiter)
 			if err != nil {
 				return fmt.Errorf("connection limiter: %w", err)
 			}
 		}
 		for _, directory := range configuredService.OwnedDirectories {
-			// Each component opens as a directory beneath the one before it, so a symbolic link that
+			// Each component opens as a directory inside the one before it, so a symbolic link that
 			// another service left on the path fails the start.
 			descriptor, err := syscall.Open("/", syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 			for _, component := range strings.Split(directory[1:], "/") {
@@ -1323,10 +1323,10 @@ func supervise(configuredService service, started chan<- error) {
 					}
 				}
 				if err == nil {
-					var beneath int
-					beneath, err = syscall.Openat(descriptor, component, syscall.O_NOFOLLOW|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+					var componentDescriptor int
+					componentDescriptor, err = syscall.Openat(descriptor, component, syscall.O_NOFOLLOW|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 					syscall.Close(descriptor)
-					descriptor = beneath
+					descriptor = componentDescriptor
 				}
 			}
 			if err == nil {

@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-func logged(output, name string, limited bool) string {
+func logged(output, name string, limitsLines bool) string {
 	var lines strings.Builder
-	Lines(strings.NewReader(output), name, limited, func(name, line string) { lines.WriteString(name + ": " + line + "\n") })
+	Lines(strings.NewReader(output), name, limitsLines, func(name, line string) { lines.WriteString(name + ": " + line + "\n") })
 	return lines.String()
 }
 
@@ -29,27 +29,27 @@ func TestLinesReplacesControlCharacters(t *testing.T) {
 }
 
 func TestLinesDropsTheLinesBeyondTheLimitOfAName(t *testing.T) {
-	flood := strings.Repeat("line\n", burstLines+60)
-	expected := strings.Repeat("flooding: line\n", burstLines) + "flooding: dropped 60 lines\n"
-	if lines := logged(flood, "flooding", true); lines != expected {
+	excessLines := strings.Repeat("line\n", lineAllowance+60)
+	expected := strings.Repeat("excess: line\n", lineAllowance) + "excess: dropped 60 lines\n"
+	if lines := logged(excessLines, "excess", true); lines != expected {
 		t.Errorf("the first output gave %q", lines)
 	}
-	// A second output of the name, such as the service's next start, finds the burst used up.
-	if lines := logged(flood, "flooding", true); lines != "flooding: dropped 100 lines\n" {
+	// A second output of the name, such as the service's next start, finds the line allowance used up.
+	if lines := logged(excessLines, "excess", true); lines != "excess: dropped 100 lines\n" {
 		t.Errorf("the second output gave %q", lines)
 	}
-	if lines := logged(flood, "step", false); lines != strings.Repeat("step: line\n", burstLines+60) {
+	if lines := logged(excessLines, "step", false); lines != strings.Repeat("step: line\n", lineAllowance+60) {
 		t.Errorf("an output without a limit gave %d bytes", len(lines))
 	}
 }
 
 func TestLinesLogsOneMoreLineAfterEachInterval(t *testing.T) {
-	logged(strings.Repeat("line\n", burstLines), "waiting", true)
+	logged(strings.Repeat("line\n", lineAllowance), "waiting", true)
 	lock.Lock()
 	lineLimits["waiting"].counted = lineLimits["waiting"].counted.Add(-2 * lineInterval)
 	lock.Unlock()
 	if lines := logged("a\nb\nc\n", "waiting", true); lines != "waiting: a\nwaiting: b\nwaiting: dropped 1 lines\n" {
-		t.Errorf("two intervals after the burst, three lines gave %q", lines)
+		t.Errorf("two intervals after the line allowance ran out, three lines gave %q", lines)
 	}
 }
 
@@ -70,8 +70,8 @@ func TestLinesLogsTheDroppedLinesOfANameThatGoesQuiet(t *testing.T) {
 		close(ended)
 	}()
 	// The child keeps its pipe open and writes no further line.
-	child.Write([]byte(strings.Repeat("line\n", burstLines+5)))
-	expected := strings.Repeat("quiet: line\n", burstLines) + "quiet: dropped 5 lines\n"
+	child.Write([]byte(strings.Repeat("line\n", lineAllowance+5)))
+	expected := strings.Repeat("quiet: line\n", lineAllowance) + "quiet: dropped 5 lines\n"
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		linesLock.Lock()
 		written := lines.String()
