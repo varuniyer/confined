@@ -66,7 +66,8 @@ type confinement struct {
 	BindTCPPorts    *[]int `json:"bind_tcp_ports"`
 }
 
-// ids name the user and the group that a process runs as, with its supplementary groups and capability sets empty.
+// ids name the user and the group that a process runs as, with its supplementary groups empty. Its
+// capability sets are empty too, unless its service lists capabilities.
 type ids struct {
 	UserID  *int `json:"user_id"`
 	GroupID *int `json:"group_id"`
@@ -77,19 +78,42 @@ func (i ids) named() bool {
 	return i.UserID != nil && i.GroupID != nil && *i.UserID > 0 && *i.GroupID > 0
 }
 
+// capabilityNames holds each capability at the index that is its number in the kernel.
+var capabilityNames = []string{
+	"CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_DAC_READ_SEARCH", "CAP_FOWNER", "CAP_FSETID", "CAP_KILL", "CAP_SETGID",
+	"CAP_SETUID", "CAP_SETPCAP", "CAP_LINUX_IMMUTABLE", "CAP_NET_BIND_SERVICE", "CAP_NET_BROADCAST", "CAP_NET_ADMIN",
+	"CAP_NET_RAW", "CAP_IPC_LOCK", "CAP_IPC_OWNER", "CAP_SYS_MODULE", "CAP_SYS_RAWIO", "CAP_SYS_CHROOT",
+	"CAP_SYS_PTRACE", "CAP_SYS_PACCT", "CAP_SYS_ADMIN", "CAP_SYS_BOOT", "CAP_SYS_NICE", "CAP_SYS_RESOURCE",
+	"CAP_SYS_TIME", "CAP_SYS_TTY_CONFIG", "CAP_MKNOD", "CAP_LEASE", "CAP_AUDIT_WRITE", "CAP_AUDIT_CONTROL",
+	"CAP_SETFCAP", "CAP_MAC_OVERRIDE", "CAP_MAC_ADMIN", "CAP_SYSLOG", "CAP_WAKE_ALARM", "CAP_BLOCK_SUSPEND",
+	"CAP_AUDIT_READ", "CAP_PERFMON", "CAP_BPF", "CAP_CHECKPOINT_RESTORE",
+}
+
+// limitsCapabilities reports whether a process with these settings holds only the capabilities of kept,
+// which has one bit for each listed number. A process as user 0 without a list keeps the init's.
+func limitsCapabilities(i ids, capabilities *[]string) (kept uint64, limits bool) {
+	if capabilities != nil {
+		for _, name := range *capabilities {
+			kept |= 1 << slices.Index(capabilityNames, name)
+		}
+	}
+	return kept, i.UserID != nil || capabilities != nil
+}
+
 // setsNoNewPrivileges reports whether the launch image sets no-new-privileges on a process with these
 // settings. A process without any of them keeps the capabilities of user 0, and an exec of it still
 // enters the SELinux domain or takes the file capabilities that its policy and its file name.
-func setsNoNewPrivileges(i ids, c confinement, joinsPrivateNetwork bool) bool {
-	return i.UserID != nil || c != (confinement{}) || joinsPrivateNetwork
+func setsNoNewPrivileges(i ids, capabilities *[]string, c confinement, joinsPrivateNetwork bool) bool {
+	return i.UserID != nil || capabilities != nil || c != (confinement{}) || joinsPrivateNetwork
 }
 
-// launchSettings is what the init passes to its launch image: the cgroup to enter, the ids to take, the
-// confinement to apply, and the number of the descriptor that holds the network namespace to join. The
+// launchSettings is what the init passes to its launch image: the cgroup to enter, the ids and
+// capabilities to take, the confinement to apply, and the number of the descriptor that holds the network namespace to join. The
 // init sets opensCommandAlone for the reaper, whose one file is its command.
 type launchSettings struct {
 	Cgroup *string `json:"cgroup"`
 	ids
+	Capabilities *[]string `json:"capabilities"`
 	confinement
 	NetworkNamespaceDescriptor *int `json:"network_namespace_descriptor"`
 	opensCommandAlone          bool
@@ -123,6 +147,7 @@ type privateNetwork struct {
 type service struct {
 	Name             string          `json:"name"`
 	Command          []string        `json:"command"`
+	ArgumentsFile    *string         `json:"arguments_file"`
 	Environment      []string        `json:"environment"`
 	Listen           []string        `json:"listen"`
 	LimitedListen    []limitedListen `json:"limited_listen"`
@@ -132,6 +157,7 @@ type service struct {
 	MemoryMax        *string         `json:"memory_max"`
 	OwnedDirectories []string        `json:"owned_directories"`
 	ids
+	Capabilities *[]string `json:"capabilities"`
 	confinement
 	SELinuxContext *string         `json:"selinux_context"`
 	PrivateNetwork *privateNetwork `json:"private_network"`
@@ -369,6 +395,16 @@ func (c configuration) refusal() error {
 		names[s.Name] = true
 		if len(s.Command) == 0 {
 			return fmt.Errorf("%s: a service needs a command", s.Name)
+		}
+		if s.ArgumentsFile != nil && !filepath.IsAbs(*s.ArgumentsFile) {
+			return fmt.Errorf("%s: the arguments_file %q is other than an absolute path", s.Name, *s.ArgumentsFile)
+		}
+		if s.Capabilities != nil {
+			for _, name := range *s.Capabilities {
+				if !slices.Contains(capabilityNames, name) {
+					return fmt.Errorf("%s: unknown capability %q", s.Name, name)
+				}
+			}
 		}
 		if s.MemoryMax != nil && !regexp.MustCompile(`^(max|[0-9]+[KMGTPE]?)$`).MatchString(*s.MemoryMax) {
 			return fmt.Errorf("%s: memory_max holds max or a number of bytes with at most one suffix of K, M, G, T, P, and E, unlike %q", s.Name, *s.MemoryMax)
@@ -759,36 +795,56 @@ func launch(c launchSettings, command []string) error {
 		}
 		syscall.Close(*c.NetworkNamespaceDescriptor)
 	}
-	// The ids follow setns, which takes CAP_SYS_ADMIN, and precede the filter, which the service keeps.
-	if c.UserID != nil {
+	// The ids and capabilities follow setns, which takes CAP_SYS_ADMIN, and precede the filter, which the
+	// service keeps.
+	if kept, limits := limitsCapabilities(c.ids, c.Capabilities); limits {
 		// The prctl call is PR_CAPBSET_DROP, which takes CAP_SETPCAP, so the bounding set goes before the
 		// ids. It fails with EINVAL past the kernel's last capability.
 		for capability := uintptr(0); ; capability++ {
+			if kept&(1<<capability) != 0 {
+				continue
+			}
 			if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 24, capability, 0); errno == syscall.EINVAL {
 				break
 			} else if errno != 0 {
 				return fmt.Errorf("dropping capability %d from the bounding set: %w", capability, errno)
 			}
 		}
-		if err := syscall.Setgroups(nil); err != nil {
-			return fmt.Errorf("setgroups: %w", err)
+		if c.UserID != nil {
+			// The prctl call is PR_SET_KEEPCAPS, under which this thread keeps its permitted set when the
+			// user changes from 0.
+			if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 8, 1, 0); errno != 0 {
+				return fmt.Errorf("keeping capabilities: %w", errno)
+			}
+			if err := syscall.Setgroups(nil); err != nil {
+				return fmt.Errorf("setgroups: %w", err)
+			}
+			if err := syscall.Setresgid(*c.GroupID, *c.GroupID, *c.GroupID); err != nil {
+				return fmt.Errorf("setresgid: %w", err)
+			}
+			if err := syscall.Setresuid(*c.UserID, *c.UserID, *c.UserID); err != nil {
+				return fmt.Errorf("setresuid: %w", err)
+			}
 		}
-		if err := syscall.Setresgid(*c.GroupID, *c.GroupID, *c.GroupID); err != nil {
-			return fmt.Errorf("setresgid: %w", err)
-		}
-		// The kernel empties the effective, permitted, and ambient sets when the user changes from 0.
-		if err := syscall.Setresuid(*c.UserID, *c.UserID, *c.UserID); err != nil {
-			return fmt.Errorf("setresuid: %w", err)
-		}
-		// The header names version 3 of the sets and the calling thread, and the zeroed data empties the
-		// inheritable set, which the change of user keeps.
-		header, sets := [2]uint32{0x20080522, 0}, [6]uint32{}
+		// The header names version 3 of the sets and the calling thread. The data holds the effective,
+		// permitted, and inheritable words of capabilities 0 to 31 and then those of 32 to 63.
+		low, high := uint32(kept), uint32(kept>>32)
+		header, sets := [2]uint32{0x20080522, 0}, [6]uint32{low, low, low, high, high, high}
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_CAPSET, uintptr(unsafe.Pointer(&header)), uintptr(unsafe.Pointer(&sets)), 0); errno != 0 {
 			return fmt.Errorf("capset: %w", errno)
 		}
+		// The prctl call is PR_CAP_AMBIENT with PR_CAP_AMBIENT_RAISE. A user other than 0 keeps its
+		// capabilities across an exec through the ambient set.
+		for capability := range capabilityNames {
+			if kept&(1<<capability) != 0 {
+				if _, _, errno := syscall.RawSyscall6(syscall.SYS_PRCTL, 47, 2, uintptr(capability), 0, 0, 0); errno != 0 {
+					return fmt.Errorf("raising %s in the ambient set: %w", capabilityNames[capability], errno)
+				}
+			}
+		}
 	}
 	// PR_SET_NO_NEW_PRIVS lets a thread without CAP_SYS_ADMIN restrict itself with Landlock and seccomp.
-	if setsNoNewPrivileges(c.ids, c.confinement, c.NetworkNamespaceDescriptor != nil) {
+	if setsNoNewPrivileges(c.ids, c.Capabilities, c.confinement, c.NetworkNamespaceDescriptor != nil) {
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 {
 			return errno
 		}
@@ -884,7 +940,7 @@ func verify(pid int, s service, cgroup string, networkNamespace *os.File) error 
 		if !ownCommand && syscall.Stat(process+"/exe", &running) == nil && running.Dev == own.Dev && running.Ino == own.Ino {
 			return errNeverExecuted
 		}
-		if setsNoNewPrivileges(s.ids, s.confinement, networkNamespace != nil) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
+		if setsNoNewPrivileges(s.ids, s.Capabilities, s.confinement, networkNamespace != nil) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
 			return fmt.Errorf("%s runs without no-new-privileges", s.Name)
 		}
 		if s.AllowedSyscalls != nil && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
@@ -897,9 +953,14 @@ func verify(pid int, s service, cgroup string, networkNamespace *os.File) error 
 					return fmt.Errorf("%s runs with another %s than %d", s.Name, line, id)
 				}
 			}
+		}
+		if kept, limits := limitsCapabilities(s.ids, s.Capabilities); limits {
+			// A service can give up listed capabilities itself, so each set holds no capability outside the list.
 			for _, set := range []string{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"} {
-				if !strings.Contains(string(status), "\n"+set+":\t0000000000000000\n") {
-					return fmt.Errorf("%s runs with capabilities in %s", s.Name, set)
+				_, rest, _ := strings.Cut(string(status), "\n"+set+":\t")
+				line, _, _ := strings.Cut(rest, "\n")
+				if held, err := strconv.ParseUint(line, 16, 64); err != nil || held&^kept != 0 {
+					return fmt.Errorf("%s runs with capabilities outside its list in %s", s.Name, set)
 				}
 			}
 		}
@@ -1236,7 +1297,7 @@ func supervise(s service, started chan<- error) {
 					command[0] = path
 				}
 				// Every service starts through the launch image, which makes the service's Landlock domain.
-				command, files = throughLaunch(command, files, launchSettings{ids: s.ids, confinement: s.confinement}, networkNamespace, cgroup)
+				command, files = throughLaunch(command, files, launchSettings{ids: s.ids, Capabilities: s.Capabilities, confinement: s.confinement}, networkNamespace, cgroup)
 			} else {
 				for _, release := range slices.Backward(releases) {
 					release()
@@ -1255,7 +1316,17 @@ func supervise(s service, started chan<- error) {
 			if s.MemoryMax != nil {
 				limits["memory.max"], limits[swapLimit] = *s.MemoryMax, "0"
 			}
-			pid, done, err = start(s.Name, command, s.Environment, files, &cgroup, limits, s.Restart)
+			// Each start reads the arguments file again, one argument from each line.
+			arguments := slices.Clone(command)
+			if s.ArgumentsFile != nil {
+				var content []byte
+				if content, err = os.ReadFile(*s.ArgumentsFile); len(content) > 0 {
+					arguments = append(arguments, strings.Split(strings.TrimSuffix(string(content), "\n"), "\n")...)
+				}
+			}
+			if err == nil {
+				pid, done, err = start(s.Name, arguments, s.Environment, files, &cgroup, limits, s.Restart)
+			}
 		}
 		if done != nil {
 			if err = verify(pid, s, cgroup, networkNamespace); err != nil {

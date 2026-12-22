@@ -1,6 +1,8 @@
 # A service's user and group
 
-A service that names a `user_id` and a `group_id` runs as that user and group, with an empty list of supplementary groups and with every capability set empty: the bounding, effective, permitted, inheritable, and ambient sets. A service names both or neither, and two services can name the same ids. Both are numbers greater than 0, because the init takes each id as the configuration gives it. A service that names neither runs as user 0 with the capabilities and the bounding set of the init, which the DHCP client needs.
+A service that names a `user_id` and a `group_id` runs as that user and group, with an empty list of supplementary groups. Without a `capabilities` list, its every capability set is empty: the bounding, effective, permitted, inheritable, and ambient sets. A service names both or neither, and two services can name the same ids. Both are numbers greater than 0, because the init takes each id as the configuration gives it. A service that names neither runs as user 0, and without a `capabilities` list it keeps the capabilities and the bounding set of the init.
+
+`capabilities` lists capabilities by the names of `capabilities(7)`, such as `CAP_NET_ADMIN`. A service with the list holds each of them in all five sets, as user 0 or as another user, and only those capabilities, and an empty list leaves it none. The init restarts the machine when a set of the service holds a capability outside the list, and a program may give a listed one up.
 
 The init binds the sockets of a service and of its helpers, places each process in its cgroup, and joins its network namespace before the process takes its ids. A service or a connection limiter as another user therefore still receives a socket on a port below 1024.
 

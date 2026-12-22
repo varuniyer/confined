@@ -789,3 +789,36 @@ func TestReaperOpensNoFileAndNoTCPConnection(t *testing.T) {
 		t.Errorf("the init logged %q %v", logged, err)
 	}
 }
+
+// A service holds its listed capabilities alone, as user 0 and as another user, and each line of its
+// arguments file reaches the command as one argument. 0x1400 is CAP_NET_BIND_SERVICE and CAP_NET_ADMIN.
+func TestServiceTakesItsCapabilitiesAndItsArgumentsFile(t *testing.T) {
+	report := `"command": ["/bin/sh", "-c", "(grep -E '^(Cap|NoNewPrivs)' /proc/self/status; printf '[%s]\\n' \"$@\") > \"$0/report\""`
+	for name, ids := range map[string]string{"user 0": "", "another user": `"user_id": 1001, "group_id": 1001, "owned_directories": ["OUT"],`} {
+		t.Run(name, func(t *testing.T) {
+			out, err := os.MkdirTemp("/tmp", "confined-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(out) })
+			if err := os.WriteFile(out+"/arguments", []byte("two words\n\n$(last)\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			directory := performAsPID1(t, os.Args[0], `{"steps": [{"run": ["/bin/true"]}], "services": [
+				{"name": "confined-test-capabilities", `+report+`, "`+out+`", "first"], "arguments_file": "`+out+`/arguments", "wait": true,
+					`+strings.ReplaceAll(ids, "OUT", out)+` "capabilities": ["CAP_NET_BIND_SERVICE", "CAP_NET_ADMIN"]},
+				{"name": "confined-test-done", "command": ["/bin/touch", "done"]}]}`)
+			written, err := os.ReadFile(out + "/report")
+			if err != nil {
+				logged, _ := os.ReadFile(directory + "/logged")
+				t.Fatalf("%v, and the init logged %q", err, logged)
+			}
+			const kept = "0000000000001400\n"
+			expected := "CapInh:\t" + kept + "CapPrm:\t" + kept + "CapEff:\t" + kept + "CapBnd:\t" + kept + "CapAmb:\t" + kept +
+				"NoNewPrivs:\t1\n[first]\n[two words]\n[]\n[$(last)]\n"
+			if string(written) != expected {
+				t.Errorf("the service reported %q", written)
+			}
+		})
+	}
+}
