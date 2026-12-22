@@ -107,8 +107,8 @@ func limitsCapabilities(identity userAndGroup, capabilities *[]string) (capabili
 // setsNoNewPrivileges reports whether the launch image sets no-new-privileges on a process with these
 // settings. A process without any of them keeps the capabilities of user 0, and an exec of it still
 // enters the SELinux domain or takes the file capabilities that its policy and its file name.
-func setsNoNewPrivileges(identity userAndGroup, capabilities *[]string, appliedConfinement confinement, joinsPrivateNetwork bool) bool {
-	return identity.UserNumber != nil || capabilities != nil || appliedConfinement != (confinement{}) || joinsPrivateNetwork
+func setsNoNewPrivileges(identity userAndGroup, capabilities *[]string, appliedConfinement confinement, joinsPrivateNetworkNamespace bool) bool {
+	return identity.UserNumber != nil || capabilities != nil || appliedConfinement != (confinement{}) || joinsPrivateNetworkNamespace
 }
 
 // launchSettings is what the init passes to its launch image: the cgroup to enter, the user and group numbers and
@@ -125,7 +125,7 @@ type launchSettings struct {
 }
 
 // The connection limiter holds the TCP socket at Address. The service gets a Unix socket in its place, or
-// with ServiceAddress it binds that TCP address itself, inside its private network.
+// with ServiceAddress it binds that TCP address itself, inside its private network namespace.
 type limitedListen struct {
 	userAndGroup
 	confinement
@@ -138,9 +138,9 @@ type limitedListen struct {
 	ProxyProtocol        bool     `json:"proxy_protocol"`
 }
 
-// A service with a private network runs in a network namespace that holds a loopback interface alone. An
+// A service with a private network namespace runs in a network namespace that holds a loopback interface alone. An
 // outbound proxy outside the namespace listens on ProxyPort of that loopback.
-type privateNetwork struct {
+type privateNetworkNamespace struct {
 	userAndGroup
 	confinement
 	ProxyPort    *int     `json:"proxy_port"`
@@ -164,9 +164,9 @@ type service struct {
 	userAndGroup
 	Capabilities *[]string `json:"capabilities"`
 	confinement
-	SELinuxContext *string         `json:"selinux_context"`
-	PrivateNetwork *privateNetwork `json:"private_network"`
-	OutsideDomains bool            `json:"outside_domains"`
+	SELinuxContext          *string                  `json:"selinux_context"`
+	PrivateNetworkNamespace *privateNetworkNamespace `json:"private_network_namespace"`
+	OutsideDomains          bool                     `json:"outside_domains"`
 }
 
 // A kernelSetting is a sysctl and the value that the init writes to it. With highestAccepted, the value
@@ -361,8 +361,8 @@ func (settings configuration) refusal() error {
 		for _, limitedListener := range configuredService.LimitedListen {
 			confinements = append(confinements, namedConfinement{configuredService.Name + ": the limited_listen table of " + limitedListener.Address, limitedListener.confinement})
 		}
-		if configuredService.PrivateNetwork != nil {
-			confinements = append(confinements, namedConfinement{configuredService.Name + ": private_network", configuredService.PrivateNetwork.confinement})
+		if configuredService.PrivateNetworkNamespace != nil {
+			confinements = append(confinements, namedConfinement{configuredService.Name + ": private_network_namespace", configuredService.PrivateNetworkNamespace.confinement})
 		}
 	}
 	for _, confinementEntry := range confinements {
@@ -443,8 +443,8 @@ func (settings configuration) refusal() error {
 					return fmt.Errorf("%s: the limited_listen address %q is other than an IPv4 address, a colon, and a port from 1 to 65535", configuredService.Name, address)
 				}
 			}
-			if limitedListener.ServiceAddress != nil && configuredService.PrivateNetwork == nil {
-				return fmt.Errorf("%s: the service_address %s needs a private_network", configuredService.Name, *limitedListener.ServiceAddress)
+			if limitedListener.ServiceAddress != nil && configuredService.PrivateNetworkNamespace == nil {
+				return fmt.Errorf("%s: the service_address %s needs a private_network_namespace", configuredService.Name, *limitedListener.ServiceAddress)
 			}
 			if len(limitedListener.Sources) == 0 {
 				return fmt.Errorf("%s: the limited_listen table of %s needs one source or more", configuredService.Name, limitedListener.Address)
@@ -458,7 +458,7 @@ func (settings configuration) refusal() error {
 				return fmt.Errorf("%s: the limited_listen table of %s needs connections_per_minute and open_connections of 1 or more and block_seconds of 0 or more", configuredService.Name, limitedListener.Address)
 			}
 		}
-		if network := configuredService.PrivateNetwork; network != nil {
+		if network := configuredService.PrivateNetworkNamespace; network != nil {
 			if network.ProxyPort == nil && len(network.Destinations) > 0 {
 				return fmt.Errorf("%s: destinations needs a proxy_port", configuredService.Name)
 			}
@@ -481,8 +481,8 @@ func (settings configuration) refusal() error {
 		if (configuredService.UserNumber != nil || configuredService.GroupNumber != nil) && !configuredService.userAndGroup.named() {
 			return fmt.Errorf("%s: a service names a user_number and a group_number greater than 0 together", configuredService.Name)
 		}
-		if configuredService.OutsideDomains && (configuredService.userAndGroup != (userAndGroup{}) || configuredService.Capabilities != nil || configuredService.confinement != (confinement{}) || configuredService.PrivateNetwork != nil) {
-			return fmt.Errorf("%s: outside_domains is for a service of user 0 without user and group numbers, capabilities, confinement settings, and private_network", configuredService.Name)
+		if configuredService.OutsideDomains && (configuredService.userAndGroup != (userAndGroup{}) || configuredService.Capabilities != nil || configuredService.confinement != (confinement{}) || configuredService.PrivateNetworkNamespace != nil) {
+			return fmt.Errorf("%s: outside_domains is for a service of user 0 without user and group numbers, capabilities, confinement settings, and private_network_namespace", configuredService.Name)
 		}
 		for _, directory := range configuredService.OwnedDirectories {
 			if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory || directory == "/" {
@@ -516,8 +516,8 @@ func (settings configuration) refusal() error {
 			helpers = append(helpers, launchSettings{userAndGroup: limitedListener.userAndGroup, confinement: limitedListener.confinement})
 			cgroupEndings = append(cgroupEndings, limiterCgroupEnding+strconv.Itoa(index))
 		}
-		if configuredService.PrivateNetwork != nil && configuredService.PrivateNetwork.ProxyPort != nil {
-			helpers = append(helpers, launchSettings{userAndGroup: configuredService.PrivateNetwork.userAndGroup, confinement: configuredService.PrivateNetwork.confinement})
+		if configuredService.PrivateNetworkNamespace != nil && configuredService.PrivateNetworkNamespace.ProxyPort != nil {
+			helpers = append(helpers, launchSettings{userAndGroup: configuredService.PrivateNetworkNamespace.userAndGroup, confinement: configuredService.PrivateNetworkNamespace.confinement})
 			cgroupEndings = append(cgroupEndings, proxyCgroupEnding)
 		}
 		for _, other := range settings.Services {
@@ -527,10 +527,10 @@ func (settings configuration) refusal() error {
 		}
 		for _, helper := range helpers {
 			if !helper.named() {
-				return fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names a user_number and a group_number greater than 0", configuredService.Name)
+				return fmt.Errorf("%s: each limited_listen and each private_network_namespace with a proxy_port names a user_number and a group_number greater than 0", configuredService.Name)
 			}
 			if helper.AllowedSystemCalls == nil {
-				return fmt.Errorf("%s: each limited_listen and each private_network with a proxy_port names the allowed_system_calls of its helper", configuredService.Name)
+				return fmt.Errorf("%s: each limited_listen and each private_network_namespace with a proxy_port names the allowed_system_calls of its helper", configuredService.Name)
 			}
 			if holderName, taken := users[*helper.UserNumber]; taken {
 				return fmt.Errorf("%s: the user_number %d of a helper belongs to %s", configuredService.Name, *helper.UserNumber, holderName)
@@ -1173,7 +1173,7 @@ func supervise(configuredService service, started chan<- error) {
 	cgroup := "/sys/fs/cgroup/" + configuredService.Name
 	var files []*os.File
 	var networkNamespace *os.File
-	// A failed attempt at the sockets, the private network, and the helpers calls releases, so the next
+	// A failed attempt at the sockets, the private network namespace, and the helpers calls releases, so the next
 	// attempt starts from nothing. An attempt that succeeds serves every later run of the command.
 	var releases []func()
 	prepare := func() error {
@@ -1199,7 +1199,7 @@ func supervise(configuredService service, started chan<- error) {
 			}
 			files = append(files, file)
 		}
-		if configuredService.PrivateNetwork != nil {
+		if configuredService.PrivateNetworkNamespace != nil {
 			namespaceMade := make(chan error, 1)
 			var proxyListener *os.File
 			// The goroutine's thread enters the new namespace and ends with the goroutine, which never unlocks it.
@@ -1222,8 +1222,8 @@ func supervise(configuredService service, started chan<- error) {
 				if err == nil {
 					networkNamespace, err = os.Open("/proc/thread-self/ns/net")
 				}
-				if err == nil && configuredService.PrivateNetwork.ProxyPort != nil {
-					if err = syscall.Bind(socket, &syscall.SockaddrInet4{Port: *configuredService.PrivateNetwork.ProxyPort, Addr: [4]byte{127, 0, 0, 1}}); err == nil {
+				if err == nil && configuredService.PrivateNetworkNamespace.ProxyPort != nil {
+					if err = syscall.Bind(socket, &syscall.SockaddrInet4{Port: *configuredService.PrivateNetworkNamespace.ProxyPort, Addr: [4]byte{127, 0, 0, 1}}); err == nil {
 						err = syscall.Listen(socket, syscall.SOMAXCONN)
 					}
 					proxyListener = os.NewFile(uintptr(socket), "proxy listener")
@@ -1242,12 +1242,12 @@ func supervise(configuredService service, started chan<- error) {
 				proxyListener.Close()
 			})
 			if err != nil {
-				return fmt.Errorf("private network: %w", err)
+				return fmt.Errorf("private network namespace: %w", err)
 			}
 			if proxyListener != nil {
 				var endProxy func()
-				endProxy, err = startHelper(configuredService.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, configuredService.PrivateNetwork.Destinations...),
-					launchSettings{userAndGroup: configuredService.PrivateNetwork.userAndGroup, confinement: configuredService.PrivateNetwork.confinement}, nil, cgroup+proxyCgroupEnding, proxyListener)
+				endProxy, err = startHelper(configuredService.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, configuredService.PrivateNetworkNamespace.Destinations...),
+					launchSettings{userAndGroup: configuredService.PrivateNetworkNamespace.userAndGroup, confinement: configuredService.PrivateNetworkNamespace.confinement}, nil, cgroup+proxyCgroupEnding, proxyListener)
 				releases = append(releases, endProxy)
 			}
 			if err != nil {
