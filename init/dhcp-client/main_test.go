@@ -55,11 +55,11 @@ func TestAnswerLease(t *testing.T) {
 	}
 }
 
-func FuzzAnswerLease(f *testing.F) {
-	f.Add(answerPacket(0, optionType, 1, offer, optionServer, 4, 192, 0, 2, 1, optionEnd))
-	f.Add(answerPacket(40, optionType, 1, offer, 0, 0, optionMask, 4, 255, 255, 255, 0, optionServer, 4, 192, 0, 2, 1))
-	f.Add([]byte{0x4f, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 67, 0, 68, 0, 8, 0, 0})
-	f.Fuzz(func(t *testing.T, packet []byte) {
+func FuzzAnswerLease(fuzzing *testing.F) {
+	fuzzing.Add(answerPacket(0, optionType, 1, offer, optionServer, 4, 192, 0, 2, 1, optionEnd))
+	fuzzing.Add(answerPacket(40, optionType, 1, offer, 0, 0, optionMask, 4, 255, 255, 255, 0, optionServer, 4, 192, 0, 2, 1))
+	fuzzing.Add([]byte{0x4f, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 67, 0, 68, 0, 8, 0, 0})
+	fuzzing.Fuzz(func(t *testing.T, packet []byte) {
 		found, answered := answerLease(packet, transaction, hardware, offer)
 		if answered && (len(found.address) != 4 || len(found.server) != 4 || len(packet) < 20+8+240+9) {
 			t.Errorf("%x gave the lease %v", packet, found)

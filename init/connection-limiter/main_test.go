@@ -14,7 +14,7 @@ import (
 
 // The test binary runs as the limiter when its first argument says so, with a limit of descriptors and
 // an idle timeout in milliseconds ahead of the limiter's own arguments.
-func TestMain(m *testing.M) {
+func TestMain(testSuite *testing.M) {
 	if len(os.Args) > 3 && os.Args[1] == "as-limiter" {
 		descriptors, _ := strconv.ParseUint(os.Args[2], 10, 64)
 		syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: descriptors, Max: descriptors})
@@ -23,7 +23,7 @@ func TestMain(m *testing.M) {
 		os.Args = os.Args[3:]
 		main()
 	}
-	os.Exit(m.Run())
+	os.Exit(testSuite.Run())
 }
 
 // startLimiter returns the address of a limiter in front of a service that sends back what it reads.

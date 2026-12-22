@@ -16,14 +16,14 @@ import (
 
 // The test binary runs as the proxy when its first argument says so, with a limit of descriptors ahead
 // of the proxy's own arguments.
-func TestMain(m *testing.M) {
+func TestMain(testSuite *testing.M) {
 	if len(os.Args) > 2 && os.Args[1] == "as-proxy" {
 		descriptors, _ := strconv.ParseUint(os.Args[2], 10, 64)
 		syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: descriptors, Max: descriptors})
 		os.Args = os.Args[2:]
 		main()
 	}
-	os.Exit(m.Run())
+	os.Exit(testSuite.Run())
 }
 
 // startProxy returns a proxy without destinations and its address.

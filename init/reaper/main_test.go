@@ -10,11 +10,11 @@ import (
 )
 
 // The test binary becomes the reaper when the test's shell runs it with RUN_AS_REAPER.
-func TestMain(m *testing.M) {
+func TestMain(testSuite *testing.M) {
 	if os.Getenv("RUN_AS_REAPER") != "" {
 		main()
 	}
-	os.Exit(m.Run())
+	os.Exit(testSuite.Run())
 }
 
 // The shell starts a child and then becomes the reaper, as the init does.

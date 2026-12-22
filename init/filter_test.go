@@ -17,21 +17,21 @@ func filterResult(t *testing.T, filter []syscall.SockFilter, architecture, numbe
 		binary.LittleEndian.PutUint64(data[16+8*index:], argument)
 	}
 	var accumulator uint32
-	for at := 0; at < len(filter); at++ {
-		instruction := filter[at]
+	for position := 0; position < len(filter); position++ {
+		instruction := filter[position]
 		switch instruction.Code {
 		case 0x20:
 			accumulator = binary.LittleEndian.Uint32(data[instruction.K:])
 		case 0x15, 0x45:
 			if instruction.Code == 0x15 && accumulator == instruction.K || instruction.Code == 0x45 && accumulator&instruction.K != 0 {
-				at += int(instruction.Jt)
+				position += int(instruction.Jt)
 			} else {
-				at += int(instruction.Jf)
+				position += int(instruction.Jf)
 			}
 		case 0x06:
 			return instruction.K
 		default:
-			t.Fatalf("instruction %d has the code %#x", at, instruction.Code)
+			t.Fatalf("instruction %d has the code %#x", position, instruction.Code)
 		}
 	}
 	t.Fatal("the program ended without a result")

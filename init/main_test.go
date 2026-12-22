@@ -29,7 +29,7 @@ var everySystemCall = func() string {
 
 // The test binary becomes the init as PID 1, where the shell of performAsPID1 executes it, and as the
 // launch image.
-func TestMain(m *testing.M) {
+func TestMain(testSuite *testing.M) {
 	// The test binary under this name stands in the reaper's place and logs what the reaper could reach.
 	if filepath.Base(os.Args[0]) == "reaper" {
 		_, errOpen := os.Open("/etc/confined.json")
@@ -118,7 +118,7 @@ func TestMain(m *testing.M) {
 		}
 		main()
 	}
-	os.Exit(m.Run())
+	os.Exit(testSuite.Run())
 }
 
 // performAsPID1 runs a copy of the test binary as PID 1 of new PID and mount namespaces, with the configuration at
@@ -150,20 +150,20 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 		t.Fatal(err)
 	}
 	shell.Stderr = logged
-	// The user namespace maps every id of the test's own to itself. The init holds each capability inside
+	// The user namespace maps every number of the test's own to itself. The init holds each capability inside
 	// it alone, so an init that fails leaves the root filesystem writable and the machine running.
-	ownIDs, err := os.ReadFile("/proc/self/uid_map")
+	ownIdentifierRanges, err := os.ReadFile("/proc/self/uid_map")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var everyID []syscall.SysProcIDMap
-	for _, extent := range strings.Split(strings.TrimSpace(string(ownIDs)), "\n") {
+	var everyIdentifierRange []syscall.SysProcIDMap
+	for _, extent := range strings.Split(strings.TrimSpace(string(ownIdentifierRanges)), "\n") {
 		var first, outside, count int
 		fmt.Sscan(extent, &first, &outside, &count)
-		everyID = append(everyID, syscall.SysProcIDMap{ContainerID: first, HostID: first, Size: count})
+		everyIdentifierRange = append(everyIdentifierRange, syscall.SysProcIDMap{ContainerID: first, HostID: first, Size: count})
 	}
 	shell.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWUSER, Unshareflags: syscall.CLONE_NEWNS,
-		UidMappings: everyID, GidMappings: everyID, GidMappingsEnableSetgroups: true}
+		UidMappings: everyIdentifierRange, GidMappings: everyIdentifierRange, GidMappingsEnableSetgroups: true}
 	if err := shell.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -287,20 +287,20 @@ func launchedStatus(t *testing.T, settings string) string {
 	return string(status)
 }
 
-func TestLaunchWithIdsEmptiesEveryCapabilitySet(t *testing.T) {
+func TestLaunchWithUserAndGroupNumbersEmptiesEveryCapabilitySet(t *testing.T) {
 	if os.Getuid() != 0 {
-		t.Skip("taking ids takes user 0")
+		t.Skip("taking user and group numbers takes user 0")
 	}
 	status := launchedStatus(t, `{"user_number": 1001, "group_number": 1002}`)
 	for _, line := range []string{"Uid:\t1001\t1001\t1001\t1001", "Gid:\t1002\t1002\t1002\t1002", "CapInh:\t0000000000000000", "CapPrm:\t0000000000000000",
 		"CapEff:\t0000000000000000", "CapBnd:\t0000000000000000", "CapAmb:\t0000000000000000", "NoNewPrivs:\t1"} {
 		if !strings.Contains(status, "\n"+line+"\n") {
-			t.Errorf("the status of a launch with ids lacks the line %q", line)
+			t.Errorf("the status of a launch with user and group numbers lacks the line %q", line)
 		}
 	}
 }
 
-func TestLaunchWithoutIdsKeepsTheBoundingSet(t *testing.T) {
+func TestLaunchWithoutUserAndGroupNumbersKeepsTheBoundingSet(t *testing.T) {
 	own, err := os.ReadFile("/proc/self/status")
 	if err != nil {
 		t.Fatal(err)
@@ -308,7 +308,7 @@ func TestLaunchWithoutIdsKeepsTheBoundingSet(t *testing.T) {
 	line := regexp.MustCompile(`\nCapBnd:\t[0-9a-f]+\n`)
 	// With the filter, the launch image sets no-new-privileges, under which a user other than 0 makes its Landlock domain.
 	if launched, kept := line.FindString(launchedStatus(t, `{"allowed_system_calls": [`+everySystemCall+`]}`)), line.FindString(string(own)); launched != kept {
-		t.Errorf("a launch without ids runs with %q and the test with %q", launched, kept)
+		t.Errorf("a launch without user and group numbers runs with %q and the test with %q", launched, kept)
 	}
 }
 
@@ -811,7 +811,7 @@ func TestReaperOpensNoFileAndNoTCPConnection(t *testing.T) {
 // arguments file reaches the command as one argument. 0x1400 is CAP_NET_BIND_SERVICE and CAP_NET_ADMIN.
 func TestServiceTakesItsCapabilitiesAndItsArgumentsFile(t *testing.T) {
 	report := `"command": ["/bin/sh", "-c", "(grep -E '^(Cap|NoNewPrivs)' /proc/self/status; printf '[%s]\\n' \"$@\") > \"$0/report\""`
-	for name, ids := range map[string]string{"user 0": "", "another user": `"user_number": 1001, "group_number": 1001, "owned_directories": ["OUT"],`} {
+	for name, userAndGroupFragment := range map[string]string{"user 0": "", "another user": `"user_number": 1001, "group_number": 1001, "owned_directories": ["OUT"],`} {
 		t.Run(name, func(t *testing.T) {
 			out, err := os.MkdirTemp("/tmp", "confined-")
 			if err != nil {
@@ -823,7 +823,7 @@ func TestServiceTakesItsCapabilitiesAndItsArgumentsFile(t *testing.T) {
 			}
 			directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/true"]}], "services": [
 				{"name": "confined-test-capabilities", `+report+`, "`+out+`", "first"], "arguments_file": "`+out+`/arguments", "wait": true,
-					`+strings.ReplaceAll(ids, "OUT", out)+` "capabilities": ["CAP_NET_BIND_SERVICE", "CAP_NET_ADMIN"]},
+					`+strings.ReplaceAll(userAndGroupFragment, "OUT", out)+` "capabilities": ["CAP_NET_BIND_SERVICE", "CAP_NET_ADMIN"]},
 				{"name": "confined-test-done", "command": ["/bin/touch", "done"]}]}`)
 			written, err := os.ReadFile(out + "/report")
 			if err != nil {
