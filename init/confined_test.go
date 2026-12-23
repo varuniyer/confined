@@ -631,6 +631,8 @@ func TestInitWritesTheLimitsOfAServiceAndAHelperBeforeEachStarts(t *testing.T) {
 
 // On a machine with swap, the kernel ends the service only where its cgroup's memory.swap.max is 0.
 func TestKernelEndsAServiceThatFillsMoreMemoryThanItsMemoryMax(t *testing.T) {
+	// The service's cgroup outlives the init and keeps its count of kills, so each run removes it.
+	t.Cleanup(func() { os.Remove("/sys/fs/cgroup/filling") })
 	directory := performAsPID1(t, os.Args[0], `{"services": [
 		{"name": "filling", "memory_max": "32M", "command": ["`+os.Args[0]+`", "fill-memory"]},
 		{"name": "last", "wait": true, "command": ["/bin/sh", "-c", "until grep -q filling: logged; do sleep 0.01; done; grep oom_kill /sys/fs/cgroup/filling/memory.events > events; touch done"]}]}`)
