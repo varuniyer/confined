@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// filterResult runs the seccomp program on a call as the kernel does, for the four instructions that
+// filterResult runs the seccomp program on a call as the kernel does, for the five instructions that
 // systemCallFilter writes.
 func filterResult(t *testing.T, filter []syscall.SockFilter, architecture, systemCallNumber uint32, arguments ...uint64) uint32 {
 	data := make([]byte, 64)
@@ -22,6 +22,8 @@ func filterResult(t *testing.T, filter []syscall.SockFilter, architecture, syste
 		switch instruction.Code {
 		case 0x20:
 			accumulator = binary.LittleEndian.Uint32(data[instruction.K:])
+		case 0x54:
+			accumulator &= instruction.K
 		case 0x15, 0x45:
 			if instruction.Code == 0x15 && accumulator == instruction.K || instruction.Code == 0x45 && accumulator&instruction.K != 0 {
 				position += int(instruction.Jt)
@@ -39,7 +41,7 @@ func filterResult(t *testing.T, filter []syscall.SockFilter, architecture, syste
 }
 
 func TestSystemCallFilter(t *testing.T) {
-	if own := systemCallNumbers[runtime.GOARCH]; own.setns != setnsNumber || own.clone != syscall.SYS_CLONE || own.unshare != syscall.SYS_UNSHARE || own.ioctl != syscall.SYS_IOCTL ||
+	if own := systemCallNumbers[runtime.GOARCH]; own.setns != setnsNumber || own.clone != syscall.SYS_CLONE || own.unshare != syscall.SYS_UNSHARE || own.ioctl != syscall.SYS_IOCTL || own.socket != syscall.SYS_SOCKET ||
 		own.execve != syscall.SYS_EXECVE || own.write != syscall.SYS_WRITE || own.exitGroup != syscall.SYS_EXIT_GROUP {
 		t.Errorf("the numbers of %s are %+v, which differ from the constants of this architecture", runtime.GOARCH, own)
 	}
@@ -80,12 +82,47 @@ func TestSystemCallFilter(t *testing.T) {
 			{"a listed ioctl with TIOCSTI and bits above the low word", list, callNumbers.ioctl, []uint64{0, 0x100005412}, notPermitted},
 			{"an unlisted ioctl with TCGETS", []int{0}, callNumbers.ioctl, []uint64{0, 0x5401}, notPermitted},
 		} {
-			if result := filterResult(t, systemCallFilter(call.list, systemCallNumbers[name]), callNumbers.architecture, call.systemCallNumber, call.arguments...); result != call.expected {
+			if result := filterResult(t, systemCallFilter(call.list, nil, systemCallNumbers[name]), callNumbers.architecture, call.systemCallNumber, call.arguments...); result != call.expected {
 				t.Errorf("%s: %s gave %#x in place of %#x", name, call.description, result, call.expected)
 			}
 		}
-		if result := filterResult(t, systemCallFilter(list, systemCallNumbers[name]), callNumbers.other, callNumbers.listed); result != 0x80000000 {
+		if result := filterResult(t, systemCallFilter(list, nil, systemCallNumbers[name]), callNumbers.other, callNumbers.listed); result != 0x80000000 {
 			t.Errorf("%s: a listed call of the other architecture gave %#x", name, result)
+		}
+	}
+}
+
+// Each call is socket with a family, a type with its flags, and a protocol.
+func TestSystemCallFilterChecksTheSocketThatACallAsksFor(t *testing.T) {
+	const allowed, notPermitted = 0x7fff0000, 0x00050001
+	callNumbers := systemCallNumbers[runtime.GOARCH]
+	list := []int{int(callNumbers.socket)}
+	sockets := []string{"unix", "tcp4", "udp6"}
+	for _, call := range []struct {
+		description                  string
+		list                         []int
+		sockets                      []string
+		family, socketType, protocol uint64
+		expected                     uint32
+	}{
+		{"a Unix stream", list, sockets, syscall.AF_UNIX, syscall.SOCK_STREAM, 0, allowed},
+		{"a Unix datagram", list, sockets, syscall.AF_UNIX, syscall.SOCK_DGRAM, 0, allowed},
+		{"TCP over IPv4 with flags", list, sockets, syscall.AF_INET, syscall.SOCK_STREAM | syscall.SOCK_CLOEXEC | syscall.SOCK_NONBLOCK, syscall.IPPROTO_TCP, allowed},
+		{"TCP over IPv4 by the default protocol", list, sockets, syscall.AF_INET, syscall.SOCK_STREAM, 0, allowed},
+		{"MPTCP over IPv4", list, sockets, syscall.AF_INET, syscall.SOCK_STREAM, 262, notPermitted},
+		{"an ICMP datagram over IPv4", list, sockets, syscall.AF_INET, syscall.SOCK_DGRAM, syscall.IPPROTO_ICMP, notPermitted},
+		{"UDP over IPv4", list, sockets, syscall.AF_INET, syscall.SOCK_DGRAM, 0, notPermitted},
+		{"a raw IPv4 socket", list, sockets, syscall.AF_INET, syscall.SOCK_RAW, 0, notPermitted},
+		{"TCP over IPv6", list, sockets, syscall.AF_INET6, syscall.SOCK_STREAM, 0, notPermitted},
+		{"UDP over IPv6", list, sockets, syscall.AF_INET6, syscall.SOCK_DGRAM, syscall.IPPROTO_UDP, allowed},
+		{"a netlink socket", list, sockets, syscall.AF_NETLINK, syscall.SOCK_RAW, 0, notPermitted},
+		{"a packet socket", list, sockets, syscall.AF_PACKET, syscall.SOCK_RAW, 0, notPermitted},
+		{"a Unix stream under an empty list", list, []string{}, syscall.AF_UNIX, syscall.SOCK_STREAM, 0, notPermitted},
+		{"a Unix stream without socket in the call list", []int{0}, sockets, syscall.AF_UNIX, syscall.SOCK_STREAM, 0, notPermitted},
+	} {
+		filter := systemCallFilter(call.list, &call.sockets, callNumbers)
+		if result := filterResult(t, filter, callNumbers.architecture, callNumbers.socket, call.family, call.socketType, call.protocol); result != call.expected {
+			t.Errorf("%s gave %#x in place of %#x", call.description, result, call.expected)
 		}
 	}
 }

@@ -82,6 +82,14 @@ func TestMain(testSuite *testing.M) {
 			syscall.Unshare(syscall.CLONE_NEWNET), syscall.Unshare(syscall.CLONE_FS), errSetns, errClone3, errInput, errAttributes, exec.Command("/bin/true").Run())), 0o644)
 		os.Exit(0)
 	}
+	// The test binary under this argument asks for four sockets and prints each error.
+	if len(os.Args) > 1 && os.Args[1] == "sockets" {
+		for _, kind := range [][2]int{{syscall.AF_UNIX, syscall.SOCK_STREAM}, {syscall.AF_INET, syscall.SOCK_STREAM}, {syscall.AF_INET, syscall.SOCK_DGRAM}, {syscall.AF_NETLINK, syscall.SOCK_RAW}} {
+			_, err := syscall.Socket(kind[0], kind[1], 0)
+			fmt.Println(err)
+		}
+		os.Exit(0)
+	}
 	// The test binary under this argument writes to every page of 256 MiB.
 	if len(os.Args) > 1 && os.Args[1] == "fill-memory" {
 		memory := make([]byte, 256<<20)
@@ -691,6 +699,14 @@ for d in "$0" "$1"; do touch "$d/new" 2>/dev/null && echo wrote || echo refused;
 	output, err := exec.Command(os.Args[0], "launch", settings, "/bin/sh", "-c", script, read, write, other).CombinedOutput()
 	if expected := "read\nrefused\nrefused\nwrote\n"; err != nil || string(output) != expected {
 		t.Errorf("the launched shell printed %q %v in place of %q", output, err, expected)
+	}
+}
+
+func TestLaunchedProcessMakesTheListedSocketsAlone(t *testing.T) {
+	settings := `{"allowed_system_calls": [` + everySystemCall + `], "allowed_sockets": ["unix", "tcp4"]}`
+	output, err := exec.Command(os.Args[0], "launch", settings, os.Args[0], "sockets").CombinedOutput()
+	if expected := "<nil>\n<nil>\noperation not permitted\noperation not permitted\n"; err != nil || string(output) != expected {
+		t.Errorf("the launched process printed %q %v in place of %q", output, err, expected)
 	}
 }
 

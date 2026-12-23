@@ -68,6 +68,7 @@ type confinement struct {
 	ReadPaths          *[]string `json:"read_paths"`
 	WritePaths         *[]string `json:"write_paths"`
 	ExecutePaths       *[]string `json:"execute_paths"`
+	AllowedSockets     *[]string `json:"allowed_sockets"`
 }
 
 // userAndGroup names the user and the group that a process runs as, with its supplementary groups empty. Its
@@ -342,6 +343,9 @@ func (settings configuration) refusal() error {
 	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ReadPaths != nil || dropPrivilegesSettings.WritePaths != nil || dropPrivilegesSettings.ExecutePaths != nil) {
 		return fmt.Errorf("drop_privileges: the table holds a path list, and the subreaper reaches its own file alone")
 	}
+	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && dropPrivilegesSettings.AllowedSockets != nil {
+		return fmt.Errorf("drop_privileges: the table holds allowed_sockets, and the reaper makes no socket")
+	}
 	// users names the holder of each user_number that is taken. The services join it after their own loop,
 	// because two services can share a user, and each helper joins it at its own check.
 	users, serviceUsers := map[int]string{}, map[int]string{}
@@ -375,6 +379,16 @@ func (settings configuration) refusal() error {
 				// The filter compares 32 bits, in which a number past them equals another call's.
 				if systemCallNumber < 0 || systemCallNumber > math.MaxInt32 {
 					return fmt.Errorf("%s: the system call number %d is outside 0 to %d", confinementEntry.name, systemCallNumber, math.MaxInt32)
+				}
+			}
+		}
+		if confinementEntry.AllowedSockets != nil {
+			if confinementEntry.AllowedSystemCalls == nil {
+				return fmt.Errorf("%s: allowed_sockets needs allowed_system_calls, whose filter holds its rule", confinementEntry.name)
+			}
+			for _, name := range *confinementEntry.AllowedSockets {
+				if !slices.ContainsFunc(socketKinds, func(kind socketKind) bool { return kind.name == name }) {
+					return fmt.Errorf("%s: unknown socket %q", confinementEntry.name, name)
 				}
 			}
 		}
@@ -757,17 +771,33 @@ func perform(index int, configuredStep step) error {
 // every filter names. The generator reads the launch image's own setns call from the constant
 // setnsNumber, which a test compares with this table.
 type architectureNumbers struct {
-	architecture, clone, clone3, unshare, setns, ioctl, execve, write, exitGroup uint32
+	architecture, clone, clone3, unshare, setns, ioctl, socket, execve, write, exitGroup uint32
 }
 
 var systemCallNumbers = map[string]architectureNumbers{
-	"arm64": {architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, execve: 221, write: 64, exitGroup: 94},
-	"amd64": {architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, execve: 59, write: 1, exitGroup: 231},
+	"arm64": {architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94},
+	"amd64": {architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231},
 }
 
-// systemCallFilter returns the seccomp program of an allowed_system_calls list. Its fixed rules come ahead
-// of the list, so they hold for a call that the list names.
-func systemCallFilter(allowed []int, callNumbers architectureNumbers) []syscall.SockFilter {
+// A socketKind is a name of the allowed_sockets setting. Without socketType, every type and protocol of the
+// family match. With it, the protocol is 0 or the named one, which keeps out MPTCP, SCTP, and ICMP sockets.
+type socketKind struct {
+	name                         string
+	family, socketType, protocol uint32
+}
+
+var socketKinds = []socketKind{
+	{name: "unix", family: syscall.AF_UNIX},
+	{name: "netlink", family: syscall.AF_NETLINK},
+	{"tcp4", syscall.AF_INET, syscall.SOCK_STREAM, syscall.IPPROTO_TCP},
+	{"tcp6", syscall.AF_INET6, syscall.SOCK_STREAM, syscall.IPPROTO_TCP},
+	{"udp4", syscall.AF_INET, syscall.SOCK_DGRAM, syscall.IPPROTO_UDP},
+	{"udp6", syscall.AF_INET6, syscall.SOCK_DGRAM, syscall.IPPROTO_UDP},
+}
+
+// systemCallFilter returns the seccomp program of an allowed_system_calls list and an allowed_sockets list, nil
+// without the setting. Its fixed and socket rules come ahead of the list, so they hold for a call that the list names.
+func systemCallFilter(allowed []int, sockets *[]string, callNumbers architectureNumbers) []syscall.SockFilter {
 	// The return value 0x00050000 is SECCOMP_RET_ERRNO, which fails the call with the error in its low bits.
 	const loadWord, jumpEqual, returnValue, failWith = 0x20, 0x15, 0x06, 0x00050000
 	// The kernel's data holds the call's number at offset 0, the architecture at 4, and the low word of
@@ -793,6 +823,25 @@ func systemCallFilter(allowed []int, callNumbers architectureNumbers) []syscall.
 	filter = append(filter, rule(callNumbers.clone3, syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.ENOSYS)})...)
 	// TIOCSTI and TIOCLINUX put input into a terminal.
 	filter = append(filter, rule(callNumbers.ioctl, syscall.SockFilter{Code: loadWord, K: 24}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 0x5412}, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x541c}, refuse, loadNumber)...)
+	// socket takes its family, its type with flags above the low four bits, and its protocol. A match allows the
+	// call, so the rule stands only where the list holds socket.
+	if sockets != nil && slices.Contains(allowed, int(callNumbers.socket)) {
+		var instructions []syscall.SockFilter
+		allow := syscall.SockFilter{Code: returnValue, K: 0x7fff0000}
+		for _, kind := range socketKinds {
+			if !slices.Contains(*sockets, kind.name) {
+				continue
+			}
+			match := []syscall.SockFilter{allow}
+			if kind.socketType != 0 {
+				match = []syscall.SockFilter{{Code: loadWord, K: 24}, {Code: 0x54, K: 0xf}, {Code: jumpEqual, Jf: 4, K: kind.socketType},
+					{Code: loadWord, K: 32}, {Code: jumpEqual, Jt: 1, K: 0}, {Code: jumpEqual, Jf: 1, K: kind.protocol}, allow}
+			}
+			instructions = append(instructions, syscall.SockFilter{Code: loadWord, K: 16}, syscall.SockFilter{Code: jumpEqual, Jf: uint8(len(match)), K: kind.family})
+			instructions = append(instructions, match...)
+		}
+		filter = append(filter, rule(callNumbers.socket, append(instructions, refuse)...)...)
+	}
 	// With write and exit_group, an image whose execve failed reports the error and ends.
 	for _, systemCallNumber := range append(allowed, int(callNumbers.execve), int(callNumbers.write), int(callNumbers.exitGroup)) {
 		filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: uint32(systemCallNumber)}, syscall.SockFilter{Code: returnValue, K: 0x7fff0000}) // SECCOMP_RET_ALLOW
@@ -968,7 +1017,7 @@ func launch(settings launchSettings, command []string) error {
 		if !known {
 			return fmt.Errorf("no system call numbers for %s", runtime.GOARCH)
 		}
-		filter := systemCallFilter(*settings.AllowedSystemCalls, callNumbers)
+		filter := systemCallFilter(*settings.AllowedSystemCalls, settings.AllowedSockets, callNumbers)
 		// The prctl call is PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
 			return errno
