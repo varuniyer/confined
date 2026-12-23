@@ -424,6 +424,7 @@ func (settings configuration) refusal() error {
 		}
 	}
 	names := map[string]bool{}
+	listened := map[string]bool{}
 	for index, configuredService := range settings.Services {
 		if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`).MatchString(configuredService.Name) {
 			return fmt.Errorf("service %d: a name starts with a letter or a digit and goes on with letters, digits, '.', '_', and '-', unlike %q", index, configuredService.Name)
@@ -452,10 +453,24 @@ func (settings configuration) refusal() error {
 			return fmt.Errorf("%s: memory_max holds max or a number of bytes with at most one suffix of K, M, G, T, P, and E, unlike %q", configuredService.Name, *configuredService.MemoryMax)
 		}
 		for _, entry := range configuredService.Listen {
-			protocol, port, _ := strings.Cut(entry, ":")
-			if portNumber, err := strconv.ParseUint(port, 10, 16); protocol != "tcp" && protocol != "udp" || err != nil || portNumber == 0 {
-				return fmt.Errorf("%s: the listen entry %q is other than tcp:<port> or udp:<port> with a port from 1 to 65535", configuredService.Name, entry)
+			protocol, address, _ := strings.Cut(entry, ":")
+			portNumber, err := strconv.ParseUint(address, 10, 16)
+			// The kernel's address of a Unix socket holds a path of at most 107 bytes and the byte 0 after it.
+			isPath := protocol == "unix" && filepath.IsAbs(address) && filepath.Clean(address) == address && address != "/" && len(address) <= 107 && !strings.Contains(address, "\x00")
+			if !isPath && (protocol != "tcp" && protocol != "udp" || err != nil || portNumber == 0) {
+				return fmt.Errorf("%s: the listen entry %q is other than tcp:<port> or udp:<port> with a port from 1 to 65535, or unix:<path> with an absolute path of at most 107 bytes without '.', '..', and a doubled or last slash", configuredService.Name, entry)
 			}
+			if isPath && strings.HasPrefix(address, "/run/confined/") {
+				return fmt.Errorf("%s: the listen entry %q lies in /run/confined, which holds the sockets of the connection limiters", configuredService.Name, entry)
+			}
+			// Two spellings of one port name one socket.
+			if !isPath {
+				address = strconv.FormatUint(portNumber, 10)
+			}
+			if listened[protocol+":"+address] {
+				return fmt.Errorf("%s: the listen entry %q names the socket of an earlier entry", configuredService.Name, entry)
+			}
+			listened[protocol+":"+address] = true
 		}
 		for _, limitedListener := range configuredService.LimitedListen {
 			addresses := []string{limitedListener.Address}
@@ -1271,25 +1286,44 @@ func supervise(configuredService service, started chan<- error) {
 	// attempt starts from nothing. An attempt that succeeds serves every later run of the command.
 	var releases []func()
 	prepare := func() error {
-		for _, address := range configuredService.Listen {
-			network, port, _ := strings.Cut(address, ":")
+		for _, entry := range configuredService.Listen {
+			network, address, _ := strings.Cut(entry, ":")
 			var file *os.File
 			var err error
-			if network == "udp" {
+			switch network {
+			case "udp":
 				var socket net.PacketConn
-				if socket, err = net.ListenPacket("udp", ":"+port); err == nil {
+				if socket, err = net.ListenPacket("udp", ":"+address); err == nil {
 					file, err = socket.(*net.UDPConn).File()
 					socket.Close()
 				}
-			} else {
+			case "tcp":
 				var listener net.Listener
-				if listener, err = net.Listen("tcp", ":"+port); err == nil {
+				if listener, err = net.Listen("tcp", ":"+address); err == nil {
 					file, err = listener.(*net.TCPListener).File()
 					listener.Close()
 				}
+			case "unix":
+				// An earlier boot or attempt can leave its socket file. Any other file at the path fails the start.
+				if information, statErr := os.Lstat(address); statErr == nil && information.Mode()&os.ModeSocket != 0 {
+					os.Remove(address)
+				}
+				var listener net.Listener
+				if listener, err = net.Listen("unix", address); err == nil {
+					// The descriptor of file keeps the socket, and the path stays for its clients.
+					listener.(*net.UnixListener).SetUnlinkOnClose(false)
+					file, err = listener.(*net.UnixListener).File()
+					listener.Close()
+				}
+				if err == nil {
+					// A service that writes the directory can put a link at the path. The numbers are AT_FDCWD and
+					// AT_SYMLINK_NOFOLLOW, under which the mode reaches the file at the path alone.
+					err = syscall.Fchmodat(-100, address, 0o666, 0x100)
+				}
 			}
 			if err != nil {
-				return fmt.Errorf("listening on %s: %w", address, err)
+				file.Close()
+				return fmt.Errorf("listening on %s: %w", entry, err)
 			}
 			files = append(files, file)
 		}

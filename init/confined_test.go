@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -37,6 +38,33 @@ func TestMain(testSuite *testing.M) {
 		_, errConnect := net.Dial("tcp", "127.0.0.1:1")
 		fmt.Fprintf(os.Stderr, "in the subreaper's place: %v, %v\n", errOpen, errConnect)
 		time.Sleep(time.Minute)
+	}
+	// The test binary under this argument writes the addresses of its descriptors 3, 4, and 5 and the answer
+	// to a new socket to each connection that it accepts on the descriptors 3 and 5, one on each.
+	if len(os.Args) > 1 && os.Args[1] == "accept" {
+		var listeners []net.Listener
+		var report string
+		for descriptor := 3; descriptor <= 5; descriptor++ {
+			listener, err := net.FileListener(os.NewFile(uintptr(descriptor), "listener"))
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			listeners = append(listeners, listener)
+			report += listener.Addr().Network() + " " + listener.Addr().String() + "\n"
+		}
+		_, errSocket := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+		report += fmt.Sprintln(errSocket)
+		for _, listener := range []net.Listener{listeners[0], listeners[2]} {
+			connection, err := listener.Accept()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			connection.Write([]byte(report))
+			connection.Close()
+		}
+		os.Exit(0)
 	}
 	// The test binary under this argument tries each way to memory that is writable and executable.
 	if len(os.Args) > 2 && os.Args[1] == "executable-memory" {
@@ -378,6 +406,52 @@ func TestInitStartsARestartServiceOnceItsListenPortIsFree(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the init logged %q %v", logged, err)
+		}
+	}
+}
+
+func TestInitPassesItsUnixSocketsInListOrderToEveryStartOfAServiceThatMakesNoSocket(t *testing.T) {
+	// A directory under a short name keeps each socket's path within the kernel's 107 bytes.
+	sockets, err := os.MkdirTemp("", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockets) })
+	first, second := sockets+"/first", sockets+"/second"
+	// The first path holds the socket file of an earlier listener.
+	stale, err := net.Listen("unix", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.(*net.UnixListener).SetUnlinkOnClose(false)
+	stale.Close()
+	free, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(free.Addr().String())
+	free.Close()
+	performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "echo 1 4 > restart-pauses"]}, {"execute_again": true}],
+		"services": [{"name": "first", "command": ["`+os.Args[0]+`", "accept"], "restart": true, "allowed_sockets": [],
+			"listen": ["unix:`+first+`", "tcp:`+port+`", "unix:`+second+`"]},
+		{"name": "last", "command": ["/bin/touch", "done"]}]}`)
+	for _, path := range []string{first, second} {
+		if information, err := os.Lstat(path); err != nil || information.Mode() != os.ModeSocket|0o666 {
+			t.Errorf("%s is %v %v", path, information, err)
+		}
+	}
+	// Each run accepts once on each path, so the third and fourth connections reach the second run.
+	for _, path := range []string{first, second, first, second} {
+		connection, err := net.Dial("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		connection.SetDeadline(time.Now().Add(10 * time.Second))
+		report, err := io.ReadAll(connection)
+		connection.Close()
+		expected := "unix " + first + "\ntcp [::]:" + port + "\nunix " + second + "\noperation not permitted\n"
+		if err != nil || string(report) != expected {
+			t.Errorf("%s answered %q %v in place of %q", path, report, err, expected)
 		}
 	}
 }

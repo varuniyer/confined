@@ -31,7 +31,17 @@ The init and the subreaper log each line that a service or a helper writes to it
 
 ## The sockets
 
-`listen` lists sockets that the init binds and passes to the service as file descriptors from 3 on, in the list's order. Each entry is `tcp:<port>`, a listening TCP socket on that port, or `udp:<port>`, a UDP socket on that port, with a port from 1 to 65535.
+`listen` lists sockets that the init binds and passes to the service as file descriptors from 3 on, in the list's order. Each entry has one of three forms:
+
+- `tcp:<port>` is a listening TCP socket on that port, from 1 to 65535.
+- `udp:<port>` is a UDP socket on that port, from 1 to 65535.
+- `unix:<path>`, such as `unix:/run/web/http.sock`, is a listening Unix stream socket at that path. The path is absolute, holds at most 107 bytes, has no `.`, `..`, doubled slash, or last slash, and lies outside `/run/confined`, which holds the sockets of the connection limiters.
+
+The init refuses a configuration in which two entries, of one service or of two, name the same socket. It binds each socket ahead of the service's first start and passes the same descriptor to every later start.
+
+For a `unix` entry, the init removes a socket file that lies at the path, and a file of another kind there fails the start. The socket file belongs to user 0 and has mode 0666, and it stays in place until the machine restarts. The configuration's steps make its parent directory, whose mode decides which users reach the socket. A step keeps that directory writable by user 0 alone, because a user that writes the directory can put another socket at the path. A client that reads the peer credentials of its connection reads those of the init, which made the socket.
+
+A service accepts connections from a socket of this list without a system call that makes or binds a socket, so it needs no entry in [`allowed_sockets`, `bind_tcp_ports`, or `bind_udp_ports`](#the-confinement) for it.
 
 `limited_listen` lists tables, each of which puts a connection limiter in front of the service. The limiter holds the listening TCP socket and joins each connection that it admits to the service. The service receives a listening Unix socket, `/run/confined/<name>-<index>.sock`, as the next file descriptor after those of `listen`. Each table holds:
 
