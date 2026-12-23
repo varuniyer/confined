@@ -6,7 +6,7 @@ Once PID 1 holds no capability, the kernel restarts the machine when the subreap
 
 Give the table's `user_number` to the subreaper alone, because a process that runs as the same user can trace the subreaper and send it signals. The init refuses a service or a helper that names that `user_number`.
 
-The generator derives the subreaper's `allowed_system_calls` entry (see [The system call filter of a Go program](generator.md#the-system-call-filter-of-a-go-program)), and the repository holds it for each architecture (see [The system call lists of the init's commands](builds-and-releases.md#the-system-call-lists-of-the-inits-commands)). The table takes that member beside its user and group numbers:
+The generator derives the subreaper's `allowed_system_calls` entry (see [The system call filter of a Go program](generator.md#the-system-call-filter-of-a-go-program)), and the repository holds it for each architecture (see [The system call lists of the init's commands](builds.md#the-system-call-lists-of-the-inits-commands)). The table takes that member beside its user and group numbers:
 
 ```
 "drop_privileges": {

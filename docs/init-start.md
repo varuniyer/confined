@@ -10,7 +10,7 @@ PID 1 reads `/etc/confined.json` whatever its arguments and its environment hold
 
 The kernel also gives PID 1 an environment, which holds each `name=value` word of its command line that it leaves unrecognized. The image that the kernel or a switch-root starts executes itself once, as its first act, under the name `execute_again` with the argument 0 and with an environment of `PATH=/usr/sbin:/usr/bin` alone. Every later image of the init starts with that environment, the image after an `execute_again` step and the subreaper included. A step and a helper start with it too, and a service starts with it and its `environment` entries.
 
-Go's runtime reads `GODEBUG`, `GOTRACEBACK`, `GOGC`, `GOMEMLIMIT`, and `GOMAXPROCS` before the init's code runs. In the first image those five can turn on the runtime's trace output and change its garbage collection and its thread count, until that image executes itself. A release's binary is static, so the kernel alone loads it, whatever a variable such as `LD_PRELOAD` holds.
+Go's runtime reads `GODEBUG`, `GOTRACEBACK`, `GOGC`, `GOMEMLIMIT`, and `GOMAXPROCS` before the init's code runs. In the first image those five can turn on the runtime's trace output and change its garbage collection and its thread count, until that image executes itself. A binary built with `CGO_ENABLED=0` is static, so the kernel alone loads it, whatever a variable such as `LD_PRELOAD` holds.
 
 An `execute_again` step executes the init again under the name `execute_again`, with the number of the next step as its one argument. The kernel and an initrd's switch-root name the init by its path, so only the init gives that name, and only an image under another name executes itself at its start.
 
