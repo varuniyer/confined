@@ -130,7 +130,7 @@ func TestIngressVerdicts(t *testing.T) {
 
 func TestIngressDropsAConnectionRequestPastTheRateAndGoesOnAfterAPause(t *testing.T) {
 	skipWithoutBPF(t)
-	program := loadedIngress(t, Rules{Limits: []Limit{{Port: 80, OpenConnections: 100}}, Rate: &Rate{PerSecond: 2, Burst: 3}, BlockSeconds: 600})
+	program := loadedIngress(t, Rules{TCPLimits: []TCPLimit{{Port: 80, OpenConnections: 100}}, Rate: &Rate{PerSecond: 2, Burst: 3}, BlockSeconds: 600})
 	request := frame(6, 5000, 80, 2, nil)
 	for index, verdict := range []int{passPacket, passPacket, passPacket, dropPacket, dropPacket} {
 		if got := run(t, program, request); got != verdict {
@@ -276,7 +276,7 @@ func TestAttachedProgramsLimitConnectionsAndRestrictAnAddress(t *testing.T) {
 	}
 	restricted := netip.MustParseAddr("127.0.0.2")
 	filter, err := Attach(Rules{TCPPorts: []int{8025, 8080}, LowestReplyPort: 32768, HighestReplyPort: 60999,
-		Limits: []Limit{{Port: 8025, OpenConnections: 2}}, BlockSeconds: 2,
+		TCPLimits: []TCPLimit{{Port: 8025, OpenConnections: 2}}, BlockSeconds: 2,
 		RestrictedAddresses: []netip.Addr{restricted}}, cgroup, []int{loopback.Index})
 	if err != nil {
 		t.Fatal(err)

@@ -6,12 +6,13 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 	"syscall"
 )
 
-// A Limit allows each source OpenConnections connections at once to a TCP port.
-type Limit struct {
+// A TCPLimit allows each source OpenConnections connections at once to a TCP port.
+type TCPLimit struct {
 	Port, OpenConnections int
 }
 
@@ -25,7 +26,7 @@ type Rate struct {
 type Rules struct {
 	TCPPorts, UDPPorts                []int
 	LowestReplyPort, HighestReplyPort int
-	Limits                            []Limit
+	TCPLimits                         []TCPLimit
 	Rate                              *Rate
 	BlockSeconds                      int
 	RestrictedAddresses               []netip.Addr
@@ -134,12 +135,12 @@ func (filter *Filter) Admit(name string, cgroupID uint64, addresses []netip.Addr
 }
 
 // Drop counts the packets that the programs dropped for one reason, with the last one's address, which is
-// its source inbound and its destination outbound, its destination port inbound, and its sender's cgroup.
+// its source inbound and its destination outbound, its sender's cgroup, and its destination port where read.
 type Drop struct {
 	Reason   string
 	Count    uint64
 	Address  netip.Addr
-	Port     int
+	Port     *int
 	CgroupID uint64
 }
 
@@ -152,8 +153,12 @@ func (filter *Filter) Drops() ([]Drop, error) {
 			return nil, err
 		}
 		if count := binary.NativeEndian.Uint64(value); count > 0 {
-			drops = append(drops, Drop{reason, count, netip.AddrFrom4([4]byte(value[8:12])),
-				int(binary.NativeEndian.Uint32(value[12:])), binary.NativeEndian.Uint64(value[16:])})
+			drop := Drop{reason, count, netip.AddrFrom4([4]byte(value[8:12])), nil, binary.NativeEndian.Uint64(value[16:])}
+			if slices.Contains(portReasons, index) {
+				port := int(binary.NativeEndian.Uint32(value[12:]))
+				drop.Port = &port
+			}
+			drops = append(drops, drop)
 		}
 	}
 	return drops, nil

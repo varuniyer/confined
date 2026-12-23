@@ -45,6 +45,9 @@ const (
 	restrictedAddress
 )
 
+// The inbound program reads a packet's port before it drops for one of these reasons.
+var portReasons = []int{closedTCPPort, closedUDPPort, blockedSource, connectionLimit, rateLimit}
+
 // Drops reads a value of this size at the offsets that dropTargets writes.
 const dropValueSize = 24
 
@@ -145,7 +148,7 @@ func ingressProgram(rules Rules, state maps) []byte {
 	program.jumpTo("pass", jumpNotEqualImmediate, r2, 0, 2)
 	program.emit(loadHalf, r8, r10, -38, 0)
 	program.emit(toBigEndian, r8, 0, 0, 16)
-	for _, limit := range rules.Limits {
+	for _, limit := range rules.TCPLimits {
 		program.jumpTo(fmt.Sprint("limited-", limit.Port), jumpEqualImmediate, r8, 0, int32(limit.Port))
 	}
 	for _, port := range rules.TCPPorts {
@@ -155,7 +158,7 @@ func ingressProgram(rules Rules, state maps) []byte {
 
 	// The stack holds the source at -44, as the key of blocked and rate, and the source and port at -56,
 	// as the key of open.
-	for _, limit := range rules.Limits {
+	for _, limit := range rules.TCPLimits {
 		program.label(fmt.Sprint("limited-", limit.Port))
 		program.emit(storeWord, r10, r7, -44, 0)
 		program.emit(storeWord, r10, r7, -56, 0)
@@ -174,7 +177,7 @@ func ingressProgram(rules Rules, state maps) []byte {
 		program.jumpTo("block", jumpSignedGreaterOrEqualImmediate, r2, 0, int32(limit.OpenConnections))
 		program.jumpTo("rate", jump, 0, 0, 0)
 	}
-	if len(rules.Limits) > 0 {
+	if len(rules.TCPLimits) > 0 {
 		program.label("block")
 		program.block(state.blocked, -44, rules.BlockSeconds)
 		program.jumpTo(fmt.Sprint("drop-", connectionLimit), jump, 0, 0, 0)
@@ -215,7 +218,7 @@ func ingressProgram(rules Rules, state maps) []byte {
 	program.emit(moveImmediate, r0, 0, 0, passPacket)
 	program.emit(exit, 0, 0, 0, 0)
 	used := []int{otherEtherType, malformed, withOptions, otherProtocol, closedTCPPort, closedUDPPort}
-	if len(rules.Limits) > 0 {
+	if len(rules.TCPLimits) > 0 {
 		used = append(used, blockedSource, connectionLimit)
 		if rules.Rate != nil {
 			used = append(used, rateLimit)
@@ -326,16 +329,16 @@ func countProgram(rules Rules, state maps) []byte {
 
 	program.label("established")
 	key()
-	for _, limit := range rules.Limits {
+	for _, limit := range rules.TCPLimits {
 		program.jumpTo(fmt.Sprint("port-", limit.Port), jumpEqualImmediate, r8, 0, int32(limit.Port))
 	}
 	program.jumpTo("out", jump, 0, 0, 0)
-	for _, limit := range rules.Limits {
+	for _, limit := range rules.TCPLimits {
 		program.label(fmt.Sprint("port-", limit.Port))
 		program.emit(moveImmediate, r9, 0, 0, int32(limit.OpenConnections))
 		program.jumpTo("count", jump, 0, 0, 0)
 	}
-	if len(rules.Limits) > 0 {
+	if len(rules.TCPLimits) > 0 {
 		program.label("count")
 		program.lookupAt(state.open, -8)
 		program.jumpTo("add", jumpNotEqualImmediate, r0, 0, 0)
