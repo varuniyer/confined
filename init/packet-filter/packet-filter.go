@@ -21,15 +21,15 @@ type Rate struct {
 	PerSecond, Burst int
 }
 
-// Rules: reply ports take UDP datagrams from any source. A source over a connection limit starts none on a limited
+// Rules: ephemeral ports take UDP datagrams from any source. A source over a connection limit starts none on a limited
 // port for BlockSeconds. Only the cgroups that Allow names send packets to the restricted addresses.
 type Rules struct {
-	TCPPorts, UDPPorts                []int
-	LowestReplyPort, HighestReplyPort int
-	TCPLimits                         []TCPLimit
-	Rate                              *Rate
-	BlockSeconds                      int
-	RestrictedAddresses               []netip.Addr
+	TCPPorts, UDPPorts                        []int
+	LowestEphemeralPort, HighestEphemeralPort int
+	TCPLimits                                 []TCPLimit
+	Rate                                      *Rate
+	BlockSeconds                              int
+	RestrictedAddresses                       []netip.Addr
 }
 
 // A Filter holds the descriptors of the attached programs' maps and links, and the cgroup that it allows

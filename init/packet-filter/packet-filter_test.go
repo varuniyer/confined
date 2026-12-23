@@ -99,7 +99,7 @@ func loadedIngress(t *testing.T, rules Rules) int {
 
 func TestIngressVerdicts(t *testing.T) {
 	skipWithoutBPF(t)
-	program := loadedIngress(t, Rules{TCPPorts: []int{80, 25}, UDPPorts: []int{41641}, LowestReplyPort: 32768, HighestReplyPort: 60999})
+	program := loadedIngress(t, Rules{TCPPorts: []int{80, 25}, UDPPorts: []int{41641}, LowestEphemeralPort: 32768, HighestEphemeralPort: 60999})
 	const tcp, udp, icmp, syn, ack = 6, 17, 1, 2, 16
 	for _, check := range []struct {
 		name    string
@@ -275,7 +275,7 @@ func TestAttachedProgramsLimitConnectionsAndRestrictAnAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	restricted := netip.MustParseAddr("127.0.0.2")
-	filter, err := Attach(Rules{TCPPorts: []int{8025, 8080}, LowestReplyPort: 32768, HighestReplyPort: 60999,
+	filter, err := Attach(Rules{TCPPorts: []int{8025, 8080}, LowestEphemeralPort: 32768, HighestEphemeralPort: 60999,
 		TCPLimits: []TCPLimit{{Port: 8025, OpenConnections: 2}}, BlockSeconds: 2,
 		RestrictedAddresses: []netip.Addr{restricted}}, cgroup, []int{loopback.Index})
 	if err != nil {

@@ -132,12 +132,12 @@ func ingressProgram(rules Rules, state maps) []byte {
 	// A DHCP server answers from port 67 to port 68.
 	program.emit(loadHalf, r2, r10, -40, 0)
 	program.emit(toBigEndian, r2, 0, 0, 16)
-	program.jumpTo("reply", jumpNotEqualImmediate, r2, 0, 67)
+	program.jumpTo("ephemeral", jumpNotEqualImmediate, r2, 0, 67)
 	program.jumpTo("pass", jumpEqualImmediate, r8, 0, 68)
 	// An answer to the machine's own datagram goes to an ephemeral port.
-	program.label("reply")
-	program.jumpTo(fmt.Sprint("drop-", closedUDPPort), jumpLessImmediate, r8, 0, int32(rules.LowestReplyPort))
-	program.jumpTo(fmt.Sprint("drop-", closedUDPPort), jumpGreaterImmediate, r8, 0, int32(rules.HighestReplyPort))
+	program.label("ephemeral")
+	program.jumpTo(fmt.Sprint("drop-", closedUDPPort), jumpLessImmediate, r8, 0, int32(rules.LowestEphemeralPort))
+	program.jumpTo(fmt.Sprint("drop-", closedUDPPort), jumpGreaterImmediate, r8, 0, int32(rules.HighestEphemeralPort))
 	program.jumpTo("pass", jump, 0, 0, 0)
 
 	program.label("tcp")
