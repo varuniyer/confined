@@ -126,4 +126,3 @@ unresolved system call in syscall.RawSyscall
 unresolved system call in syscall.RawSyscall6
 unresolved system call in syscall.Syscall
 unresolved system call in syscall.Syscall6
-unresolved system call in syscall.forkAndExecInChild1

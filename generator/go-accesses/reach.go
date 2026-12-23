@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"confined/generator/reachableblocks"
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/ssa"
 )
@@ -28,33 +29,13 @@ func (t *target) key() string {
 	return fmt.Sprintf("%p(%s)", t.function, strings.Join(bound, ","))
 }
 
-// liveBlocks returns the blocks that the function can run, following one branch of each constant condition.
-func liveBlocks(function *ssa.Function) []*ssa.BasicBlock {
-	if len(function.Blocks) == 0 {
-		return nil
-	}
-	live := []*ssa.BasicBlock{function.Blocks[0]}
-	if function.Recover != nil {
-		live = append(live, function.Recover)
-	}
-	for next := 0; next < len(live); next++ {
-		successors := live[next].Succs
-		if branch, is := live[next].Instrs[len(live[next].Instrs)-1].(*ssa.If); is {
-			if condition, is := branch.Cond.(*ssa.Const); is {
-				if constant.BoolVal(condition.Value) {
-					successors = successors[:1]
-				} else {
-					successors = successors[1:]
-				}
-			}
-		}
-		for _, successor := range successors {
-			if !slices.Contains(live, successor) {
-				live = append(live, successor)
-			}
-		}
-	}
-	return live
+// reachableBlocks returns the blocks that the function can run, following one branch of each constant condition.
+func reachableBlocks(function *ssa.Function) []*ssa.BasicBlock {
+	blocks, _ := reachableblocks.Of(function, func(value ssa.Value) (bool, bool) {
+		condition, isConstant := value.(*ssa.Const)
+		return isConstant && constant.BoolVal(condition.Value), isConstant
+	})
+	return blocks
 }
 
 // stored returns the values that any function stores in the variable at an address: the one that declares
@@ -151,7 +132,7 @@ func reach(graph *callgraph.Graph, roots []*ssa.Function) (map[*ssa.Function]*ta
 				sites[edge.Site] = append(sites[edge.Site], edge.Callee.Func)
 			}
 		}
-		for _, block := range liveBlocks(current.function) {
+		for _, block := range reachableBlocks(current.function) {
 			for _, instruction := range block.Instrs {
 				call, isCall := instruction.(ssa.CallInstruction)
 				if !isCall {

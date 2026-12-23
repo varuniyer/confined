@@ -25,6 +25,16 @@ go-system-calls -never-called hashCommand . > server.list
 
 `go-system-calls` then skips every call that a named function makes, in its body or in a function literal inside it. Every function that a run executes lies on a chain of calls from `main` or from a package's initialization. In a run that skips the named functions, every such chain lies outside them, so the list holds each system call of that run that the list without the flag holds. The list therefore fits a filter that the init applies before it starts the program, for a service whose arguments keep the program out of the named functions. A run that does call one makes system calls outside the list, and the filter ends it.
 
+### The arguments that a program starts with
+
+Arguments after the main package are the arguments that the program starts with, those of its `command` in the configuration without the program's own path:
+
+```
+go-system-calls . -data-directory > server.list
+```
+
+Where a branch compares one of these arguments, `os.Args[i]`, with a string constant, `go-system-calls` follows the branch that the argument takes, so a command such as `hash` stays out of the list of a service whose arguments start another command. It follows every branch on an argument past the listed ones, such as one that an `arguments_file` adds, and every branch of a program that writes `os.Args`.
+
 ## The accesses of a Go program
 
 `go-accesses` derives what a program uses beyond its runtime: the files it opens, its ioctl requests, and the capabilities of its system calls.

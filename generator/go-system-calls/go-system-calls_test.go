@@ -82,3 +82,18 @@ func TestANeverCalledFunctionsSystemCallStaysOutOfTheFilter(t *testing.T) {
 		t.Fatalf("go-system-calls took a function that the program lacks: %v\n%s", err, refusal)
 	}
 }
+
+func TestABranchThatTheStartArgumentsSkipStaysOutOfTheFilter(t *testing.T) {
+	commands := buildCommands(t)
+	const syncFileRange, getppid = 84, 173
+	for _, program := range []string{"./testdata/two-commands", "./testdata/command-switch"} {
+		t.Run(program, func(t *testing.T) {
+			if allowed := allowedSystemCalls(t, commands, "arm64", program, "serve"); slices.Contains(allowed, syncFileRange) || !slices.Contains(allowed, getppid) {
+				t.Fatalf("the filter of the runs that start with serve holds %d or lacks %d: %v", syncFileRange, getppid, allowed)
+			}
+			if allowed := allowedSystemCalls(t, commands, "arm64", program, "sync"); !slices.Contains(allowed, syncFileRange) {
+				t.Fatalf("the filter of the runs that start with sync lacks %d: %v", syncFileRange, allowed)
+			}
+		})
+	}
+}

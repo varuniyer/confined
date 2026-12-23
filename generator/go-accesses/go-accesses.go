@@ -105,7 +105,7 @@ func analyze(pattern string) (string, []string, error) {
 		if function.Pkg != nil && (function.Pkg.Pkg.Path() == "runtime" || strings.HasPrefix(function.Pkg.Pkg.Path(), "internal/runtime/")) {
 			continue
 		}
-		for _, block := range liveBlocks(function) {
+		for _, block := range reachableBlocks(function) {
 			for _, instruction := range block.Instrs {
 				call, isCall := instruction.(ssa.CallInstruction)
 				if !isCall {
@@ -284,7 +284,7 @@ func (a *analysis) step(arguments []element, visit func([]element), found map[st
 	}
 	for _, edge := range node.In {
 		// A value arrives only from a call that the program can make.
-		if _, reached := a.chains[edge.Caller.Func]; !reached || !slices.Contains(liveBlocks(edge.Caller.Func), edge.Site.Block()) {
+		if _, reached := a.chains[edge.Caller.Func]; !reached || !slices.Contains(reachableBlocks(edge.Caller.Func), edge.Site.Block()) {
 			continue
 		}
 		common := edge.Site.Common()
