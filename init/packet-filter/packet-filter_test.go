@@ -1,0 +1,400 @@
+package packetfilter
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+	"unsafe"
+)
+
+// The test binary under the argument "connect" connects to the address and prints the result.
+func TestMain(testSuite *testing.M) {
+	if len(os.Args) > 2 && os.Args[1] == "connect" {
+		fmt.Print(connects(os.Args[2]))
+		os.Exit(0)
+	}
+	os.Exit(testSuite.Run())
+}
+
+// connects reports whether a TCP connection to the address opens within half a second.
+func connects(address string) bool {
+	connection, err := net.DialTimeout("tcp4", address, 500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	connection.Close()
+	return true
+}
+
+// skipWithoutBPF skips a test of a process that the kernel refuses to load programs for, as in a user namespace.
+func skipWithoutBPF(t *testing.T) {
+	descriptor, err := newMap(arrayMap, 4, 8, 1)
+	if errors.Is(err, syscall.EPERM) {
+		t.Skip("loading a program takes CAP_BPF in the first user namespace")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	syscall.Close(descriptor)
+}
+
+// An Ethernet frame from 192.0.2.1 to 192.0.2.2 with an IPv4 header of five words.
+func frame(protocol byte, sourcePort, destinationPort uint16, tcpFlags byte, change func([]byte)) []byte {
+	packet := make([]byte, 64)
+	binary.BigEndian.PutUint16(packet[12:], 0x0800)
+	packet[14], packet[23] = 0x45, protocol
+	copy(packet[26:], []byte{192, 0, 2, 1, 192, 0, 2, 2})
+	binary.BigEndian.PutUint16(packet[34:], sourcePort)
+	binary.BigEndian.PutUint16(packet[36:], destinationPort)
+	packet[47] = tcpFlags
+	if change != nil {
+		change(packet)
+	}
+	return packet
+}
+
+// run returns the verdict of the program on the frame, from the kernel's test run.
+func run(t *testing.T, program int, packet []byte) int {
+	attributes := make([]byte, 40)
+	binary.NativeEndian.PutUint32(attributes, uint32(program))
+	binary.NativeEndian.PutUint32(attributes[8:], uint32(len(packet)))
+	binary.NativeEndian.PutUint64(attributes[16:], uint64(uintptr(unsafe.Pointer(&packet[0]))))
+	if _, err := callBPF(testProgram, attributes); err != nil {
+		t.Fatal(err)
+	}
+	return int(binary.NativeEndian.Uint32(attributes[4:]))
+}
+
+// testMaps returns the programs' maps, which close with the test.
+func testMaps(t *testing.T) maps {
+	state, err := newMaps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, descriptor := range []int{state.blocked, state.rate, state.open, state.drops, state.admitted} {
+			syscall.Close(descriptor)
+		}
+	})
+	return state
+}
+
+func loadedIngress(t *testing.T, rules Rules) int {
+	state := testMaps(t)
+	program, err := load(3, ingressProgram(rules, state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Close(program) })
+	return program
+}
+
+func TestIngressVerdicts(t *testing.T) {
+	skipWithoutBPF(t)
+	program := loadedIngress(t, Rules{TCPPorts: []int{80, 25}, UDPPorts: []int{41641}, LowestReplyPort: 32768, HighestReplyPort: 60999})
+	const tcp, udp, icmp, syn, ack = 6, 17, 1, 2, 16
+	for _, check := range []struct {
+		name    string
+		packet  []byte
+		verdict int
+	}{
+		{"a connection request to an open port", frame(tcp, 5000, 80, syn, nil), passPacket},
+		{"a connection request to a closed port", frame(tcp, 5000, 8080, syn, nil), dropPacket},
+		{"a segment of a connection to any port", frame(tcp, 443, 40000, ack, nil), passPacket},
+		{"the answer to a connection request", frame(tcp, 443, 40000, syn|ack, nil), passPacket},
+		{"a datagram to a listed port", frame(udp, 5000, 41641, 0, nil), passPacket},
+		{"a datagram to an ephemeral port", frame(udp, 53, 40000, 0, nil), passPacket},
+		{"a datagram of a DHCP server", frame(udp, 67, 68, 0, nil), passPacket},
+		{"a datagram to a closed port", frame(udp, 5000, 123, 0, nil), dropPacket},
+		{"a datagram past the ephemeral ports", frame(udp, 5000, 61000, 0, nil), dropPacket},
+		{"an ICMP message", frame(icmp, 0, 0, 0, nil), passPacket},
+		{"a packet of IGMP", frame(2, 0, 0, 0, nil), dropPacket},
+		{"a fragment past the first", frame(udp, 0, 123, 0, func(packet []byte) { packet[21] = 10 }), passPacket},
+		{"a packet with IP options", frame(tcp, 5000, 80, syn, func(packet []byte) { packet[14] = 0x46 }), dropPacket},
+		{"an IPv6 packet", frame(tcp, 5000, 80, syn, func(packet []byte) { binary.BigEndian.PutUint16(packet[12:], 0x86dd) }), dropPacket},
+		{"an ARP packet", frame(tcp, 0, 0, 0, func(packet []byte) { binary.BigEndian.PutUint16(packet[12:], 0x0806) }), passPacket},
+	} {
+		if verdict := run(t, program, check.packet); verdict != check.verdict {
+			t.Errorf("%s: verdict %d, not %d", check.name, verdict, check.verdict)
+		}
+	}
+}
+
+func TestIngressDropsAConnectionRequestPastTheRateAndGoesOnAfterAPause(t *testing.T) {
+	skipWithoutBPF(t)
+	program := loadedIngress(t, Rules{Limits: []Limit{{Port: 80, OpenConnections: 100}}, Rate: &Rate{PerSecond: 2, Burst: 3}, BlockSeconds: 600})
+	request := frame(6, 5000, 80, 2, nil)
+	for index, verdict := range []int{passPacket, passPacket, passPacket, dropPacket, dropPacket} {
+		if got := run(t, program, request); got != verdict {
+			t.Errorf("request %d: verdict %d, not %d", index+1, got, verdict)
+		}
+	}
+	other := frame(6, 5000, 80, 2, func(packet []byte) { packet[29] = 9 })
+	if got := run(t, program, other); got != passPacket {
+		t.Errorf("a request of another source: verdict %d", got)
+	}
+	time.Sleep(600 * time.Millisecond)
+	if got := run(t, program, request); got != passPacket {
+		t.Errorf("a request after a pause: verdict %d", got)
+	}
+}
+
+// A test run's packet belongs to a socket of the test's own cgroup, whose ID stands here for the one of
+// the kernel's own segments.
+func TestEgressPassesOfTheKernelsSegmentsOnlyThoseWithoutSYNAndPayload(t *testing.T) {
+	skipWithoutBPF(t)
+	state := testMaps(t)
+	membership, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cgroup syscall.Stat_t
+	if err := syscall.Stat("/sys/fs/cgroup"+strings.TrimSpace(strings.TrimPrefix(string(membership), "0::")), &cgroup); err != nil {
+		t.Fatal(err)
+	}
+	rules := Rules{RestrictedAddresses: []netip.Addr{netip.MustParseAddr("192.0.2.2")}}
+	program, err := load(3, egressProgram(rules, state, &cgroup.Ino))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(program)
+	others, err := load(3, egressProgram(rules, state, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(others)
+	const tcp, udp, syn, reset, ack = 6, 17, 2, 4, 16
+	// A segment of two headers of 20 bytes, with payload bytes behind them.
+	segment := func(protocol, flags byte, payload int, change func([]byte)) []byte {
+		return frame(protocol, 40000, 80, flags, func(packet []byte) {
+			binary.BigEndian.PutUint16(packet[16:], uint16(40+payload))
+			packet[46] = 5 << 4
+			if change != nil {
+				change(packet)
+			}
+		})
+	}
+	for _, check := range []struct {
+		name    string
+		packet  []byte
+		verdict int
+	}{
+		{"an ACK without payload", segment(tcp, ack, 0, nil), passPacket},
+		{"a reset without payload", segment(tcp, reset, 0, nil), passPacket},
+		{"a segment with payload", segment(tcp, ack, 1, nil), dropPacket},
+		{"a connection request", segment(tcp, syn, 0, nil), dropPacket},
+		{"the answer to a connection request", segment(tcp, syn|ack, 0, nil), dropPacket},
+		{"a first fragment", segment(tcp, ack, 0, func(packet []byte) { packet[20] = 0x20 }), dropPacket},
+		{"a datagram", segment(udp, ack, 0, nil), dropPacket},
+		{"a segment to another address", segment(tcp, ack, 1, func(packet []byte) { packet[33] = 3 }), passPacket},
+	} {
+		if verdict := run(t, program, check.packet); verdict != check.verdict {
+			t.Errorf("%s: verdict %d, not %d", check.name, verdict, check.verdict)
+		}
+	}
+	if verdict := run(t, others, segment(tcp, ack, 0, nil)); verdict != dropPacket {
+		t.Errorf("an ACK without payload of an unlisted cgroup: verdict %d", verdict)
+	}
+}
+
+// The test runs itself again in a network namespace and a cgroup of its own, where it attaches the
+// programs to loopback.
+func TestAttachedProgramsLimitConnectionsAndRestrictAnAddress(t *testing.T) {
+	skipWithoutBPF(t)
+	cgroup := os.Getenv("PACKET_FILTER_TEST_CGROUP")
+	if cgroup == "" {
+		cgroup = fmt.Sprintf("/sys/fs/cgroup/packet-filter-test-%d", os.Getpid())
+		for _, path := range []string{cgroup, cgroup + "/allowed", cgroup + "/other"} {
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				for deadline := time.Now().Add(time.Second); os.Remove(path) != nil && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				}
+			}()
+		}
+		command := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+		command.Env = append(os.Environ(), "PACKET_FILTER_TEST_CGROUP="+cgroup)
+		directory, err := os.Open(cgroup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer directory.Close()
+		command.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET, UseCgroupFD: true, CgroupFD: int(directory.Fd())}
+		output, err := command.CombinedOutput()
+		if err != nil || strings.Contains(string(output), "--- SKIP") {
+			t.Fatalf("%v\n%s", err, output)
+		}
+		return
+	}
+	socket, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The request is an ifreq that names lo and sets IFF_UP, for SIOCSIFFLAGS.
+	request := [40]byte{'l', 'o', 16: 1}
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(socket), syscall.SIOCSIFFLAGS, uintptr(unsafe.Pointer(&request))); errno != 0 {
+		t.Fatal(errno)
+	}
+	syscall.Close(socket)
+	// The limited port listens on a socket of both families, whose IPv4 connections the programs count too.
+	for _, address := range []string{":8025", ":8080", ":8081"} {
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		go func() {
+			for {
+				accepted, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				// The server's side closes once the client's side has.
+				go func() {
+					accepted.Read(make([]byte, 1))
+					accepted.Close()
+				}()
+			}
+		}()
+	}
+	loopback, err := net.InterfaceByName("lo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var allowed syscall.Stat_t
+	if err := syscall.Stat(cgroup+"/allowed", &allowed); err != nil {
+		t.Fatal(err)
+	}
+	restricted := netip.MustParseAddr("127.0.0.2")
+	filter, err := Attach(Rules{TCPPorts: []int{8025, 8080}, LowestReplyPort: 32768, HighestReplyPort: 60999,
+		Limits: []Limit{{Port: 8025, OpenConnections: 2}}, BlockSeconds: 2,
+		RestrictedAddresses: []netip.Addr{restricted}}, cgroup, []int{loopback.Index})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := filter.Admit("allowed", allowed.Ino, []netip.Addr{restricted}); err != nil {
+		t.Fatal(err)
+	}
+	if !connects("127.0.0.1:8080") || connects("127.0.0.1:8081") {
+		t.Error("the listed port refused a connection, or the unlisted port took one")
+	}
+	// Five connections one after another stay within a limit of two open ones.
+	for index := range 5 {
+		if !connects("127.0.0.1:8025") {
+			t.Fatalf("connection %d, after the earlier ones closed, failed", index+1)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	var open []net.Conn
+	for range 2 {
+		connection, err := net.DialTimeout("tcp4", "127.0.0.1:8025", 500*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		open = append(open, connection)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if connects("127.0.0.1:8025") {
+		t.Error("a third open connection opened under a limit of two")
+	}
+	for _, connection := range open {
+		connection.Close()
+	}
+	time.Sleep(50 * time.Millisecond)
+	if connects("127.0.0.1:8025") || !connects("127.0.0.1:8080") {
+		t.Error("the blocked source reached the limited port, or lost the port without a limit")
+	}
+	time.Sleep(2500 * time.Millisecond)
+	if !connects("127.0.0.1:8025") {
+		t.Error("the source stayed blocked past block_seconds")
+	}
+	connectsFrom := func(group string) string {
+		directory, err := os.Open(cgroup + group)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer directory.Close()
+		command := exec.Command(os.Args[0], "connect", "127.0.0.2:8080")
+		command.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(directory.Fd())}
+		output, err := command.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(output)
+	}
+	// The client closes first, so the kernel acknowledges the server's FIN for a socket in its wait state.
+	for range 5 {
+		if connectsFrom("/allowed") != "true" {
+			t.Error("a listed cgroup did not reach the restricted address")
+		}
+	}
+	time.Sleep(time.Second)
+	allowedDrops, err := filter.Drops()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, drop := range allowedDrops {
+		if drop.Reason == reasons[restrictedAddress] {
+			t.Errorf("connections of a listed cgroup alone led to drops: %+v", drop)
+		}
+	}
+	if connectsFrom("/other") != "false" {
+		t.Error("another cgroup reached the restricted address")
+	}
+	// A cgroup made anew under the same path has another ID, which Admit puts in place of the earlier one.
+	if err := os.Remove(cgroup + "/allowed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(cgroup+"/allowed", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if connectsFrom("/allowed") != "false" {
+		t.Error("the new cgroup reached the restricted address ahead of Admit")
+	}
+	if err := syscall.Stat(cgroup+"/allowed", &allowed); err != nil {
+		t.Fatal(err)
+	}
+	if err := filter.Admit("allowed", allowed.Ino, []netip.Addr{restricted}); err != nil {
+		t.Fatal(err)
+	}
+	if connectsFrom("/allowed") != "true" {
+		t.Error("the new cgroup did not reach the restricted address after Admit")
+	}
+	drops, err := filter.Drops()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := map[string]bool{}
+	for _, drop := range drops {
+		counted[drop.Reason] = drop.Count > 0
+	}
+	for _, reason := range []int{closedTCPPort, blockedSource, connectionLimit, restrictedAddress} {
+		if !counted[reasons[reason]] {
+			t.Errorf("no count of %s in %+v", reasons[reason], drops)
+		}
+	}
+}
+
+// A table without limits and restrictions leaves each program's parts for them out.
+func TestProgramsOfEmptyRulesPassTheVerifier(t *testing.T) {
+	skipWithoutBPF(t)
+	state := testMaps(t)
+	for programClass, instructions := range map[int][][]byte{3: {ingressProgram(Rules{}, state), egressProgram(Rules{}, state, nil)}, 13: {countProgram(Rules{}, state)}} {
+		for _, program := range instructions {
+			descriptor, err := load(programClass, program)
+			if err != nil {
+				t.Fatal(err)
+			}
+			syscall.Close(descriptor)
+		}
+	}
+}
