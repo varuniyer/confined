@@ -687,6 +687,9 @@ func TestLaunchRefusesAPortListWhereItCannotReadWhetherMPTCPIsOn(t *testing.T) {
 }
 
 func TestLaunchedProcessReachesTheListedPathsAlone(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("a new mount namespace takes user 0")
+	}
 	read, write, other := t.TempDir(), t.TempDir(), t.TempDir()
 	for _, directory := range []string{read, other} {
 		if err := os.WriteFile(directory+"/file", []byte("content\n"), 0o644); err != nil {
@@ -699,6 +702,34 @@ for d in "$0" "$1"; do touch "$d/new" 2>/dev/null && echo wrote || echo refused;
 	output, err := exec.Command(os.Args[0], "launch", settings, "/bin/sh", "-c", script, read, write, other).CombinedOutput()
 	if expected := "read\nrefused\nrefused\nwrote\n"; err != nil || string(output) != expected {
 		t.Errorf("the launched shell printed %q %v in place of %q", output, err, expected)
+	}
+}
+
+// Landlock governs neither stat nor chmod, so the root of the process alone hides a file and keeps a mode.
+func TestProcessWithAPathListHasARootOfThoseListsAlone(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("a new mount namespace takes user 0")
+	}
+	read, write, other := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, file := range []string{read + "/file", other + "/file", write + "/file"} {
+		if err := os.WriteFile(file, []byte("content\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := t.TempDir() + "/link"
+	if err := os.Symlink(read, link); err != nil {
+		t.Fatal(err)
+	}
+	script := `cat "$3/file"; test -e "$2/file" && echo present || echo absent
+for f in "$0/file" "$1/file"; do chmod 600 "$f" 2>/dev/null && echo changed || echo kept; done
+touch /new 2>/dev/null && echo wrote || echo refused`
+	settings := `{"read_paths": ["` + link + `", "/etc"], "write_paths": ["` + write + `", "/dev/null"], "execute_paths": ["/usr"]}`
+	output, err := exec.Command(os.Args[0], "launch", settings, "/bin/sh", "-c", script, read, write, other, link).CombinedOutput()
+	if expected := "content\nabsent\nkept\nchanged\nrefused\n"; err != nil || string(output) != expected {
+		t.Errorf("the launched shell printed %q %v in place of %q", output, err, expected)
+	}
+	if status, err := os.Stat(read + "/file"); err != nil || status.Mode().Perm() != 0o644 {
+		t.Errorf("the file of the read path has the mode %v %v", status.Mode(), err)
 	}
 }
 

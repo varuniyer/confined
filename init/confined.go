@@ -60,7 +60,7 @@ type step struct {
 
 // The launch image of the init applies a confinement to itself before it becomes the service. The system
 // calls are numbers of the machine's architecture. A port list permits TCP on those ports alone, and
-// any path list permits the files inside the listed paths and the command alone.
+// any path list gives the process a root of the listed paths and the command, under a Landlock domain.
 type confinement struct {
 	AllowedSystemCalls *[]int    `json:"allowed_system_calls"`
 	ConnectTCPPorts    *[]int    `json:"connect_tcp_ports"`
@@ -69,6 +69,11 @@ type confinement struct {
 	WritePaths         *[]string `json:"write_paths"`
 	ExecutePaths       *[]string `json:"execute_paths"`
 	AllowedSockets     *[]string `json:"allowed_sockets"`
+}
+
+// listsPaths reports whether the settings name a path list, which gives the process a root of its own.
+func (settings confinement) listsPaths() bool {
+	return settings.ReadPaths != nil || settings.WritePaths != nil || settings.ExecutePaths != nil
 }
 
 // userAndGroup names the user and the group that a process runs as, with its supplementary groups empty. Its
@@ -865,6 +870,42 @@ func launch(settings launchSettings, command []string) error {
 		}
 		syscall.Close(*settings.NetworkNamespaceDescriptor)
 	}
+	handledPortAccesses := uint64(0)
+	rules := [][2]uint64{}
+	if settings.ConnectTCPPorts != nil || settings.BindTCPPorts != nil {
+		// Landlock's port rules pass every MPTCP socket, so a port list holds only where MPTCP is off or
+		// absent. The kernel lacks MPTCP where /proc/sys/net holds its ipv4 directory and no mptcp directory.
+		enabled, err := os.ReadFile("/proc/sys/net/mptcp/enabled")
+		_, errMPTCP := os.Stat("/proc/sys/net/mptcp")
+		_, errIPv4 := os.Stat("/proc/sys/net/ipv4")
+		if strings.TrimSpace(string(enabled)) != "0" && !(os.IsNotExist(errMPTCP) && errIPv4 == nil) {
+			return fmt.Errorf("a TCP port list needs net.mptcp.enabled=0, which read %q %v", enabled, err)
+		}
+		// Access 1 is LANDLOCK_ACCESS_NET_BIND_TCP and access 2 is LANDLOCK_ACCESS_NET_CONNECT_TCP.
+		for access, ports := range map[uint64]*[]int{1: settings.BindTCPPorts, 2: settings.ConnectTCPPorts} {
+			if ports != nil {
+				handledPortAccesses |= access
+				for _, port := range *ports {
+					rules = append(rules, [2]uint64{access, uint64(port)})
+				}
+			}
+		}
+	}
+	// The reaper keeps the init's root, and every other process with a path list takes a root of its own.
+	if settings.listsPaths() {
+		var writePaths, readPaths []string
+		if settings.WritePaths != nil {
+			writePaths = *settings.WritePaths
+		}
+		for _, list := range []*[]string{settings.ReadPaths, settings.ExecutePaths} {
+			if list != nil {
+				readPaths = append(readPaths, *list...)
+			}
+		}
+		if err := enterMinimalRoot(command[0], readPaths, writePaths); err != nil {
+			return fmt.Errorf("the minimal root: %w", err)
+		}
+	}
 	// The user and group numbers and capabilities follow setns, which takes CAP_SYS_ADMIN, and precede the filter, which the
 	// service keeps.
 	if capabilityBits, limits := limitsCapabilities(settings.userAndGroup, settings.Capabilities); limits {
@@ -926,31 +967,11 @@ func launch(settings launchSettings, command []string) error {
 	// The ruleset's three words are the handled filesystem accesses, the handled network accesses, and
 	// the scopes. Scope 1 is LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET and scope 2 is LANDLOCK_SCOPE_SIGNAL, so
 	// the process connects to abstract sockets and sends signals inside its own domain alone.
-	handled := [3]uint64{2: 1 | 2}
-	restrictsFiles := settings.opensCommandAlone || settings.ReadPaths != nil || settings.WritePaths != nil || settings.ExecutePaths != nil
+	handled := [3]uint64{1: handledPortAccesses, 2: 1 | 2}
+	restrictsFiles := settings.opensCommandAlone || settings.listsPaths()
 	if restrictsFiles {
 		// The 16 filesystem accesses of Landlock's version 6 are the bits from LANDLOCK_ACCESS_FS_EXECUTE on.
 		handled[0] = 1<<16 - 1
-	}
-	rules := [][2]uint64{}
-	if settings.ConnectTCPPorts != nil || settings.BindTCPPorts != nil {
-		// Landlock's port rules pass every MPTCP socket, so a port list holds only where MPTCP is off or
-		// absent. The kernel lacks MPTCP where /proc/sys/net holds its ipv4 directory and no mptcp directory.
-		enabled, err := os.ReadFile("/proc/sys/net/mptcp/enabled")
-		_, errMPTCP := os.Stat("/proc/sys/net/mptcp")
-		_, errIPv4 := os.Stat("/proc/sys/net/ipv4")
-		if strings.TrimSpace(string(enabled)) != "0" && !(os.IsNotExist(errMPTCP) && errIPv4 == nil) {
-			return fmt.Errorf("a TCP port list needs net.mptcp.enabled=0, which read %q %v", enabled, err)
-		}
-		// Access 1 is LANDLOCK_ACCESS_NET_BIND_TCP and access 2 is LANDLOCK_ACCESS_NET_CONNECT_TCP.
-		for access, ports := range map[uint64]*[]int{1: settings.BindTCPPorts, 2: settings.ConnectTCPPorts} {
-			if ports != nil {
-				handled[1] |= access
-				for _, port := range *ports {
-					rules = append(rules, [2]uint64{access, uint64(port)})
-				}
-			}
-		}
 	}
 	// The three calls are landlock_create_ruleset, landlock_add_rule with LANDLOCK_RULE_NET_PORT, and
 	// landlock_restrict_self, whose numbers every architecture shares.
@@ -1078,6 +1099,12 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 		if initInterprocessCommunicationNamespace, err := os.Readlink("/proc/self/ns/ipc"); err == nil {
 			if running, err := os.Readlink(process + "/ns/ipc"); err == nil && running == initInterprocessCommunicationNamespace {
 				return fmt.Errorf("%s runs in the init's interprocess communication namespace", configuredService.Name)
+			}
+		}
+		if configuredService.listsPaths() {
+			initMountNamespace, errInit := os.Readlink("/proc/self/ns/mnt")
+			if running, err := os.Readlink(process + "/ns/mnt"); err == nil && errInit == nil && running == initMountNamespace {
+				return fmt.Errorf("%s runs in the init's mount namespace", configuredService.Name)
 			}
 		}
 		if networkNamespace != nil {

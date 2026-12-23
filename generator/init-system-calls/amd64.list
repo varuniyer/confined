@@ -5,9 +5,12 @@ ioctl 0x8914
 syscall 308
 syscall 326
 syscall 424
+syscall 428
+syscall 429
 syscall 434
 syscall 435
 syscall 439
+syscall 442
 syscall 444
 syscall 445
 syscall 446
@@ -72,6 +75,7 @@ syscall SYS_NANOSLEEP
 syscall SYS_NEWFSTATAT
 syscall SYS_OPENAT
 syscall SYS_PIPE2
+syscall SYS_PIVOT_ROOT
 syscall SYS_PRCTL
 syscall SYS_PREAD64
 syscall SYS_PRLIMIT64
@@ -103,12 +107,14 @@ syscall SYS_SHUTDOWN
 syscall SYS_SIGALTSTACK
 syscall SYS_SOCKET
 syscall SYS_SPLICE
+syscall SYS_SYMLINKAT
 syscall SYS_SYNC
 syscall SYS_TGKILL
 syscall SYS_TIMER_CREATE
 syscall SYS_TIMER_DELETE
 syscall SYS_TIMER_SETTIME
 syscall SYS_UMASK
+syscall SYS_UMOUNT2
 syscall SYS_UNAME
 syscall SYS_UNLINKAT
 syscall SYS_UNSHARE
