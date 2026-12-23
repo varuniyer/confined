@@ -25,6 +25,18 @@ go-system-calls -never-called hashCommand . > server.list
 
 `go-system-calls` then skips every call that a named function makes, in its body or in a function literal inside it. Every function that a run executes lies on a chain of calls from `main` or from a package's initialization. In a run that skips the named functions, every such chain lies outside them, so the list holds each system call of that run that the list without the flag holds. The list therefore fits a filter that the init applies before it starts the program, for a service whose arguments keep the program out of the named functions. A run that does call one makes system calls outside the list, and the filter ends it.
 
+## The accesses of a Go program
+
+`go-accesses` derives what a program uses beyond its runtime: the files it opens, its ioctl requests, and the capabilities of its system calls.
+
+```
+(cd phc-clock-sync && go-accesses .)
+```
+
+It prints SELinux rules in CIL and, in a comment, the program's `confined.json` settings. The CIL holds the program's rules alone, without a base policy, and the settings leave out `command` and `allowed_system_calls`. SELinux checks the label of the file that a symbolic link points to, so a rule for a link's path takes that file's label.
+
+The analysis follows each path and request back through parameters to constants. It follows a function value to the call that passed it, and it skips a branch whose condition is a constant. A value that the program computes as it runs, or a socket, makes it fail and print the chain of calls that reaches each.
+
 ## Hand-written confinements
 
 `generator/hand-written-confinements/` holds, for each program, a confinement written by hand and tested on a running system. The generator's output for that program is compared with it.
