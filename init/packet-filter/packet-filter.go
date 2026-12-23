@@ -22,7 +22,7 @@ type Rate struct {
 }
 
 // Rules: reply ports take UDP datagrams from any source. A source over a connection limit starts none on a limited
-// port for BlockSeconds. Only the cgroups that Admit names send packets to the restricted addresses.
+// port for BlockSeconds. Only the cgroups that Allow names send packets to the restricted addresses.
 type Rules struct {
 	TCPPorts, UDPPorts                []int
 	LowestReplyPort, HighestReplyPort int
@@ -32,13 +32,13 @@ type Rules struct {
 	RestrictedAddresses               []netip.Addr
 }
 
-// A Filter holds the descriptors of the attached programs' maps and links, and the cgroup that it admits
+// A Filter holds the descriptors of the attached programs' maps and links, and the cgroup that it allows
 // for each name. The programs stay attached while the process that attached them holds the links open.
 type Filter struct {
-	state          maps
-	links          []int
-	admittedLock   sync.Mutex
-	admittedByName map[string]uint64
+	state         maps
+	links         []int
+	allowedLock   sync.Mutex
+	allowedByName map[string]uint64
 }
 
 // newMaps creates the empty maps that the programs share.
@@ -52,8 +52,8 @@ func newMaps() (maps, error) {
 		{&state.rate, lruHashMap, 4, 8, 65536},
 		{&state.open, lruHashMap, 8, 8, 65536},
 		{&state.drops, arrayMap, 4, dropValueSize, len(reasons)},
-		// An admitted key is a cgroup's ID, a restricted address, and four bytes of 0.
-		{&state.admitted, hashMap, 16, 4, 4096},
+		// An allowed key is a cgroup's ID, a restricted address, and four bytes of 0.
+		{&state.allowed, hashMap, 16, 4, 4096},
 	} {
 		descriptor, err := newMap(table.mapLayout, table.keySize, table.valueSize, table.entryLimit)
 		if err != nil {
@@ -71,7 +71,7 @@ func Attach(rules Rules, cgroup string, interfaces []int) (*Filter, error) {
 	if err != nil {
 		return nil, err
 	}
-	filter := &Filter{state: state, admittedByName: map[string]uint64{}}
+	filter := &Filter{state: state, allowedByName: map[string]uint64{}}
 	attach := func(programClass int, instructions []byte, attachPoint int, targets ...int) error {
 		loaded, err := load(programClass, instructions)
 		if err != nil {
@@ -93,7 +93,7 @@ func Attach(rules Rules, cgroup string, interfaces []int) (*Filter, error) {
 		return nil, fmt.Errorf("%s: %w", cgroup, err)
 	}
 	defer syscall.Close(directory)
-	// The counting program comes first, so every connection that the ingress program admits is counted.
+	// The counting program comes first, so every connection that the ingress program allows is counted.
 	// The kernel's own segments come from the cgroup whose ID reads 0.
 	var kernelCgroup uint64
 	// The literals are BPF_PROG_TYPE_SOCK_OPS (13) at BPF_CGROUP_SOCK_OPS (3), and BPF_PROG_TYPE_SCHED_CLS
@@ -110,27 +110,27 @@ func Attach(rules Rules, cgroup string, interfaces []int) (*Filter, error) {
 	return filter, nil
 }
 
-// Admit lets the cgroup of an ID send packets to the addresses, in place of the cgroup that an earlier
-// call with the same name admitted, which a cgroup made anew under one path needs.
-func (filter *Filter) Admit(name string, cgroupID uint64, addresses []netip.Addr) error {
-	filter.admittedLock.Lock()
-	defer filter.admittedLock.Unlock()
-	earlier, known := filter.admittedByName[name]
+// Allow lets the cgroup of an ID send packets to the addresses, in place of the cgroup that an earlier
+// call with the same name allowed, which a cgroup made anew under one path needs.
+func (filter *Filter) Allow(name string, cgroupID uint64, addresses []netip.Addr) error {
+	filter.allowedLock.Lock()
+	defer filter.allowedLock.Unlock()
+	earlier, known := filter.allowedByName[name]
 	for _, address := range addresses {
 		bytes := address.As4()
 		key := func(cgroupID uint64) []byte {
 			return append(append(binary.NativeEndian.AppendUint64(nil, cgroupID), bytes[:]...), 0, 0, 0, 0)
 		}
-		if err := onEntry(updateEntry, filter.state.admitted, key(cgroupID), make([]byte, 4)); err != nil {
+		if err := onEntry(updateEntry, filter.state.allowed, key(cgroupID), make([]byte, 4)); err != nil {
 			return err
 		}
 		if known && earlier != cgroupID {
-			if err := remove(filter.state.admitted, key(earlier)); err != nil {
+			if err := remove(filter.state.allowed, key(earlier)); err != nil {
 				return err
 			}
 		}
 	}
-	filter.admittedByName[name] = cgroupID
+	filter.allowedByName[name] = cgroupID
 	return nil
 }
 

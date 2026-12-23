@@ -52,7 +52,7 @@ var portReasons = []int{closedTCPPort, closedUDPPort, blockedSource, connectionL
 const dropValueSize = 24
 
 type maps struct {
-	blocked, rate, open, drops, admitted int
+	blocked, rate, open, drops, allowed int
 }
 
 // dropTargets defines each label "drop-<reason>". The code at a label reads the address in r7, the port in
@@ -237,7 +237,7 @@ func (program *assembler) block(blocked int, keyOffset int32, blockSeconds int) 
 	program.updateAt(blocked, keyOffset, -72, 0)
 }
 
-// egressProgram drops each IPv6 packet, and each packet to a restricted address whose cgroup the admitted
+// egressProgram drops each IPv6 packet, and each packet to a restricted address whose cgroup the allowed
 // map lacks for the address. kernelCgroup, where present, is the ID that the kernel's own segments carry.
 func egressProgram(rules Rules, state maps, kernelCgroup *uint64) []byte {
 	program := newAssembler()
@@ -264,7 +264,7 @@ func egressProgram(rules Rules, state maps, kernelCgroup *uint64) []byte {
 		program.emit(storeDouble, r10, r9, -56, 0)
 		program.emit(storeWord, r10, r7, -48, 0)
 		program.emit(storeWordImmediate, r10, 0, -44, 0)
-		program.lookupAt(state.admitted, -56)
+		program.lookupAt(state.allowed, -56)
 		program.jumpTo("pass", jumpNotEqualImmediate, r0, 0, 0)
 		// The kernel sends some segments of its own, such as the last ACK of a connection that it holds in its
 		// wait state. A segment of headers alone with its SYN flag clear, such as that ACK, only continues a connection.

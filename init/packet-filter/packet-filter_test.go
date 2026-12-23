@@ -80,7 +80,7 @@ func testMaps(t *testing.T) maps {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		for _, descriptor := range []int{state.blocked, state.rate, state.open, state.drops, state.admitted} {
+		for _, descriptor := range []int{state.blocked, state.rate, state.open, state.drops, state.allowed} {
 			syscall.Close(descriptor)
 		}
 	})
@@ -281,7 +281,7 @@ func TestAttachedProgramsLimitConnectionsAndRestrictAnAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := filter.Admit("allowed", allowed.Ino, []netip.Addr{restricted}); err != nil {
+	if err := filter.Allow("allowed", allowed.Ino, []netip.Addr{restricted}); err != nil {
 		t.Fatal(err)
 	}
 	if !connects("127.0.0.1:8080") || connects("127.0.0.1:8081") {
@@ -350,7 +350,7 @@ func TestAttachedProgramsLimitConnectionsAndRestrictAnAddress(t *testing.T) {
 	if connectsFrom("/other") != "false" {
 		t.Error("another cgroup reached the restricted address")
 	}
-	// A cgroup made anew under the same path has another ID, which Admit puts in place of the earlier one.
+	// A cgroup made anew under the same path has another ID, which Allow puts in place of the earlier one.
 	if err := os.Remove(cgroup + "/allowed"); err != nil {
 		t.Fatal(err)
 	}
@@ -358,16 +358,16 @@ func TestAttachedProgramsLimitConnectionsAndRestrictAnAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	if connectsFrom("/allowed") != "false" {
-		t.Error("the new cgroup reached the restricted address ahead of Admit")
+		t.Error("the new cgroup reached the restricted address ahead of Allow")
 	}
 	if err := syscall.Stat(cgroup+"/allowed", &allowed); err != nil {
 		t.Fatal(err)
 	}
-	if err := filter.Admit("allowed", allowed.Ino, []netip.Addr{restricted}); err != nil {
+	if err := filter.Allow("allowed", allowed.Ino, []netip.Addr{restricted}); err != nil {
 		t.Fatal(err)
 	}
 	if connectsFrom("/allowed") != "true" {
-		t.Error("the new cgroup did not reach the restricted address after Admit")
+		t.Error("the new cgroup did not reach the restricted address after Allow")
 	}
 	drops, err := filter.Drops()
 	if err != nil {
