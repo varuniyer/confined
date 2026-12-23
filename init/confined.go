@@ -65,6 +65,8 @@ type confinement struct {
 	AllowedSystemCalls *[]int    `json:"allowed_system_calls"`
 	ConnectTCPPorts    *[]int    `json:"connect_tcp_ports"`
 	BindTCPPorts       *[]int    `json:"bind_tcp_ports"`
+	ConnectUDPPorts    *[]int    `json:"connect_udp_ports"`
+	BindUDPPorts       *[]int    `json:"bind_udp_ports"`
 	ReadPaths          *[]string `json:"read_paths"`
 	WritePaths         *[]string `json:"write_paths"`
 	ExecutePaths       *[]string `json:"execute_paths"`
@@ -74,6 +76,11 @@ type confinement struct {
 // listsPaths reports whether the settings name a path list, which gives the process a root of its own.
 func (settings confinement) listsPaths() bool {
 	return settings.ReadPaths != nil || settings.WritePaths != nil || settings.ExecutePaths != nil
+}
+
+// installsFilter reports whether the settings give the process a system call filter.
+func (settings confinement) installsFilter() bool {
+	return settings.AllowedSystemCalls != nil || settings.AllowedSockets != nil
 }
 
 // userAndGroup names the user and the group that a process runs as, with its supplementary groups empty. Its
@@ -342,8 +349,9 @@ func (settings configuration) refusal() error {
 	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && !dropPrivilegesSettings.userAndGroup.named() {
 		return fmt.Errorf("drop_privileges needs a user_number and a group_number greater than 0")
 	}
-	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ConnectTCPPorts != nil || dropPrivilegesSettings.BindTCPPorts != nil) {
-		return fmt.Errorf("drop_privileges: the table holds a TCP port list, and the subreaper runs under empty ones")
+	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ConnectTCPPorts != nil || dropPrivilegesSettings.BindTCPPorts != nil ||
+		dropPrivilegesSettings.ConnectUDPPorts != nil || dropPrivilegesSettings.BindUDPPorts != nil) {
+		return fmt.Errorf("drop_privileges: the table holds a port list, and the subreaper runs under empty ones")
 	}
 	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ReadPaths != nil || dropPrivilegesSettings.WritePaths != nil || dropPrivilegesSettings.ExecutePaths != nil) {
 		return fmt.Errorf("drop_privileges: the table holds a path list, and the subreaper reaches its own file alone")
@@ -388,9 +396,6 @@ func (settings configuration) refusal() error {
 			}
 		}
 		if confinementEntry.AllowedSockets != nil {
-			if confinementEntry.AllowedSystemCalls == nil {
-				return fmt.Errorf("%s: allowed_sockets needs allowed_system_calls, whose filter holds its rule", confinementEntry.name)
-			}
 			for _, name := range *confinementEntry.AllowedSockets {
 				if !slices.ContainsFunc(socketKinds, func(kind socketKind) bool { return kind.name == name }) {
 					return fmt.Errorf("%s: unknown socket %q", confinementEntry.name, name)
@@ -407,14 +412,14 @@ func (settings configuration) refusal() error {
 			}
 		}
 		var ports []int
-		for _, list := range []*[]int{confinementEntry.ConnectTCPPorts, confinementEntry.BindTCPPorts} {
+		for _, list := range []*[]int{confinementEntry.ConnectTCPPorts, confinementEntry.BindTCPPorts, confinementEntry.ConnectUDPPorts, confinementEntry.BindUDPPorts} {
 			if list != nil {
 				ports = append(ports, *list...)
 			}
 		}
 		for _, port := range ports {
 			if port < 0 || port > 65535 {
-				return fmt.Errorf("%s: the TCP port %d is outside 0 to 65535", confinementEntry.name, port)
+				return fmt.Errorf("%s: the port %d is outside 0 to 65535", confinementEntry.name, port)
 			}
 		}
 	}
@@ -800,9 +805,9 @@ var socketKinds = []socketKind{
 	{"udp6", syscall.AF_INET6, syscall.SOCK_DGRAM, syscall.IPPROTO_UDP},
 }
 
-// systemCallFilter returns the seccomp program of an allowed_system_calls list and an allowed_sockets list, nil
-// without the setting. Its fixed and socket rules come ahead of the list, so they hold for a call that the list names.
-func systemCallFilter(allowed []int, sockets *[]string, callNumbers architectureNumbers) []syscall.SockFilter {
+// systemCallFilter returns the seccomp program of an allowed_system_calls list and an allowed_sockets list, each
+// nil without its setting. Fixed and socket rules come ahead of the list, so they hold for a call that the list names.
+func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectureNumbers) []syscall.SockFilter {
 	// The return value 0x00050000 is SECCOMP_RET_ERRNO, which fails the call with the error in its low bits.
 	const loadWord, jumpEqual, returnValue, failWith = 0x20, 0x15, 0x06, 0x00050000
 	// The kernel's data holds the call's number at offset 0, the architecture at 4, and the low word of
@@ -822,15 +827,9 @@ func systemCallFilter(allowed []int, sockets *[]string, callNumbers architecture
 		{Code: returnValue, K: 0x80000000}, // SECCOMP_RET_KILL_PROCESS
 		loadNumber,
 	}
-	filter = append(filter, rule(callNumbers.clone, withoutNamespace...)...)
-	filter = append(filter, rule(callNumbers.unshare, withoutNamespace...)...)
-	filter = append(filter, rule(callNumbers.setns, refuse)...)
-	filter = append(filter, rule(callNumbers.clone3, syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.ENOSYS)})...)
-	// TIOCSTI and TIOCLINUX put input into a terminal.
-	filter = append(filter, rule(callNumbers.ioctl, syscall.SockFilter{Code: loadWord, K: 24}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 0x5412}, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x541c}, refuse, loadNumber)...)
-	// socket takes its family, its type with flags above the low four bits, and its protocol. A match allows the
-	// call, so the rule stands only where the list holds socket.
-	if sockets != nil && slices.Contains(allowed, int(callNumbers.socket)) {
+	// socket takes its family, its type with flags above the low four bits, and its protocol. A match allows the call.
+	var socketRule []syscall.SockFilter
+	if sockets != nil {
 		var instructions []syscall.SockFilter
 		allow := syscall.SockFilter{Code: returnValue, K: 0x7fff0000}
 		for _, kind := range socketKinds {
@@ -845,10 +844,28 @@ func systemCallFilter(allowed []int, sockets *[]string, callNumbers architecture
 			instructions = append(instructions, syscall.SockFilter{Code: loadWord, K: 16}, syscall.SockFilter{Code: jumpEqual, Jf: uint8(len(match)), K: kind.family})
 			instructions = append(instructions, match...)
 		}
-		filter = append(filter, rule(callNumbers.socket, append(instructions, refuse)...)...)
+		socketRule = rule(callNumbers.socket, append(instructions, refuse)...)
+	}
+	if allowed == nil {
+		// Without a list every other call passes, so the filter refuses x32 calls, whose numbers hold bit 30, and
+		// io_uring_setup, call 425, whose rings make sockets past the socket rule.
+		filter = append(filter, syscall.SockFilter{Code: 0x45, Jf: 1, K: 0x40000000}, refuse)
+		filter = append(filter, rule(425, refuse)...)
+		filter = append(filter, socketRule...)
+		return append(filter, syscall.SockFilter{Code: returnValue, K: 0x7fff0000})
+	}
+	filter = append(filter, rule(callNumbers.clone, withoutNamespace...)...)
+	filter = append(filter, rule(callNumbers.unshare, withoutNamespace...)...)
+	filter = append(filter, rule(callNumbers.setns, refuse)...)
+	filter = append(filter, rule(callNumbers.clone3, syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.ENOSYS)})...)
+	// TIOCSTI and TIOCLINUX put input into a terminal.
+	filter = append(filter, rule(callNumbers.ioctl, syscall.SockFilter{Code: loadWord, K: 24}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 0x5412}, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x541c}, refuse, loadNumber)...)
+	// The socket rule allows the call, so it stands only where the list holds socket.
+	if slices.Contains(*allowed, int(callNumbers.socket)) {
+		filter = append(filter, socketRule...)
 	}
 	// With write and exit_group, an image whose execve failed reports the error and ends.
-	for _, systemCallNumber := range append(allowed, int(callNumbers.execve), int(callNumbers.write), int(callNumbers.exitGroup)) {
+	for _, systemCallNumber := range append(*allowed, int(callNumbers.execve), int(callNumbers.write), int(callNumbers.exitGroup)) {
 		filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: uint32(systemCallNumber)}, syscall.SockFilter{Code: returnValue, K: 0x7fff0000}) // SECCOMP_RET_ALLOW
 	}
 	return append(filter, refuse)
@@ -881,13 +898,14 @@ func launch(settings launchSettings, command []string) error {
 		if strings.TrimSpace(string(enabled)) != "0" && !(os.IsNotExist(errMPTCP) && errIPv4 == nil) {
 			return fmt.Errorf("a TCP port list needs net.mptcp.enabled=0, which read %q %v", enabled, err)
 		}
-		// Access 1 is LANDLOCK_ACCESS_NET_BIND_TCP and access 2 is LANDLOCK_ACCESS_NET_CONNECT_TCP.
-		for access, ports := range map[uint64]*[]int{1: settings.BindTCPPorts, 2: settings.ConnectTCPPorts} {
-			if ports != nil {
-				handledPortAccesses |= access
-				for _, port := range *ports {
-					rules = append(rules, [2]uint64{access, uint64(port)})
-				}
+	}
+	// The accesses are LANDLOCK_ACCESS_NET bits: BIND_TCP 1, CONNECT_TCP 2, BIND_UDP 4, and CONNECT_SEND_UDP 8. The
+	// UDP bits take Landlock version 10, and an older kernel refuses the ruleset.
+	for access, ports := range map[uint64]*[]int{1: settings.BindTCPPorts, 2: settings.ConnectTCPPorts, 4: settings.BindUDPPorts, 8: settings.ConnectUDPPorts} {
+		if ports != nil {
+			handledPortAccesses |= access
+			for _, port := range *ports {
+				rules = append(rules, [2]uint64{access, uint64(port)})
 			}
 		}
 	}
@@ -1033,12 +1051,12 @@ func launch(settings launchSettings, command []string) error {
 	if _, _, errno := syscall.Syscall(446, ruleset, 0, 0); errno != 0 {
 		return fmt.Errorf("landlock_restrict_self: %w", errno)
 	}
-	if settings.AllowedSystemCalls != nil {
+	if settings.installsFilter() {
 		callNumbers, known := systemCallNumbers[runtime.GOARCH]
 		if !known {
 			return fmt.Errorf("no system call numbers for %s", runtime.GOARCH)
 		}
-		filter := systemCallFilter(*settings.AllowedSystemCalls, settings.AllowedSockets, callNumbers)
+		filter := systemCallFilter(settings.AllowedSystemCalls, settings.AllowedSockets, callNumbers)
 		// The prctl call is PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
 			return errno
@@ -1070,7 +1088,7 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 		if setsNoNewPrivileges(configuredService.userAndGroup, configuredService.Capabilities, configuredService.confinement, networkNamespace != nil) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
 			return fmt.Errorf("%s runs without no-new-privileges", configuredService.Name)
 		}
-		if configuredService.AllowedSystemCalls != nil && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
+		if configuredService.installsFilter() && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
 			return fmt.Errorf("%s runs without its system call filter", configuredService.Name)
 		}
 		if configuredService.UserNumber != nil {

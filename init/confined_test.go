@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -88,6 +89,16 @@ func TestMain(testSuite *testing.M) {
 			_, err := syscall.Socket(kind[0], kind[1], 0)
 			fmt.Println(err)
 		}
+		os.Exit(0)
+	}
+	// The test binary under this argument connects two UDP sockets and binds a third, and prints each result.
+	if len(os.Args) > 1 && os.Args[1] == "datagrams" {
+		for _, port := range []int{53, 54} {
+			_, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+			fmt.Println(errors.Is(err, syscall.EACCES), err == nil)
+		}
+		_, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 48317})
+		fmt.Println(errors.Is(err, syscall.EACCES), err == nil)
 		os.Exit(0)
 	}
 	// The test binary under this argument writes to every page of 256 MiB.
@@ -734,9 +745,19 @@ touch /new 2>/dev/null && echo wrote || echo refused`
 }
 
 func TestLaunchedProcessMakesTheListedSocketsAlone(t *testing.T) {
-	settings := `{"allowed_system_calls": [` + everySystemCall + `], "allowed_sockets": ["unix", "tcp4"]}`
-	output, err := exec.Command(os.Args[0], "launch", settings, os.Args[0], "sockets").CombinedOutput()
-	if expected := "<nil>\n<nil>\noperation not permitted\noperation not permitted\n"; err != nil || string(output) != expected {
+	// The second settings hold no call list, so the filter holds the socket rule alone.
+	for _, list := range []string{`"allowed_system_calls": [` + everySystemCall + `], `, ""} {
+		output, err := exec.Command(os.Args[0], "launch", `{`+list+`"allowed_sockets": ["unix", "tcp4"]}`, os.Args[0], "sockets").CombinedOutput()
+		if expected := "<nil>\n<nil>\noperation not permitted\noperation not permitted\n"; err != nil || string(output) != expected {
+			t.Errorf("the launched process printed %q %v in place of %q", output, err, expected)
+		}
+	}
+}
+
+func TestLaunchedProcessReachesTheListedUDPPortsAlone(t *testing.T) {
+	settings := `{"connect_udp_ports": [53], "bind_udp_ports": [0]}`
+	output, err := exec.Command(os.Args[0], "launch", settings, os.Args[0], "datagrams").CombinedOutput()
+	if expected := "false true\ntrue false\ntrue false\n"; err != nil || string(output) != expected {
 		t.Errorf("the launched process printed %q %v in place of %q", output, err, expected)
 	}
 }
