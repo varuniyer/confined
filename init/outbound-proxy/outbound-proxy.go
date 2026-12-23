@@ -56,7 +56,16 @@ func main() {
 			}
 			if err == nil {
 				publicIndex := slices.IndexFunc(addresses, func(address netip.Addr) bool {
-					return address.IsGlobalUnicast() && !address.IsPrivate()
+					// The resolver can return an IPv4 address in its IPv6 form, which no IPv4 block contains.
+					address = address.Unmap()
+					// These blocks are not globally reachable, apart from 192.0.0.9 and 192.0.0.10, per
+					// https://www.iana.org/assignments/iana-ipv4-special-registry/. Multicast is outside it.
+					return !address.IsMulticast() && (address.String() == "192.0.0.9" || address.String() == "192.0.0.10" ||
+						!slices.ContainsFunc([]string{
+							"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+							"172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.2/32", "192.168.0.0/16",
+							"198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+						}, func(block string) bool { return netip.MustParsePrefix(block).Contains(address) }))
 				})
 				if publicIndex < 0 {
 					err = fmt.Errorf("%s has no public address", request.Host)
