@@ -135,13 +135,13 @@ func (filter *Filter) Allow(name string, cgroupID uint64, addresses []netip.Addr
 }
 
 // Drop counts the packets that the programs dropped for one reason, with the last one's address, which is
-// its source inbound and its destination outbound, its sender's cgroup, and its destination port where read.
+// its source inbound and its destination outbound, its destination port and its sender's cgroup where the programs read them.
 type Drop struct {
 	Reason   string
 	Count    uint64
 	Address  netip.Addr
 	Port     *int
-	CgroupID uint64
+	CgroupID *uint64
 }
 
 // Drops returns the reasons for which the programs have dropped a packet since Attach.
@@ -153,7 +153,12 @@ func (filter *Filter) Drops() ([]Drop, error) {
 			return nil, err
 		}
 		if count := binary.NativeEndian.Uint64(value); count > 0 {
-			drop := Drop{reason, count, netip.AddrFrom4([4]byte(value[8:12])), nil, binary.NativeEndian.Uint64(value[16:])}
+			drop := Drop{reason, count, netip.AddrFrom4([4]byte(value[8:12])), nil, nil}
+			// The outbound program alone reads a sender's cgroup, for a restricted address.
+			if index == restrictedAddress {
+				cgroupID := binary.NativeEndian.Uint64(value[16:])
+				drop.CgroupID = &cgroupID
+			}
 			if slices.Contains(portReasons, index) {
 				port := int(binary.NativeEndian.Uint32(value[12:]))
 				drop.Port = &port
