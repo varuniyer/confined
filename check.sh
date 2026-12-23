@@ -89,6 +89,8 @@ setpriv --reuid=nobody --regid=nobody --clear-groups --no-new-privs env -u GOPAT
 # The init's tests that make a PID namespace skip without user 0 or without the commands beside the test
 # binary, so they run here with both, and a skipped test fails the check.
 cd "$work/repository/init"
+# Fedora mounts /tmp with nosuid, and a test executes a set-group-ID binary from TMPDIR.
+export TMPDIR="$work/tmp"
 "$work/commands/init.test" -test.v | tee "$work/root-tests.log"
 if grep -e '--- SKIP' "$work/root-tests.log"; then
     exit 1
