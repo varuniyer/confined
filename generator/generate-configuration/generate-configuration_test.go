@@ -1,0 +1,76 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// write builds the generator's commands and returns a generator over a new directory that holds the
+// configuration, beside this package's testdata programs.
+func write(t *testing.T, configuration string) (generator, string) {
+	t.Setenv("GOOS", "linux")
+	t.Setenv("GOARCH", "arm64")
+	commands := t.TempDir()
+	build := exec.Command("go", "build", "-o", commands+string(filepath.Separator), "../go-system-calls", "../allowed-system-calls", "../go-accesses")
+	build.Env = append(os.Environ(), "GOARCH=")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, output)
+	}
+	programs, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "configuration.json")
+	if err := os.WriteFile(path, []byte(configuration), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return generator{commands, programs}, path
+}
+
+// The numbers are arm64's: sync_file_range is 84 and getppid 173.
+func TestConfigurationHoldsTheSettingsOfTheRunsThatTheCommandStarts(t *testing.T) {
+	g, path := write(t, `{"steps": [], "services": [{"name": "parent", "command": ["/usr/libexec/parent", "serve"],
+		"generate": {"main_package_directory": "go-system-calls/testdata/two-commands", "settings": ["allowed_system_calls", "capabilities"]}}]}`)
+	encoded, err := g.configuration(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generated struct {
+		Services []struct {
+			AllowedSystemCalls []int     `json:"allowed_system_calls"`
+			Capabilities       *[]string `json:"capabilities"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(encoded, &generated); err != nil {
+		t.Fatal(err)
+	}
+	service := generated.Services[0]
+	if slices.Contains(service.AllowedSystemCalls, 84) || !slices.Contains(service.AllowedSystemCalls, 173) {
+		t.Errorf("the filter holds the call of sync or lacks the call of serve: %v", service.AllowedSystemCalls)
+	}
+	if service.Capabilities == nil || len(*service.Capabilities) != 0 {
+		t.Errorf("the capabilities are other than an empty list: %v", service.Capabilities)
+	}
+	if strings.Contains(string(encoded), "generate") {
+		t.Errorf("the configuration keeps a generate table:\n%s", encoded)
+	}
+}
+
+func TestConfigurationRefusesWhatItCannotDerive(t *testing.T) {
+	for reason, service := range map[string]string{
+		"both stated and generated": `"allowed_system_calls": [1], "generate": {"main_package_directory": "go-system-calls/testdata/two-commands", "settings": ["allowed_system_calls"]}`,
+		"derives no setting":        `"generate": {"main_package_directory": "go-system-calls/testdata/two-commands", "settings": ["read_paths"]}`,
+		"the analysis lacks":        `"generate": {"system_call_list_file": "generate-configuration/testdata/variable-number.list", "settings": ["allowed_system_calls"]}`,
+		"go-accesses":               `"generate": {"main_package_directory": "go-accesses/testdata/computed-path", "settings": ["capabilities"]}`,
+	} {
+		g, path := write(t, `{"services": [{"name": "refused", "command": ["/usr/libexec/refused"], `+service+`}]}`)
+		if _, err := g.configuration(path); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Errorf("want a refusal that says %q, got %v", reason, err)
+		}
+	}
+}

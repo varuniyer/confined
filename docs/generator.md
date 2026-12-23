@@ -35,6 +35,28 @@ go-system-calls . -data-directory > server.list
 
 Where a branch compares one of these arguments, `os.Args[i]`, with a string constant, `go-system-calls` follows the branch that the argument takes, so a command such as `hash` stays out of the list of a service whose arguments start another command. It follows every branch on an argument past the listed ones, such as one that an `arguments_file` adds, and every branch of a program that writes `os.Args`.
 
+## A configuration with generated settings
+
+`generate-configuration` prints a configuration with each service's derived settings in place:
+
+```
+generate-configuration confined.json > generated.json
+```
+
+In the file it reads, a service holds a `generate` table where a derived setting would stand:
+
+```
+"generate": {"main_package_directory": "sources/server", "settings": ["allowed_system_calls"]}
+```
+
+`settings` names what to derive: `allowed_system_calls`, from `go-system-calls` under the service's `command` and `allowed-system-calls`, and `capabilities`, from `go-accesses`, which derives `CAP_SYS_TIME` alone. `main_package_directory` is relative to the configuration's directory. A table with a `system_call_list_file` in its place takes a list that `go-system-calls` printed where the program was compiled, under that build's Go release and tags. The command fails on a setting that it cannot derive, on a setting that the service also states, and on a system call whose number the program computes. A service whose program executes another program also needs that program's system calls, because the child inherits the filter, and the command reads the service's own program alone. It runs `go-system-calls`, `allowed-system-calls`, and `go-accesses` from its own directory, so build all four into one:
+
+```
+(cd generator && CGO_ENABLED=0 go build -o ../build/ ./go-system-calls ./allowed-system-calls ./go-accesses ./generate-configuration)
+```
+
+The init refuses a configuration with a `generate` table, so it takes the printed one.
+
 ## The accesses of a Go program
 
 `go-accesses` derives what a program uses beyond its runtime: the files it opens, its ioctl requests, and the capabilities of its system calls.
