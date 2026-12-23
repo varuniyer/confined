@@ -41,6 +41,7 @@ PID 1 writes a fixed list of kernel settings under `/proc/sys` before the first 
 - `fs.suid_dumpable=0` keeps a process that changed its user and group numbers from a core dump.
 - `kernel.core_pattern=core` names a file, for which the kernel honors the core limit of 0. Under a pattern that starts with `|`, as the initrd of systemd leaves, the kernel starts the pattern's command as user 0 and hands it the memory of each process that a signal ends with a core dump, whatever that process's limit is.
 - `vm.mmap_rnd_bits` takes the highest number up to 33 that the kernel accepts, the most random bits of a mapping's address.
+- `net.ipv4.ip_forward=0` keeps the machine from forwarding packets between interfaces.
 - `net.mptcp.enabled=0` turns MPTCP off in the network that the init starts in (see [The confinement](service-settings.md#the-confinement)).
 - `net.ipv4.tcp_rfc1337=1` makes a closed connection in its wait state ignore a reset.
 - `accept_redirects=0`, `send_redirects=0`, and `accept_source_route=0` under `net.ipv4.conf.all` and `net.ipv4.conf.default`, and the first and the third under `net.ipv6.conf.all` and `net.ipv6.conf.default`, make the machine ignore ICMP redirects and source-routed packets and stop sending redirects.

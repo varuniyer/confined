@@ -239,6 +239,8 @@ var kernelSettings = []kernelSetting{
 	{name: "vm.mmap_rnd_bits", value: "33", highestAccepted: true},
 	{name: "net.core.bpf_jit_harden", value: "2"},
 	{name: "net.mptcp.enabled", value: "0"},
+	// A write that changes ip_forward resets the other settings of net.ipv4.conf, so it comes ahead of them.
+	{name: "net.ipv4.ip_forward", value: "0"},
 	{name: "net.ipv4.tcp_rfc1337", value: "1"},
 	{name: "net.ipv4.conf.all.accept_redirects", value: "0"},
 	{name: "net.ipv4.conf.default.accept_redirects", value: "0"},

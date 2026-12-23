@@ -913,7 +913,7 @@ func TestInitWritesTheKernelSettingsBeforeTheFirstCommandAndLocksModulesAfterThe
 		"sys/kernel/kptr_restrict": "2", "sys/kernel/dmesg_restrict": "1", "sys/kernel/perf_event_paranoid": "3", "sys/kernel/kexec_load_disabled": "1", "sys/kernel/sysrq": "0",
 		"sys/kernel/unprivileged_bpf_disabled": "2", "sys/kernel/yama/ptrace_scope": "2", "sys/kernel/io_uring_disabled": "2", "sys/kernel/modules_disabled": "1",
 		"sys/user/max_user_namespaces": "0", "sys/dev/tty/ldisc_autoload": "0", "sys/dev/tty/legacy_tiocsti": "0", "sys/vm/unprivileged_userfaultfd": "0", "sys/vm/mmap_rnd_bits": "33",
-		"sys/net/core/bpf_jit_harden": "2", "sys/net/mptcp/enabled": "0", "sys/net/ipv4/tcp_rfc1337": "1",
+		"sys/net/core/bpf_jit_harden": "2", "sys/net/mptcp/enabled": "0", "sys/net/ipv4/ip_forward": "0", "sys/net/ipv4/tcp_rfc1337": "1",
 		"sys/net/ipv4/conf/all/accept_redirects": "0", "sys/net/ipv4/conf/default/accept_redirects": "0", "sys/net/ipv4/conf/all/send_redirects": "0", "sys/net/ipv4/conf/default/send_redirects": "0",
 		"sys/net/ipv4/conf/all/accept_source_route": "0", "sys/net/ipv4/conf/default/accept_source_route": "0",
 		"sys/net/ipv6/conf/all/accept_redirects": "0", "sys/net/ipv6/conf/default/accept_redirects": "0", "sys/net/ipv6/conf/all/accept_source_route": "0", "sys/net/ipv6/conf/default/accept_source_route": "0",
