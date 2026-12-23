@@ -1548,6 +1548,14 @@ func main() {
 			stop(syscall.LINUX_REBOOT_CMD_RESTART)
 		}
 	}
+	// Under hidepid=ptraceable, /proc shows a process only the processes it may trace, and a Landlock domain
+	// keeps a service from tracing outside it, whatever capabilities it holds.
+	if len(loaded.Services) > 0 {
+		if err := syscall.Mount("proc", "/proc", "proc", syscall.MS_REMOUNT|syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "hidepid=ptraceable"); err != nil {
+			logLine("failed", "hiding other processes in /proc: "+err.Error())
+			stop(syscall.LINUX_REBOOT_CMD_RESTART)
+		}
+	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)
 	allStarted := make(chan struct{})

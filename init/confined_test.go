@@ -536,10 +536,10 @@ func TestInitKillsALaunchImageThatNeverExecutesItsCommand(t *testing.T) {
 
 func TestInitOnOneProcessorWaitsForEveryChildAndLogsWhileAFrozenCgroupHoldsALaunchImage(t *testing.T) {
 	// The process that the step leaves thaws the cgroup after 15 seconds, so an init that waits for the thaw ends the test too.
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "mkdir /sys/fs/cgroup/confined-test-frozen && echo 1 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze && cat /proc/uptime > began; (sleep 15; touch thawed; echo 0 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze) > thaw 2>&1 &"]}],
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "mkdir /sys/fs/cgroup/confined-test-frozen && echo 1 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze && cat /proc/uptime > began; grep Cpus_allowed_list /proc/1/status > processors; (sleep 15; touch thawed; echo 0 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze) > thaw 2>&1 &"]}],
 		"services": [{"name": "early", "command": ["/bin/sh", "-c", "sleep 1; echo a line of early"]},
 		{"name": "confined-test-frozen", "command": ["/bin/true"]},
-		{"name": "last", "wait": true, "command": ["/bin/sh", "-c", "cat /proc/uptime > failed; grep Cpus_allowed_list /proc/1/status > processors; for file in thawed /sys/fs/cgroup/confined-test-frozen; do [ -e $file ] && echo $file; done > left; touch done"]}]}`, "one-processor")
+		{"name": "last", "wait": true, "command": ["/bin/sh", "-c", "cat /proc/uptime > failed; for file in thawed /sys/fs/cgroup/confined-test-frozen; do [ -e $file ] && echo $file; done > left; touch done"]}]}`, "one-processor")
 	logged, err := os.ReadFile(directory + "/logged")
 	if lines := "confined: early: a line of early\nconfined: early: ended with status 0\nconfined: confined-test-frozen: the first start failed: the launch image never executed the command\n"; err != nil || !strings.HasPrefix(string(logged), lines) {
 		t.Errorf("the init logged %q %v, which starts with other lines than %q", logged, err, lines)
@@ -609,10 +609,11 @@ func TestInitCutsALongLineReplacesControlCharactersAndDropsExcessLines(t *testin
 
 func TestInitWritesTheLimitsOfAServiceAndAHelperBeforeEachStarts(t *testing.T) {
 	// The first service reads its own limits at its start, and the second reads those of the first one's limiter.
-	directory := performAsPID1(t, os.Args[0], `{"services": [
+	// The step's process reads the cgroup of PID 1, which no service sees.
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "`+backgroundCommandsAfterFile("read", "cat /proc/1/cgroup > init")+`"]}], "services": [
 		{"name": "limited", "memory_max": "64M", "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited/memory.max /sys/fs/cgroup/limited/memory.swap.max /sys/fs/cgroup/limited/pids.max > service; sleep 30"],
 			"limited_listen": [{"address": "127.0.0.1:48216", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_number": 2001, "group_number": 2001, "allowed_system_calls": [`+everySystemCall+`]}]},
-		{"name": "reading", "wait": true, "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited-limiter-0/memory.max /sys/fs/cgroup/limited-limiter-0/memory.swap.max /sys/fs/cgroup/limited-limiter-0/pids.max > helper; cat /sys/fs/cgroup/cgroup.subtree_control > controllers; cat /proc/1/cgroup > init; touch done"]}]}`)
+		{"name": "reading", "wait": true, "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited-limiter-0/memory.max /sys/fs/cgroup/limited-limiter-0/memory.swap.max /sys/fs/cgroup/limited-limiter-0/pids.max > helper; cat /sys/fs/cgroup/cgroup.subtree_control > controllers; touch read"]}]}`)
 	if cgroup, err := os.ReadFile(directory + "/init"); err != nil || string(cgroup) != "0::/init\n" {
 		t.Errorf("PID 1 runs in the cgroup %q %v", cgroup, err)
 	}
@@ -693,6 +694,17 @@ for d in "$0" "$1"; do touch "$d/new" 2>/dev/null && echo wrote || echo refused;
 	}
 }
 
+// A process as user 0 holds CAP_SYS_PTRACE, and /proc still hides each process outside its domain.
+func TestServiceSeesTheProcessesOfItsOwnDomainAlone(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"services": [
+		{"name": "other", "command": ["/bin/sleep", "30"]},
+		{"name": "lists", "wait": true, "command": ["/bin/sh", "-c", "for p in /proc/[0-9]*; do cat $p/comm; done 2>/dev/null | grep -c sleep > seen; test -e /proc/1 && echo PID 1 >> seen; true"]},
+		{"name": "last", "wait": true, "command": ["/bin/touch", "done"]}]}`)
+	if seen, err := os.ReadFile(directory + "/seen"); err != nil || string(seen) != "0\n" {
+		t.Errorf("the service saw %q %v of the sleep of another service and of PID 1", seen, err)
+	}
+}
+
 func TestLaunchedProcessSignalsAndReachesAbstractSocketsInItsOwnDomainAlone(t *testing.T) {
 	// The harness shares the network namespace of the test, which holds the socket outside the domain.
 	suffix := strconv.Itoa(os.Getpid())
@@ -711,7 +723,7 @@ func TestLaunchedProcessSignalsAndReachesAbstractSocketsInItsOwnDomainAlone(t *t
 		{"name": "last", "wait": true, "command": ["touch", "done"]}]}`)
 	for service, noNewPrivileges := range map[string]string{"filtered": "1", "without-a-setting": "0"} {
 		expected := "a signal to its child: <nil>\na signal to PID 1: operation not permitted\na signal to another service: operation not permitted\na connection to its own abstract socket: <nil>\n" +
-			"a connection to an abstract socket of another process: dial unix @confined-test-outside-" + suffix + ": connect: operation not permitted\nthe environment of PID 1: open /proc/1/environ: permission denied\nNoNewPrivs:\t" + noNewPrivileges + "\n"
+			"a connection to an abstract socket of another process: dial unix @confined-test-outside-" + suffix + ": connect: operation not permitted\nthe environment of PID 1: open /proc/1/environ: operation not permitted\nNoNewPrivs:\t" + noNewPrivileges + "\n"
 		if written, err := os.ReadFile(directory + "/" + service); err != nil || string(written) != expected {
 			t.Errorf("the service %s wrote %q %v in place of %q", service, written, err, expected)
 		}
