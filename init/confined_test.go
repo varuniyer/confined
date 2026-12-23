@@ -39,6 +39,12 @@ func TestMain(testSuite *testing.M) {
 		fmt.Fprintf(os.Stderr, "in the subreaper's place: %v, %v\n", errOpen, errConnect)
 		time.Sleep(time.Minute)
 	}
+	// The test binary under this argument connects to the address and stays.
+	if len(os.Args) > 2 && os.Args[1] == "connect-and-stay" {
+		net.Dial("tcp4", os.Args[2])
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
 	// The test binary under this argument writes the addresses of its descriptors 3, 4, and 5 and the answer
 	// to a new socket to each connection that it accepts on the descriptors 3 and 5, one on each.
 	if len(os.Args) > 1 && os.Args[1] == "accept" {

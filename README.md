@@ -32,6 +32,7 @@ You need Go, and Podman to run the init as PID 1 of a container.
 - [How the init starts](docs/init-start.md) covers the umask, the configuration's path, the environment, the `execute_again` step, the steps' output, and the kernel settings.
 - [The configuration's steps](docs/steps.md) covers the members of `/etc/confined.json` and each step.
 - [A service's settings](docs/service-settings.md) covers each setting of a service, its connection limiters, its private network namespace, and its confinement.
+- [The packet filter](docs/packet-filter.md) covers the `packet_filter` table: the inbound port allowlist, the limits on a source, and the restricted addresses.
 - [A service's user and group](docs/service-user-and-group.md) covers the user and group numbers of a service and of each helper.
 - [An init that drops its privileges](docs/privilege-drop.md) covers the `drop_privileges` table and the subreaper.
 - [The generator](docs/generator.md) covers what the generator derives and its hand-written confinements.

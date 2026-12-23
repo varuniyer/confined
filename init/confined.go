@@ -4,6 +4,7 @@ package main
 
 import (
 	"confined/init/log-copier"
+	"confined/init/packet-filter"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -182,6 +183,210 @@ type service struct {
 	OutsideDomains          bool                     `json:"outside_domains"`
 }
 
+// The packet filter drops inbound packets to every port that no service listens on or lists as bound, and
+// packets to a restricted address from every service outside the address's list.
+type packetFilter struct {
+	TCPLimits           []tcpLimit          `json:"tcp_limits"`
+	SYNsPerSecond       *int                `json:"syns_per_second"`
+	SYNBurst            *int                `json:"syn_burst"`
+	BlockSeconds        *int                `json:"block_seconds"`
+	RestrictedAddresses []restrictedAddress `json:"restricted_addresses"`
+}
+
+type tcpLimit struct {
+	Port            int `json:"port"`
+	OpenConnections int `json:"open_connections"`
+}
+
+type restrictedAddress struct {
+	Address  netip.Addr `json:"address"`
+	Services []string   `json:"services"`
+}
+
+// inboundPorts returns the TCP and UDP ports on which the services take traffic of the machine's network:
+// those of listen, of limited_listen, and of the bind lists of each service in that network.
+func (settings configuration) inboundPorts() (tcp, udp []int) {
+	for _, configuredService := range settings.Services {
+		for _, entry := range configuredService.Listen {
+			protocol, address, _ := strings.Cut(entry, ":")
+			port, _ := strconv.Atoi(address)
+			switch protocol {
+			case "tcp":
+				tcp = append(tcp, port)
+			case "udp":
+				udp = append(udp, port)
+			}
+		}
+		for _, limitedListener := range configuredService.LimitedListen {
+			address, _ := netip.ParseAddrPort(limitedListener.Address)
+			tcp = append(tcp, int(address.Port()))
+		}
+		if configuredService.PrivateNetworkNamespace != nil {
+			continue
+		}
+		// Port 0 stands for an ephemeral port.
+		for _, list := range []struct{ listed, ports *[]int }{{configuredService.BindTCPPorts, &tcp}, {configuredService.BindUDPPorts, &udp}} {
+			if list.listed != nil {
+				for _, port := range *list.listed {
+					if port != 0 {
+						*list.ports = append(*list.ports, port)
+					}
+				}
+			}
+		}
+	}
+	slices.Sort(tcp)
+	slices.Sort(udp)
+	return slices.Compact(tcp), slices.Compact(udp)
+}
+
+func (settings configuration) packetFilterRefusal() error {
+	filter := settings.PacketFilter
+	if settings.DropPrivileges != nil {
+		return fmt.Errorf("packet_filter needs an init that keeps its privileges, because the init holds the programs attached")
+	}
+	tcpPorts, _ := settings.inboundPorts()
+	limited := map[int]bool{}
+	for _, limit := range filter.TCPLimits {
+		if !slices.Contains(tcpPorts, limit.Port) || limited[limit.Port] || limit.OpenConnections < 1 || limit.OpenConnections > math.MaxInt32 {
+			return fmt.Errorf("packet_filter: each tcp_limits entry names a different port that a service listens on or lists as bound, and open_connections of 1 or more, unlike port %d with %d", limit.Port, limit.OpenConnections)
+		}
+		limited[limit.Port] = true
+	}
+	if (filter.BlockSeconds != nil) != (len(filter.TCPLimits) > 0) || filter.BlockSeconds != nil && *filter.BlockSeconds < 0 {
+		return fmt.Errorf("packet_filter: block_seconds is 0 or more and stands together with tcp_limits")
+	}
+	if (filter.SYNsPerSecond == nil) != (filter.SYNBurst == nil) || filter.SYNsPerSecond != nil &&
+		(len(filter.TCPLimits) == 0 || *filter.SYNsPerSecond < 1 || *filter.SYNsPerSecond > 1e9 || *filter.SYNBurst < 1 || *filter.SYNBurst > math.MaxInt32) {
+		return fmt.Errorf("packet_filter: syns_per_second and syn_burst are each 1 or more and stand together with each other and tcp_limits")
+	}
+	for _, restriction := range filter.RestrictedAddresses {
+		if !restriction.Address.Is4() {
+			return fmt.Errorf("packet_filter: the restricted address %q is other than an IPv4 address", restriction.Address)
+		}
+		for _, name := range restriction.Services {
+			if !slices.ContainsFunc(settings.Services, func(configuredService service) bool {
+				return configuredService.Name == name && configuredService.PrivateNetworkNamespace == nil
+			}) {
+				return fmt.Errorf("packet_filter: the restricted address %s names %q, which is no service in the machine's network", restriction.Address, name)
+			}
+		}
+	}
+	return nil
+}
+
+// attachPacketFilter attaches the filter to every interface but loopback.
+func attachPacketFilter(settings configuration) (*packetfilter.Filter, error) {
+	configured := settings.PacketFilter
+	rules := packetfilter.Rules{}
+	rules.TCPPorts, rules.UDPPorts = settings.inboundPorts()
+	ephemeralPorts, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err == nil {
+		_, err = fmt.Sscan(string(ephemeralPorts), &rules.LowestEphemeralPort, &rules.HighestEphemeralPort)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the ephemeral ports: %w", err)
+	}
+	for _, limit := range configured.TCPLimits {
+		rules.TCPLimits = append(rules.TCPLimits, packetfilter.TCPLimit(limit))
+	}
+	if configured.SYNsPerSecond != nil {
+		rules.Rate = &packetfilter.Rate{PerSecond: *configured.SYNsPerSecond, Burst: *configured.SYNBurst}
+	}
+	if configured.BlockSeconds != nil {
+		rules.BlockSeconds = *configured.BlockSeconds
+	}
+	for _, restriction := range configured.RestrictedAddresses {
+		rules.RestrictedAddresses = append(rules.RestrictedAddresses, restriction.Address)
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var indexes []int
+	for _, networkInterface := range interfaces {
+		if networkInterface.Flags&net.FlagLoopback == 0 {
+			indexes = append(indexes, networkInterface.Index)
+		}
+	}
+	if len(indexes) == 0 {
+		return nil, fmt.Errorf("the machine holds no network interface but loopback")
+	}
+	return packetfilter.Attach(rules, "/sys/fs/cgroup", indexes)
+}
+
+// The filter that the init attached, or nil without a packet_filter table. It is set before the first service.
+var attachedFilter *packetfilter.Filter
+
+// allowRestrictedAddresses makes the service's cgroup and allows it each restricted address that lists
+// the service. It precedes every start, because a cgroup that was removed and made anew has another ID.
+func allowRestrictedAddresses(name, cgroup string) error {
+	if attachedFilter == nil {
+		return nil
+	}
+	var addresses []netip.Addr
+	for _, restriction := range loaded.PacketFilter.RestrictedAddresses {
+		if slices.Contains(restriction.Services, name) {
+			addresses = append(addresses, restriction.Address)
+		}
+	}
+	if len(addresses) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(cgroup, 0o755); err != nil {
+		return err
+	}
+	id, err := cgroupID(cgroup)
+	if err != nil {
+		return err
+	}
+	return attachedFilter.Allow(name, id, addresses)
+}
+
+func serviceCgroup(name string) string {
+	return "/sys/fs/cgroup/" + name
+}
+
+// A cgroup's ID is the inode number of its directory.
+func cgroupID(directory string) (uint64, error) {
+	var status syscall.Stat_t
+	err := syscall.Stat(directory, &status)
+	return status.Ino, err
+}
+
+// logDrops logs each reason for which the filter dropped packets since the last line about it.
+func logDrops(filter *packetfilter.Filter, services []service) {
+	logged := map[string]uint64{}
+	// The pause between two reads of the filter's counts bounds the lines that drops put on the console.
+	for range time.Tick(time.Minute) {
+		drops, err := filter.Drops()
+		if err != nil {
+			logLine("packet filter", err.Error())
+			return
+		}
+		for _, drop := range drops {
+			if drop.Count == logged[drop.Reason] {
+				continue
+			}
+			sender := ""
+			for _, configuredService := range services {
+				if drop.CgroupID == nil {
+					break
+				}
+				if id, err := cgroupID(serviceCgroup(configuredService.Name)); err == nil && id == *drop.CgroupID {
+					sender = " from the service " + configuredService.Name
+				}
+			}
+			last := drop.Address.String()
+			if drop.Port != nil {
+				last = fmt.Sprintf("%s and port %d", last, *drop.Port)
+			}
+			logLine("packet filter", fmt.Sprintf("dropped %d %s, the last%s with address %s", drop.Count-logged[drop.Reason], drop.Reason, sender, last))
+			logged[drop.Reason] = drop.Count
+		}
+	}
+}
+
 // A kernelSetting is a sysctl and the value that the init writes to it. With highestAccepted, the value
 // is the highest number that the init tries, and it goes down by one to 0 while the kernel answers that
 // the number is invalid.
@@ -322,6 +527,7 @@ type configuration struct {
 	Steps          []step          `json:"steps"`
 	Services       []service       `json:"services"`
 	DropPrivileges *dropPrivileges `json:"drop_privileges"`
+	PacketFilter   *packetFilter   `json:"packet_filter"`
 }
 
 var loaded configuration
@@ -578,6 +784,9 @@ func (settings configuration) refusal() error {
 			}
 			users[*helper.UserNumber] = "a helper of the service " + configuredService.Name
 		}
+	}
+	if settings.PacketFilter != nil {
+		return settings.packetFilterRefusal()
 	}
 	return nil
 }
@@ -1282,7 +1491,7 @@ func startHelper(name string, command []string, settings launchSettings, network
 
 // supervise sends to started once, after the first start, or after the first run of a service with Wait.
 func supervise(configuredService service, started chan<- error) {
-	cgroup := "/sys/fs/cgroup/" + configuredService.Name
+	cgroup := serviceCgroup(configuredService.Name)
 	var files []*os.File
 	var networkNamespace *os.File
 	// A failed attempt at the sockets, the private network namespace, and the helpers calls releases, so the next
@@ -1513,6 +1722,9 @@ func supervise(configuredService service, started chan<- error) {
 				}
 			}
 			if err == nil {
+				err = allowRestrictedAddresses(configuredService.Name, cgroup)
+			}
+			if err == nil {
 				pid, done, err = start(configuredService.Name, arguments, configuredService.Environment, files, &cgroup, limits, configuredService.Restart)
 			}
 		}
@@ -1686,6 +1898,16 @@ func main() {
 			logLine("failed", "hiding other processes in /proc: "+err.Error())
 			stop(syscall.LINUX_REBOOT_CMD_RESTART)
 		}
+	}
+	// The filter attaches before the first service, so no service takes a packet ahead of it.
+	if loaded.PacketFilter != nil {
+		filter, err := attachPacketFilter(loaded)
+		if err != nil {
+			logLine("failed", "packet filter: "+err.Error())
+			stop(syscall.LINUX_REBOOT_CMD_RESTART)
+		}
+		attachedFilter = filter
+		go logDrops(filter, loaded.Services)
 	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)

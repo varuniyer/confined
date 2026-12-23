@@ -16,6 +16,7 @@ syscall 446
 syscall 452
 syscall SYS_ACCEPT4
 syscall SYS_BIND
+syscall SYS_BPF
 syscall SYS_BRK
 syscall SYS_CAPGET
 syscall SYS_CAPSET

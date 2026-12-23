@@ -3,6 +3,7 @@ ioctl 0x5410
 ioctl 0x5422 
 ioctl 0x8914 
 syscall 308
+syscall 321
 syscall 326
 syscall 424
 syscall 428

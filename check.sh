@@ -73,7 +73,8 @@ system_call_lists() {
 }
 
 init_test_binary() {
-    (cd init && go build -o "$work/commands/" ./... && go test -c -o "$work/commands/init.test" .)
+    (cd init && go build -o "$work/commands/" ./... && go test -c -o "$work/commands/init.test" . &&
+        go test -c -o "$work/commands/packet-filter.test" ./packet-filter)
 }
 
 unprivileged_checks() {
@@ -87,11 +88,12 @@ export -f unprivileged_checks in_parallel module_checks standard_library_check s
 setpriv --reuid=nobody --regid=nobody --clear-groups --no-new-privs env -u GOPATH -u GOCACHE -u GOMODCACHE -u XDG_CACHE_HOME HOME="$work/home" TMPDIR="$work/tmp" SHELL=/bin/bash bash -euo pipefail -c unprivileged_checks
 
 # The init's tests that make a PID namespace skip without user 0 or without the commands beside the test
-# binary, so they run here with both, and a skipped test fails the check.
+# binary, and the packet filter's skip without CAP_BPF, as does the one of access to a restricted address. They run here with all, and a skip fails the check.
 cd "$work/repository/init"
 # Fedora mounts /tmp with nosuid, and a test executes a set-group-ID binary from TMPDIR.
 export TMPDIR="$work/tmp"
 "$work/commands/init.test" -test.v | tee "$work/root-tests.log"
+"$work/commands/packet-filter.test" -test.v | tee -a "$work/root-tests.log"
 if grep -e '--- SKIP' "$work/root-tests.log"; then
     exit 1
 fi
