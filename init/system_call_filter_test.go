@@ -127,7 +127,7 @@ func TestSystemCallFilterChecksTheSocketThatACallAsksFor(t *testing.T) {
 	}
 }
 
-// A filter without a call list refuses the calls that make a socket past the socket rule, and passes the rest.
+// A filter without a call list refuses bpf and the calls that make a socket past the socket rule, and passes the rest.
 func TestSystemCallFilterWithoutACallList(t *testing.T) {
 	const allowed, notPermitted = 0x7fff0000, 0x00050001
 	callNumbers := systemCallNumbers[runtime.GOARCH]
@@ -141,6 +141,7 @@ func TestSystemCallFilterWithoutACallList(t *testing.T) {
 		{"a Unix socket", callNumbers.socket, syscall.AF_UNIX, allowed},
 		{"an IPv4 socket", callNumbers.socket, syscall.AF_INET, notPermitted},
 		{"io_uring_setup", 425, 0, notPermitted},
+		{"bpf", callNumbers.bpf, 0, notPermitted},
 		{"an x32 call", 0x40000000 | callNumbers.socket, syscall.AF_UNIX, notPermitted},
 		{"clone3", callNumbers.clone3, 0, allowed},
 	} {

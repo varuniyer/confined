@@ -798,12 +798,12 @@ func perform(index int, configuredStep step) error {
 // every filter names. The generator reads the launch image's own setns call from the constant
 // setnsNumber, which a test compares with this table.
 type architectureNumbers struct {
-	architecture, clone, clone3, unshare, setns, ioctl, socket, execve, write, exitGroup uint32
+	architecture, clone, clone3, unshare, setns, ioctl, socket, execve, write, exitGroup, bpf uint32
 }
 
 var systemCallNumbers = map[string]architectureNumbers{
-	"arm64": {architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94},
-	"amd64": {architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231},
+	"arm64": {architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94, bpf: 280},
+	"amd64": {architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231, bpf: 321},
 }
 
 // A socketKind is a name of the allowed_sockets setting. Without socketType, every type and protocol of the
@@ -864,10 +864,11 @@ func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectur
 		socketRule = rule(callNumbers.socket, append(instructions, refuse)...)
 	}
 	if allowed == nil {
-		// Without a list every other call passes, so the filter refuses x32 calls, whose numbers hold bit 30, and
-		// io_uring_setup, call 425, whose rings make sockets past the socket rule.
+		// Without a list every other call passes, so the filter refuses x32 calls, whose numbers hold bit 30,
+		// io_uring_setup, call 425, whose rings make sockets past the socket rule, and bpf, which changes the packet filter.
 		filter = append(filter, syscall.SockFilter{Code: 0x45, Jf: 1, K: 0x40000000}, refuse)
 		filter = append(filter, rule(425, refuse)...)
+		filter = append(filter, rule(callNumbers.bpf, refuse)...)
 		filter = append(filter, socketRule...)
 		return append(filter, syscall.SockFilter{Code: returnValue, K: 0x7fff0000})
 	}
