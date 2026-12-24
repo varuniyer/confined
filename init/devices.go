@@ -6,14 +6,34 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 )
 
 // defaultSettings changes what a service or a run_command step gets without asking. Devices lists what its
-// private /dev holds beside the harmless devices.
+// private /dev holds beside the harmless devices, and DisabledDefaults names the defaults that it goes without.
 type defaultSettings struct {
-	Devices *[]string `json:"devices"`
+	Devices          *[]string `json:"devices"`
+	DisabledDefaults *[]string `json:"disabled_defaults"`
+}
+
+// defaultNames holds each name that disabled_defaults takes.
+var defaultNames []string
+
+var (
+	systemCallFilterDefault = defaultName("system_call_filter")
+	protectedPathsDefault   = defaultName("protected_paths")
+	privateDevicesDefault   = defaultName("private_devices")
+)
+
+func defaultName(name string) string {
+	defaultNames = append(defaultNames, name)
+	return name
+}
+
+func (settings defaultSettings) disabled(name string) bool {
+	return settings.DisabledDefaults != nil && slices.Contains(*settings.DisabledDefaults, name)
 }
 
 // listedDevices returns the entries of devices, which holds none when the setting is absent.
@@ -25,6 +45,13 @@ func (settings defaultSettings) listedDevices() []string {
 }
 
 func (settings defaultSettings) refusal() error {
+	if settings.DisabledDefaults != nil {
+		for _, name := range *settings.DisabledDefaults {
+			if !slices.Contains(defaultNames, name) {
+				return fmt.Errorf("disabled_defaults takes %s, unlike %q", strings.Join(defaultNames, ", "), name)
+			}
+		}
+	}
 	for _, device := range settings.listedDevices() {
 		if !strings.HasPrefix(device, "/dev/") || filepath.Clean(device) != device {
 			return fmt.Errorf("the device %q is other than an absolute path below /dev without '.', '..', and a doubled or last slash", device)

@@ -577,8 +577,8 @@ func (settings configuration) refusal() error {
 		if configuredStep.TimeoutSeconds != nil && *configuredStep.TimeoutSeconds < 1 {
 			return fmt.Errorf("step %d: timeout_seconds is 1 or more", index)
 		}
-		if len(configuredStep.RunCommand) == 0 && (configuredStep.Capabilities != nil || configuredStep.Devices != nil) {
-			return fmt.Errorf("step %d: capabilities and devices stand with a run_command", index)
+		if len(configuredStep.RunCommand) == 0 && (configuredStep.Capabilities != nil || configuredStep.Devices != nil || configuredStep.DisabledDefaults != nil) {
+			return fmt.Errorf("step %d: capabilities, devices, and disabled_defaults stand with a run_command", index)
 		}
 		if err := errors.Join(capabilitiesRefusal(configuredStep.Capabilities), configuredStep.defaultSettings.refusal()); err != nil {
 			return fmt.Errorf("step %d: %w", index, err)
@@ -1103,10 +1103,15 @@ var socketKinds = []socketKind{
 	{"udp6", syscall.AF_INET6, syscall.SOCK_DGRAM, syscall.IPPROTO_UDP},
 }
 
+// installsFilter reports whether a process gets a filter, which one without lists and without byDefault goes without.
+func installsFilter(lists confinement, byDefault bool) bool {
+	return lists.AllowedSystemCalls != nil || lists.AllowedSockets != nil || byDefault
+}
+
 // systemCallFilter returns the seccomp program of an allowed_system_calls list and an allowed_sockets list, each
 // nil without its setting. Fixed and socket rules come ahead of the list, so they hold for a call that the list
-// names. Without the list, the filter is the default one of a process with the capabilities.
-func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectureNumbers, capabilityBits uint64) []syscall.SockFilter {
+// names. Without the list, byDefault adds the default filter of a process with the capabilities.
+func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectureNumbers, capabilityBits uint64, byDefault bool) []syscall.SockFilter {
 	// The return value 0x00050000 is SECCOMP_RET_ERRNO, which fails the call with the error in its low bits.
 	const loadWord, jumpEqual, returnValue, failWith = 0x20, 0x15, 0x06, 0x00050000
 	allow := syscall.SockFilter{Code: returnValue, K: 0x7fff0000} // SECCOMP_RET_ALLOW
@@ -1156,28 +1161,30 @@ func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectur
 		filter = append(filter, syscall.SockFilter{Code: 0x45, Jf: 1, K: 0x40000000}, refuse)
 		// The rings of io_uring make sockets past a socket rule, and bpf changes the packet filter.
 		for _, refused := range refusedCalls {
-			if number, known := refused.numbers[callNumbers.architecture]; known && (sockets != nil && (refused.name == "io_uring_setup" || refused.name == "bpf") || refused.permittedBy&capabilityBits == 0) {
+			if number, known := refused.numbers[callNumbers.architecture]; known && (sockets != nil && (refused.name == "io_uring_setup" || refused.name == "bpf") || byDefault && refused.permittedBy&capabilityBits == 0) {
 				filter = append(filter, rule(number, refuse)...)
 			}
 		}
-		// A C library takes "Function not implemented" for a call past highestSystemCall as a kernel without it.
-		filter = append(filter, syscall.SockFilter{Code: 0x25, Jf: 1, K: highestSystemCall}, missing)
-		filter = append(filter, terminalInput...)
-		if capabilityBits&sysAdmin == 0 {
-			filter = append(filter, namespaces...)
-		}
-		// The values of personality that pass are those of Podman's default profile.
-		filter = append(filter, rule(callNumbers.personality, syscall.SockFilter{Code: loadWord, K: 16},
-			syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0}, allow,
-			syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 8}, allow,
-			syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x20000}, allow,
-			syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x20008}, allow,
-			syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0xffffffff}, allow,
-			refuse)...)
-		if sockets == nil {
-			// AF_ALG (38) reaches the kernel's cryptography, and AF_VSOCK (40) reaches the host of a virtual machine.
-			filter = append(filter, rule(callNumbers.socket, syscall.SockFilter{Code: loadWord, K: 16}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 38},
-				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 40}, refuse, loadNumber)...)
+		if byDefault {
+			// A C library takes "Function not implemented" for a call past highestSystemCall as a kernel without it.
+			filter = append(filter, syscall.SockFilter{Code: 0x25, Jf: 1, K: highestSystemCall}, missing)
+			filter = append(filter, terminalInput...)
+			if capabilityBits&sysAdmin == 0 {
+				filter = append(filter, namespaces...)
+			}
+			// The values of personality that pass are those of Podman's default profile.
+			filter = append(filter, rule(callNumbers.personality, syscall.SockFilter{Code: loadWord, K: 16},
+				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0}, allow,
+				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 8}, allow,
+				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x20000}, allow,
+				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x20008}, allow,
+				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0xffffffff}, allow,
+				refuse)...)
+			if sockets == nil {
+				// AF_ALG (38) reaches the kernel's cryptography, and AF_VSOCK (40) reaches the host of a virtual machine.
+				filter = append(filter, rule(callNumbers.socket, syscall.SockFilter{Code: loadWord, K: 16}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 38},
+					syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 40}, refuse, loadNumber)...)
+			}
 		}
 		filter = append(filter, socketRule...)
 		return append(filter, allow)
@@ -1212,14 +1219,14 @@ func launch(settings launchSettings, command []string) error {
 		syscall.Close(*settings.NetworkNamespaceDescriptor)
 	}
 	capabilityBits := listedCapabilities(settings.Capabilities)
-	if !settings.opensCommandAlone && needsProtectedPaths(capabilityBits) {
+	protects, privateDevices := mountDefaults(settings.defaultSettings, capabilityBits, settings.listsPaths())
+	if !settings.opensCommandAlone && (protects || privateDevices) {
 		err := enterMountNamespace()
-		if err == nil {
+		// The masks take the /dev/null of the machine, so they precede the new /dev.
+		if err == nil && protects {
 			err = protectPaths()
 		}
-		// The root of a process with a path list holds only the listed devices. The masks take the /dev/null of
-		// the machine, so they precede the new /dev.
-		if err == nil && !settings.listsPaths() {
+		if err == nil && privateDevices {
 			err = mountDevices(settings.listedDevices())
 		}
 		if err != nil {
@@ -1403,10 +1410,13 @@ func launch(settings launchSettings, command []string) error {
 	if !known {
 		return fmt.Errorf("no system call numbers for %s", runtime.GOARCH)
 	}
-	filter := systemCallFilter(settings.AllowedSystemCalls, settings.AllowedSockets, callNumbers, capabilityBits)
-	// The prctl call is PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
-	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
-		return errno
+	byDefault := !settings.disabled(systemCallFilterDefault)
+	if installsFilter(settings.confinement, byDefault) {
+		filter := systemCallFilter(settings.AllowedSystemCalls, settings.AllowedSockets, callNumbers, capabilityBits, byDefault)
+		// The prctl call is PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
+		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
+			return errno
+		}
 	}
 	if !noNewPrivileges {
 		if err := takeCapabilities(); err != nil {
@@ -1439,7 +1449,7 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 		if setsNoNewPrivileges(configuredService.userAndGroup, configuredService.Capabilities, configuredService.confinement, networkNamespace != nil, configuredService.OutsideDomains) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
 			return fmt.Errorf("%s runs without no-new-privileges", configuredService.Name)
 		}
-		if !strings.Contains(string(status), "\nSeccomp:\t2\n") {
+		if installsFilter(configuredService.confinement, !configuredService.disabled(systemCallFilterDefault)) && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
 			return fmt.Errorf("%s runs without its system call filter", configuredService.Name)
 		}
 		if configuredService.UserNumber != nil {
@@ -1473,7 +1483,8 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 				return fmt.Errorf("%s runs in the init's interprocess communication namespace", configuredService.Name)
 			}
 		}
-		if configuredService.listsPaths() || needsProtectedPaths(capabilityBits) {
+		protects, privateDevices := mountDefaults(configuredService.defaultSettings, capabilityBits, configuredService.listsPaths())
+		if configuredService.listsPaths() || protects || privateDevices {
 			initMountNamespace, errInit := os.Readlink("/proc/self/ns/mnt")
 			if running, err := os.Readlink(process + "/ns/mnt"); err == nil && errInit == nil && running == initMountNamespace {
 				return fmt.Errorf("%s runs in the init's mount namespace", configuredService.Name)

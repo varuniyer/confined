@@ -8,10 +8,13 @@ import (
 	"syscall"
 )
 
-// needsProtectedPaths reports whether a process of these capabilities gets the protected paths, which takes an
-// init of user 0.
-func needsProtectedPaths(capabilityBits uint64) bool {
-	return privileged && capabilityBits&sysAdmin == 0
+// mountDefaults returns which of the two defaults that take a mount namespace apply, which takes an init of user
+// 0. The root of a process with a path list holds only the listed devices, so it replaces a private /dev.
+func mountDefaults(settings defaultSettings, capabilityBits uint64, listsPaths bool) (protects, privateDevices bool) {
+	if !privileged || capabilityBits&sysAdmin != 0 {
+		return false, false
+	}
+	return !settings.disabled(protectedPathsDefault), !settings.disabled(privateDevicesDefault) && !listsPaths
 }
 
 // User 0 writes most kernel settings without a capability, and kernel.core_pattern names a command that the

@@ -72,3 +72,22 @@ func TestInitGivesAServiceAndAStepOfUser0TheDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestInitLeavesOutEachDisabledDefault(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("make-test-devices")+`, "capabilities": ["CAP_SYS_ADMIN"]}],
+		"services": [{"name": "first", "command": `+testCommandList("write-defaults-report", "disabled")+`, "wait": true,
+			"disabled_defaults": ["system_call_filter", "protected_paths", "private_devices"]},
+		{"name": "admin", "command": `+testCommandList("write-defaults-report", "admin")+`, "wait": true, "capabilities": ["CAP_SYS_ADMIN"]},
+		{"name": "last", "command": ["/bin/touch", "done"]}]}`)
+	for process, expected := range map[string][]string{
+		"disabled": {"Seccomp: 0\n", "write a kernel setting: allowed\n", "see a device of the machine: allowed\n", "CapBnd: 0000000000000000\n"},
+		"admin":    {"Seccomp: 2\n", "write a kernel setting: allowed\n", "see a device of the machine: allowed\n", "CapBnd: 0000000000200000\n", "unshare the mounts: allowed\n"},
+	} {
+		report, err := os.ReadFile(directory + "/" + process)
+		for _, line := range expected {
+			if err != nil || !strings.Contains(string(report), line) {
+				t.Errorf("the %s service reported %q %v, which lacks %q", process, report, err, line)
+			}
+		}
+	}
+}

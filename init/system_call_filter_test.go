@@ -88,11 +88,11 @@ func TestSystemCallFilter(t *testing.T) {
 			{"a listed ioctl with TIOCSTI and bits above the low word", list, callNumbers.ioctl, []uint64{0, 0x100005412}, notPermitted},
 			{"an unlisted ioctl with TCGETS", []int{0}, callNumbers.ioctl, []uint64{0, 0x5401}, notPermitted},
 		} {
-			if result := filterResult(t, systemCallFilter(&call.list, nil, systemCallNumbers[name], 0), callNumbers.architecture, call.systemCallNumber, call.arguments...); result != call.expected {
+			if result := filterResult(t, systemCallFilter(&call.list, nil, systemCallNumbers[name], 0, true), callNumbers.architecture, call.systemCallNumber, call.arguments...); result != call.expected {
 				t.Errorf("%s: %s gave %#x in place of %#x", name, call.description, result, call.expected)
 			}
 		}
-		if result := filterResult(t, systemCallFilter(&list, nil, systemCallNumbers[name], 0), callNumbers.other, callNumbers.listed); result != 0x80000000 {
+		if result := filterResult(t, systemCallFilter(&list, nil, systemCallNumbers[name], 0, true), callNumbers.other, callNumbers.listed); result != 0x80000000 {
 			t.Errorf("%s: a listed call of the other architecture gave %#x", name, result)
 		}
 	}
@@ -126,7 +126,7 @@ func TestSystemCallFilterChecksTheSocketThatACallAsksFor(t *testing.T) {
 		{"a Unix stream under an empty list", list, []string{}, syscall.AF_UNIX, syscall.SOCK_STREAM, 0, notPermitted},
 		{"a Unix stream without socket in the call list", []int{0}, sockets, syscall.AF_UNIX, syscall.SOCK_STREAM, 0, notPermitted},
 	} {
-		filter := systemCallFilter(&call.list, &call.sockets, callNumbers, 0)
+		filter := systemCallFilter(&call.list, &call.sockets, callNumbers, 0, true)
 		if result := filterResult(t, filter, callNumbers.architecture, callNumbers.socket, call.family, call.socketType, call.protocol); result != call.expected {
 			t.Errorf("%s gave %#x in place of %#x", call.description, result, call.expected)
 		}
@@ -137,7 +137,7 @@ func TestSystemCallFilterChecksTheSocketThatACallAsksFor(t *testing.T) {
 func TestSystemCallFilterWithoutACallList(t *testing.T) {
 	const allowed, notPermitted = 0x7fff0000, 0x00050001
 	callNumbers := systemCallNumbers[runtime.GOARCH]
-	filter := systemCallFilter(nil, &[]string{"unix"}, callNumbers, 0)
+	filter := systemCallFilter(nil, &[]string{"unix"}, callNumbers, 0, true)
 	for _, call := range []struct {
 		description string
 		number      uint32
@@ -198,7 +198,7 @@ func TestDefaultSystemCallFilter(t *testing.T) {
 		{"a socket to a virtual machine's host", nil, callNumbers.socket, []uint64{40, syscall.SOCK_STREAM}, notPermitted},
 		{"a call past the newest known one", nil, highestSystemCall + 1, nil, notImplemented},
 	} {
-		filter := systemCallFilter(nil, nil, callNumbers, listedCapabilities(&call.capabilities))
+		filter := systemCallFilter(nil, nil, callNumbers, listedCapabilities(&call.capabilities), true)
 		if result := filterResult(t, filter, callNumbers.architecture, call.number, call.arguments...); result != call.expected {
 			t.Errorf("%s gave %#x in place of %#x", call.description, result, call.expected)
 		}

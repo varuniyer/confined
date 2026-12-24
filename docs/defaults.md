@@ -27,3 +27,20 @@ Under an SELinux policy, the domain of the init needs `mounton` on the types of 
 The process's `/dev` holds `null`, `zero`, `full`, `random`, `urandom`, `tty`, a `pts` and a `shm` of its own, and the links `fd`, `stdin`, `stdout`, `stderr`, and `ptmx`. `devices` lists more paths below `/dev`, such as `/dev/ptp0`, each of which appears under that path. A listed device that is missing at the start fails the start. A process with `read_paths`, `write_paths`, or `execute_paths` holds the devices that those lists name, and ignores `devices`.
 
 A mount that a process makes in its mount namespace ends with the process. The [subreaper](privilege-drop.md), and a process whose list names `CAP_SYS_ADMIN`, therefore keep the mount namespace of the init, with its `/proc`, `/sys`, and `/dev`: the latter could unmount them, and it mounts filesystems for the machine. A step that mounts a filesystem lists the capability.
+
+## Going without a default
+
+`disabled_defaults`, a list of a service or a `run_command` step, names the defaults that it goes without:
+
+- `system_call_filter` turns the default filter off.
+- `protected_paths` keeps `/proc` and `/sys` as the init sees them.
+- `private_devices` keeps the init's `/dev`.
+
+A step that writes kernel settings, and a service that sets the clock through a device, state what they need:
+
+```
+{"run_command": ["/usr/sbin/set-sysctls"], "disabled_defaults": ["protected_paths"]}
+{"name": "clock", "command": ["/usr/bin/clock"], "capabilities": ["CAP_SYS_TIME"], "devices": ["/dev/ptp0"]}
+```
+
+A helper refuses `disabled_defaults`.
