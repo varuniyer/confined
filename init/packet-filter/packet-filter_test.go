@@ -398,3 +398,58 @@ func TestProgramsOfEmptyRulesPassTheVerifier(t *testing.T) {
 		}
 	}
 }
+
+func TestDenyProgramDropsPacketsToTheAddressesApartFromDNS(t *testing.T) {
+	skipWithoutBPF(t)
+	denied := []netip.Addr{netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("fd00:ec2::254")}
+	// The test run of a cgroup program takes the frame's header off.
+	program, err := load(cgroupSKBProgram, denyProgram(denied))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(program)
+	// An Ethernet frame with an IPv6 header to the address and a TCP or UDP header.
+	sixFrame := func(protocol byte, destinationPort uint16, address string) []byte {
+		packet := make([]byte, 80)
+		binary.BigEndian.PutUint16(packet[12:], 0x86dd)
+		packet[14], packet[18], packet[19], packet[20] = 0x60, 0, 20, protocol
+		destination := netip.MustParseAddr(address).As16()
+		copy(packet[38:], destination[:])
+		binary.BigEndian.PutUint16(packet[56:], destinationPort)
+		return packet
+	}
+	for _, sent := range []struct {
+		description string
+		packet      []byte
+		verdict     int
+	}{
+		{"TCP to a denied address", frame(6, 40000, 80, 2, nil), 0},
+		{"UDP to a denied address", frame(17, 40000, 80, 0, nil), 0},
+		{"DNS over UDP to a denied address", frame(17, 40000, 53, 0, nil), 1},
+		{"DNS over TCP to a denied address", frame(6, 40000, 53, 2, nil), 1},
+		{"ICMP to a denied address", frame(1, 0, 0, 0, nil), 0},
+		{"a later fragment to a denied address", frame(17, 40000, 53, 0, func(packet []byte) { packet[21] = 1 }), 0},
+		{"TCP to another address", frame(6, 40000, 80, 2, func(packet []byte) { packet[33] = 3 }), 1},
+		{"TCP to a denied IPv6 address", sixFrame(6, 80, "fd00:ec2::254"), 0},
+		{"DNS to a denied IPv6 address", sixFrame(17, 53, "fd00:ec2::254"), 1},
+		{"TCP to another IPv6 address", sixFrame(6, 80, "fd00:ec2::253"), 1},
+	} {
+		if verdict := run(t, program, sent.packet); verdict != sent.verdict {
+			t.Errorf("%s got the verdict %d in place of %d", sent.description, verdict, sent.verdict)
+		}
+	}
+}
+
+func TestDenyAttachesTwiceToOneCgroup(t *testing.T) {
+	skipWithoutBPF(t)
+	cgroup, err := os.MkdirTemp("/sys/fs/cgroup", "deny-test-")
+	if err != nil {
+		t.Skipf("making a cgroup takes user 0: %v", err)
+	}
+	defer os.Remove(cgroup)
+	for _, address := range []string{"192.0.2.2", "192.0.2.3"} {
+		if err := Deny(cgroup, []netip.Addr{netip.MustParseAddr(address)}); err != nil {
+			t.Error(err)
+		}
+	}
+}

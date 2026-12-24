@@ -45,3 +45,7 @@ The filter knows a sender by its cgroup, which a service's Landlock domain and u
 Once a minute PID 1 logs, for each reason, how many packets the filter dropped since the last such line, with the last packet's address: its source inbound and its destination outbound. An inbound line names the destination port, and a line about a restricted address names the sending service.
 
 In a QEMU virtual machine whose init held a configuration with this table, a client outside the machine reached the listed ports and got no answer from an unlisted one. Under a limit of two open connections its third connection to port 25 got no answer, and neither did its next one to port 80. One of two services reached a restricted address, and the other's connection timed out (kernel 7.3.10, 2026-12-23).
+
+## Denied addresses of a cgroup
+
+`Deny` of [`init/packet-filter/deny.go`](../init/packet-filter/deny.go) attaches to one cgroup, apart from the filter of this page, a program on the packets that its sockets send. It drops each packet to one of the given addresses, apart from TCP and UDP to port 53.

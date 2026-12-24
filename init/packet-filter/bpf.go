@@ -11,14 +11,18 @@ import (
 
 // These constants are the bpf system call's commands, as linux/bpf.h defines them.
 const (
-	createMap   = 0
-	lookupEntry = 1
-	updateEntry = 2
-	deleteEntry = 3
-	loadProgram = 5
-	testProgram = 10
-	createLink  = 28
+	createMap     = 0
+	lookupEntry   = 1
+	updateEntry   = 2
+	deleteEntry   = 3
+	loadProgram   = 5
+	attachProgram = 8
+	testProgram   = 10
+	createLink    = 28
 )
+
+// cgroupSKBProgram is BPF_PROG_TYPE_CGROUP_SKB.
+const cgroupSKBProgram = 8
 
 const (
 	hashMap    = 1
