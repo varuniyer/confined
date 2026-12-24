@@ -84,8 +84,7 @@ func (settings confinement) installsFilter() bool {
 	return settings.AllowedSystemCalls != nil || settings.AllowedSockets != nil
 }
 
-// userAndGroup names the user and the group that a process runs as. The capability sets of a process with them
-// are empty, unless its service lists capabilities.
+// userAndGroup names the user and the group that a process runs as.
 type userAndGroup struct {
 	UserNumber  *int `json:"user_number"`
 	GroupNumber *int `json:"group_number"`
@@ -107,22 +106,21 @@ var capabilityNames = []string{
 	"CAP_AUDIT_READ", "CAP_PERFMON", "CAP_BPF", "CAP_CHECKPOINT_RESTORE",
 }
 
-// limitsCapabilities reports whether a process with these settings holds only the capabilities of capabilityBits,
-// which has one bit for each listed number. A process as user 0 without a list keeps the init's.
-func limitsCapabilities(identity userAndGroup, capabilities *[]string) (capabilityBits uint64, limits bool) {
+// listedCapabilities returns one bit for the number of each listed capability.
+func listedCapabilities(capabilities *[]string) (capabilityBits uint64) {
 	if capabilities != nil {
 		for _, name := range *capabilities {
 			capabilityBits |= 1 << slices.Index(capabilityNames, name)
 		}
 	}
-	return capabilityBits, identity.UserNumber != nil || capabilities != nil
+	return capabilityBits
 }
 
 // setsNoNewPrivileges reports whether the launch image sets no-new-privileges on a process with these
-// settings. A process without any of them keeps the capabilities of user 0, and an exec of it still
-// enters the SELinux domain or takes the file capabilities that its policy and its file name.
-func setsNoNewPrivileges(identity userAndGroup, capabilities *[]string, appliedConfinement confinement, joinsPrivateNetworkNamespace bool) bool {
-	return identity.UserNumber != nil || capabilities != nil || appliedConfinement != (confinement{}) || joinsPrivateNetworkNamespace
+// settings. An exec of a process without any of them still enters the SELinux domain that its policy names,
+// which holds for an outside_domains service, whatever capabilities it lists.
+func setsNoNewPrivileges(identity userAndGroup, capabilities *[]string, appliedConfinement confinement, joinsPrivateNetworkNamespace, outsideDomains bool) bool {
+	return identity.UserNumber != nil || capabilities != nil && !outsideDomains || appliedConfinement != (confinement{}) || joinsPrivateNetworkNamespace
 }
 
 // launchSettings is what the init passes to its launch image: the cgroup to enter, the user and group numbers and
@@ -728,8 +726,8 @@ func (settings configuration) refusal() error {
 		if (configuredService.UserNumber != nil || configuredService.GroupNumber != nil) && !configuredService.userAndGroup.named() {
 			return fmt.Errorf("%s: a service names a user_number and a group_number greater than 0 together", configuredService.Name)
 		}
-		if configuredService.OutsideDomains && (configuredService.userAndGroup != (userAndGroup{}) || configuredService.Capabilities != nil || configuredService.confinement != (confinement{}) || configuredService.PrivateNetworkNamespace != nil) {
-			return fmt.Errorf("%s: outside_domains is for a service of user 0 without user and group numbers, capabilities, confinement settings, and private_network_namespace", configuredService.Name)
+		if configuredService.OutsideDomains && (configuredService.userAndGroup != (userAndGroup{}) || configuredService.confinement != (confinement{}) || configuredService.PrivateNetworkNamespace != nil) {
+			return fmt.Errorf("%s: outside_domains is for a service of user 0 without user and group numbers, confinement settings, and private_network_namespace", configuredService.Name)
 		}
 		for _, directory := range configuredService.OwnedDirectories {
 			if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory || directory == "/" {
@@ -1151,16 +1149,20 @@ func launch(settings launchSettings, command []string) error {
 			return fmt.Errorf("the minimal root: %w", err)
 		}
 	}
-	// The groups of the process that started the init would otherwise reach each service and helper. A launch image
-	// of a user other than 0 comes from no init, and it has no privilege to change its groups.
-	if groups, err := syscall.Getgroups(); os.Geteuid() == 0 && (err != nil || len(groups) > 0) {
+	// The init runs as user 0. A launch image of another user comes from no init, and it has no privilege to
+	// change its groups and capabilities.
+	privileged := os.Geteuid() == 0
+	capabilityBits := listedCapabilities(settings.Capabilities)
+	// The groups of the process that started the init would otherwise reach each service and helper.
+	if groups, err := syscall.Getgroups(); privileged && (err != nil || len(groups) > 0) {
 		if err := syscall.Setgroups(nil); err != nil {
 			return fmt.Errorf("setgroups: %w", err)
 		}
 	}
-	// The user and group numbers and capabilities follow setns, which takes CAP_SYS_ADMIN, and precede the filter, which the
-	// service keeps.
-	if capabilityBits, limits := limitsCapabilities(settings.userAndGroup, settings.Capabilities); limits {
+	takeCapabilities := func() error {
+		if !privileged && settings.UserNumber == nil && settings.Capabilities == nil {
+			return nil
+		}
 		// The prctl call is PR_CAPBSET_DROP, which takes CAP_SETPCAP, so the bounding set goes before the
 		// user and group numbers. It fails with EINVAL past the kernel's last capability.
 		for capability := uintptr(0); ; capability++ {
@@ -1202,85 +1204,90 @@ func launch(settings launchSettings, command []string) error {
 				}
 			}
 		}
+		return nil
 	}
-	// PR_SET_NO_NEW_PRIVS lets a thread without CAP_SYS_ADMIN restrict itself with Landlock and seccomp.
-	if setsNoNewPrivileges(settings.userAndGroup, settings.Capabilities, settings.confinement, settings.NetworkNamespaceDescriptor != nil) {
+	// Without no-new-privileges, Landlock and seccomp take CAP_SYS_ADMIN, so the capabilities then go after them.
+	// PR_SET_NO_NEW_PRIVS lets a thread without it restrict itself.
+	noNewPrivileges := !privileged || setsNoNewPrivileges(settings.userAndGroup, settings.Capabilities, settings.confinement, settings.NetworkNamespaceDescriptor != nil, settings.OutsideDomains)
+	if noNewPrivileges {
+		if err := takeCapabilities(); err != nil {
+			return err
+		}
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 {
 			return errno
 		}
 	}
-	// A service outside every domain has no port, path, or system call list left to apply.
-	if settings.OutsideDomains {
-		return syscall.Exec(command[0], command, os.Environ())
-	}
-	// The ruleset's three words are the handled filesystem accesses, the handled network accesses, and
-	// the scopes. Scope 1 is LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET and scope 2 is LANDLOCK_SCOPE_SIGNAL, so
-	// the process connects to abstract sockets and sends signals inside its own domain alone.
-	handled := [3]uint64{1: handledPortAccesses, 2: 1 | 2}
-	restrictsFiles := settings.opensCommandAlone || settings.listsPaths()
-	if restrictsFiles {
-		// The 16 filesystem accesses of Landlock's version 6 are the bits from LANDLOCK_ACCESS_FS_EXECUTE on.
-		handled[0] = 1<<16 - 1
-	}
-	// The three calls are landlock_create_ruleset, landlock_add_rule with LANDLOCK_RULE_NET_PORT, and
-	// landlock_restrict_self, whose numbers every architecture shares.
-	ruleset, _, errno := syscall.Syscall(444, uintptr(unsafe.Pointer(&handled)), unsafe.Sizeof(handled), 0)
-	if errno != 0 {
-		return fmt.Errorf("landlock_create_ruleset: %w", errno)
-	}
-	// permit adds a landlock_path_beneath_attr rule, which holds the accesses in 8 bytes and a descriptor in 4.
-	// Its type is LANDLOCK_RULE_PATH_BENEATH, and a rule on a file takes the accesses of a file alone.
-	permit := func(path string, access uint64) error {
-		// The flag 0x200000 is O_PATH, which opens a file that the process may execute and may not read.
-		file, err := syscall.Open(path, 0x200000|syscall.O_CLOEXEC, 0)
-		if err != nil {
-			return fmt.Errorf("%s: %w", path, err)
+	// A service outside every domain has no port or path list to apply.
+	if !settings.OutsideDomains {
+		// The ruleset's three words are the handled filesystem accesses, the handled network accesses, and
+		// the scopes. Scope 1 is LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET and scope 2 is LANDLOCK_SCOPE_SIGNAL, so
+		// the process connects to abstract sockets and sends signals inside its own domain alone.
+		handled := [3]uint64{1: handledPortAccesses, 2: 1 | 2}
+		restrictsFiles := settings.opensCommandAlone || settings.listsPaths()
+		if restrictsFiles {
+			// The 16 filesystem accesses of Landlock's version 6 are the bits from LANDLOCK_ACCESS_FS_EXECUTE on.
+			handled[0] = 1<<16 - 1
 		}
-		var status syscall.Stat_t
-		if err := syscall.Fstat(file, &status); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
+		// The three calls are landlock_create_ruleset, landlock_add_rule with LANDLOCK_RULE_NET_PORT, and
+		// landlock_restrict_self, whose numbers every architecture shares.
+		ruleset, _, errno := syscall.Syscall(444, uintptr(unsafe.Pointer(&handled)), unsafe.Sizeof(handled), 0)
+		if errno != 0 {
+			return fmt.Errorf("landlock_create_ruleset: %w", errno)
 		}
-		if status.Mode&syscall.S_IFMT != syscall.S_IFDIR {
-			access &= 1 | 2 | 4 | 16384 | 32768
+		// permit adds a landlock_path_beneath_attr rule, which holds the accesses in 8 bytes and a descriptor in 4.
+		// Its type is LANDLOCK_RULE_PATH_BENEATH, and a rule on a file takes the accesses of a file alone.
+		permit := func(path string, access uint64) error {
+			// The flag 0x200000 is O_PATH, which opens a file that the process may execute and may not read.
+			file, err := syscall.Open(path, 0x200000|syscall.O_CLOEXEC, 0)
+			if err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			var status syscall.Stat_t
+			if err := syscall.Fstat(file, &status); err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			if status.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+				access &= 1 | 2 | 4 | 16384 | 32768
+			}
+			var rule [12]byte
+			binary.NativeEndian.PutUint64(rule[:], access)
+			binary.NativeEndian.PutUint32(rule[8:], uint32(file))
+			if _, _, errno := syscall.Syscall6(445, ruleset, 1, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
+				return fmt.Errorf("%s: landlock_add_rule: %w", path, errno)
+			}
+			return nil
 		}
-		var rule [12]byte
-		binary.NativeEndian.PutUint64(rule[:], access)
-		binary.NativeEndian.PutUint32(rule[8:], uint32(file))
-		if _, _, errno := syscall.Syscall6(445, ruleset, 1, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
-			return fmt.Errorf("%s: landlock_add_rule: %w", path, errno)
+		if restrictsFiles {
+			if err := permit(command[0], 1|4); err != nil {
+				return err
+			}
 		}
-		return nil
-	}
-	if restrictsFiles {
-		if err := permit(command[0], 1|4); err != nil {
-			return err
-		}
-	}
-	// Each list's accesses are LANDLOCK_ACCESS_FS bits: EXECUTE 1, WRITE_FILE 2, READ_FILE 4, READ_DIR 8, REMOVE_DIR
-	// 16, REMOVE_FILE 32, MAKE_DIR 128, MAKE_REG 256, MAKE_SOCK 512, MAKE_FIFO 1024, MAKE_SYM 4096, REFER 8192, TRUNCATE 16384.
-	for _, list := range []struct {
-		paths  *[]string
-		access uint64
-	}{
-		{settings.ReadPaths, 4 | 8},
-		{settings.WritePaths, 2 | 4 | 8 | 16 | 32 | 128 | 256 | 512 | 1024 | 4096 | 8192 | 16384},
-		{settings.ExecutePaths, 1 | 4},
-	} {
-		if list.paths != nil {
-			for _, path := range *list.paths {
-				if err := permit(path, list.access); err != nil {
-					return err
+		// Each list's accesses are LANDLOCK_ACCESS_FS bits: EXECUTE 1, WRITE_FILE 2, READ_FILE 4, READ_DIR 8, REMOVE_DIR
+		// 16, REMOVE_FILE 32, MAKE_DIR 128, MAKE_REG 256, MAKE_SOCK 512, MAKE_FIFO 1024, MAKE_SYM 4096, REFER 8192, TRUNCATE 16384.
+		for _, list := range []struct {
+			paths  *[]string
+			access uint64
+		}{
+			{settings.ReadPaths, 4 | 8},
+			{settings.WritePaths, 2 | 4 | 8 | 16 | 32 | 128 | 256 | 512 | 1024 | 4096 | 8192 | 16384},
+			{settings.ExecutePaths, 1 | 4},
+		} {
+			if list.paths != nil {
+				for _, path := range *list.paths {
+					if err := permit(path, list.access); err != nil {
+						return err
+					}
 				}
 			}
 		}
-	}
-	for _, rule := range rules {
-		if _, _, errno := syscall.Syscall6(445, ruleset, 2, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
-			return fmt.Errorf("landlock_add_rule: %w", errno)
+		for _, rule := range rules {
+			if _, _, errno := syscall.Syscall6(445, ruleset, 2, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
+				return fmt.Errorf("landlock_add_rule: %w", errno)
+			}
 		}
-	}
-	if _, _, errno := syscall.Syscall(446, ruleset, 0, 0); errno != 0 {
-		return fmt.Errorf("landlock_restrict_self: %w", errno)
+		if _, _, errno := syscall.Syscall(446, ruleset, 0, 0); errno != 0 {
+			return fmt.Errorf("landlock_restrict_self: %w", errno)
+		}
 	}
 	if settings.installsFilter() {
 		callNumbers, known := systemCallNumbers[runtime.GOARCH]
@@ -1291,6 +1298,11 @@ func launch(settings launchSettings, command []string) error {
 		// The prctl call is PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
 			return errno
+		}
+	}
+	if !noNewPrivileges {
+		if err := takeCapabilities(); err != nil {
+			return err
 		}
 	}
 	return syscall.Exec(command[0], command, os.Environ())
@@ -1316,7 +1328,7 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 		if !ownCommand && syscall.Stat(process+"/exe", &running) == nil && running.Dev == own.Dev && running.Ino == own.Ino {
 			return errNeverExecuted
 		}
-		if setsNoNewPrivileges(configuredService.userAndGroup, configuredService.Capabilities, configuredService.confinement, networkNamespace != nil) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
+		if setsNoNewPrivileges(configuredService.userAndGroup, configuredService.Capabilities, configuredService.confinement, networkNamespace != nil, configuredService.OutsideDomains) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
 			return fmt.Errorf("%s runs without no-new-privileges", configuredService.Name)
 		}
 		if configuredService.installsFilter() && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
@@ -1330,14 +1342,13 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 				}
 			}
 		}
-		if capabilityBits, limits := limitsCapabilities(configuredService.userAndGroup, configuredService.Capabilities); limits {
-			// A service can give up listed capabilities itself, so each set holds no capability outside the list.
-			for _, set := range []string{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"} {
-				_, rest, _ := strings.Cut(string(status), "\n"+set+":\t")
-				line, _, _ := strings.Cut(rest, "\n")
-				if capabilitySetBits, err := strconv.ParseUint(line, 16, 64); err != nil || capabilitySetBits&^capabilityBits != 0 {
-					return fmt.Errorf("%s runs with capabilities outside its list in %s", configuredService.Name, set)
-				}
+		// A service can give up listed capabilities itself, so each set holds no capability outside the list.
+		capabilityBits := listedCapabilities(configuredService.Capabilities)
+		for _, set := range []string{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"} {
+			_, rest, _ := strings.Cut(string(status), "\n"+set+":\t")
+			line, _, _ := strings.Cut(rest, "\n")
+			if capabilitySetBits, err := strconv.ParseUint(line, 16, 64); err != nil || capabilitySetBits&^capabilityBits != 0 {
+				return fmt.Errorf("%s runs with capabilities outside its list in %s", configuredService.Name, set)
 			}
 		}
 		_, rest, _ := strings.Cut(string(status), "\nGroups:")

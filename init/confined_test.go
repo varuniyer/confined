@@ -360,15 +360,15 @@ func TestLaunchEmptiesTheSupplementaryGroups(t *testing.T) {
 	}
 }
 
-func TestLaunchWithoutUserAndGroupNumbersKeepsTheBoundingSet(t *testing.T) {
-	own, err := os.ReadFile("/proc/self/status")
-	if err != nil {
-		t.Fatal(err)
+func TestLaunchOfUser0WithoutACapabilityListEmptiesEveryCapabilitySet(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("dropping capabilities takes user 0")
 	}
-	line := regexp.MustCompile(`\nCapBnd:\t[0-9a-f]+\n`)
-	// With the filter, the launch image sets no-new-privileges, under which a user other than 0 makes its Landlock domain.
-	if launched, ownLine := line.FindString(launchedStatus(t, `{"allowed_system_calls": [`+everySystemCall+`]}`)), line.FindString(string(own)); launched != ownLine {
-		t.Errorf("a launch without user and group numbers runs with %q and the test with %q", launched, ownLine)
+	status := launchedStatus(t, `{}`)
+	for _, line := range []string{"CapPrm:\t0000000000000000", "CapEff:\t0000000000000000", "CapBnd:\t0000000000000000", "NoNewPrivs:\t0"} {
+		if !strings.Contains(status, "\n"+line+"\n") {
+			t.Errorf("the status of a launch of user 0 lacks the line %q", line)
+		}
 	}
 }
 
@@ -859,13 +859,13 @@ func TestLaunchedProcessSignalsAndReachesAbstractSocketsInItsOwnDomainAlone(t *t
 		t.Fatal(err)
 	}
 	defer outside.Close()
-	// The service without a setting runs as user 0 with every capability, and the kernel still refuses
+	// The service without a setting runs as user 0 in a domain, and the kernel still refuses
 	// it. The last service names its program without a slash.
 	directory := performAsPID1(t, os.Args[0], `{"services": [
 		{"name": "other", "command": `+testCommandList("record-process-number-and-sleep")+`},
 		{"name": "filtered", "wait": true, "command": ["`+os.Args[0]+`", "signals-and-abstract-sockets", "filtered", "`+suffix+`"], "allowed_system_calls": [`+everySystemCall+`]},
 		{"name": "without-a-setting", "wait": true, "command": ["`+os.Args[0]+`", "signals-and-abstract-sockets", "without-a-setting", "`+suffix+`"]},
-		{"name": "outside", "wait": true, "command": ["readlink", "/proc/1/ns/mnt"], "outside_domains": true},
+		{"name": "outside", "wait": true, "command": ["readlink", "/proc/1/ns/mnt"], "outside_domains": true, "capabilities": ["CAP_SYS_PTRACE"]},
 		{"name": "last", "wait": true, "command": ["touch", "done"]}]}`)
 	for service, noNewPrivileges := range map[string]string{"filtered": "1", "without-a-setting": "0"} {
 		expected := "a signal to its child: <nil>\na signal to PID 1: operation not permitted\na signal to another service: operation not permitted\na connection to its own abstract socket: <nil>\n" +
