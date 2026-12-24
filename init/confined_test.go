@@ -519,9 +519,8 @@ func nextStarts(t *testing.T, directory, name string) []string {
 
 func TestInitDoublesThePauseOfARestartServiceUntilARunLastsTheLongestPause(t *testing.T) {
 	// The first four runs end at once, the fifth lasts longer than the longest pause, and the sixth ends the test.
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "echo 1 4 > restart-pauses"]}, {"execute_again": true}],
-		"services": [{"name": "first", "restart": true, "command": ["/bin/sh", "-c",
-		"date +%s >> runs; case $(wc -l < runs) in 5) sleep 4.5;; 6) touch done; sleep 60;; esac; exit 1"]}]}`)
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("write", "restart-pauses", "1 4\n")+`}, {"execute_again": true}],
+		"services": [{"name": "first", "restart": true, "command": `+testCommandList("record-run")+`}]}`)
 	if pauses := strings.Join(nextStarts(t, directory, "first"), ""); pauses != strings.Repeat("confined: first: the next start follows in 2 seconds\n", 1)+strings.Repeat("confined: first: the next start follows in 4 seconds\n", 2) {
 		t.Errorf("the init logged the pauses %q", pauses)
 	}
@@ -553,8 +552,8 @@ func TestInitDoublesThePauseOfAHelperThatKeepsFailing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	directory := performAsPID1(t, binary, `{"steps": [{"run_command": ["/bin/sh", "-c", "echo 1 4 > restart-pauses"]}, {"execute_again": true}],
-		"services": [{"name": "first", "command": ["/bin/sh", "-c", "sleep 8; touch done"],
+	directory := performAsPID1(t, binary, `{"steps": [{"run_command": `+testCommandList("write", "restart-pauses", "1 4\n")+`}, {"execute_again": true}],
+		"services": [{"name": "first", "command": `+testCommandList("sleep-and-touch", "8", "done")+`,
 		"limited_listen": [{"address": "127.0.0.1:48215", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_number": 2001, "group_number": 2001, "allowed_system_calls": [`+everySystemCall+`]}]}]}`)
 	if pauses := nextStarts(t, directory, "first-limiter"); len(pauses) != 3 || !strings.Contains(pauses[0], " 2 ") || !strings.Contains(pauses[1], " 4 ") || !strings.Contains(pauses[2], " 4 ") {
 		logged, _ := os.ReadFile(directory + "/logged")
@@ -657,11 +656,10 @@ func TestInitOnOneProcessorWaitsForEveryChildAndLogsWhileAFrozenCgroupHoldsALaun
 
 func TestInitFailsAStartWhoseOwnedDirectoryIsASymbolicLink(t *testing.T) {
 	// The first service plants the link in a directory that every user writes, the second names the link, and the third reads the directory that the link names.
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c",
-		"rm -rf /tmp/confined-test-owned && mkdir -p -m 700 /tmp/confined-test-owned/link-target && mkdir -m 777 /tmp/confined-test-owned/open && chmod 711 /tmp/confined-test-owned"]}], "services": [
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("make-owned-directories")+`}], "services": [
 		{"name": "first", "command": ["`+os.Args[0]+`", "print-end", "/bin/ln", "-s", "/tmp/confined-test-owned/link-target", "/tmp/confined-test-owned/open/link"], "user_number": 1001, "group_number": 1001, "wait": true},
 		{"name": "second", "command": ["/bin/true"], "user_number": 1002, "group_number": 1002, "owned_directories": ["/tmp/confined-test-owned/open/link"]},
-		{"name": "third", "command": ["/bin/sh", "-c", "stat -c %u:%a /tmp/confined-test-owned/link-target > link-target; rm -rf /tmp/confined-test-owned; touch done"], "wait": true}]}`)
+		{"name": "third", "command": `+testCommandList("record-link-target")+`, "wait": true}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil {
 		t.Fatal(err)
@@ -676,9 +674,9 @@ func TestInitFailsAStartWhoseOwnedDirectoryIsASymbolicLink(t *testing.T) {
 
 func TestInitCutsALongLineReplacesControlCharactersAndDropsExcessLines(t *testing.T) {
 	directory := performAsPID1(t, os.Args[0], `{"services": [
-		{"name": "long", "wait": true, "command": ["/bin/sh", "-c", "printf '%070000d\\n' 0; echo after the long line > after"]},
-		{"name": "forging", "wait": true, "command": ["/bin/sh", "-c", "printf 'a\\rconfined: failed: forged\\033[2J\\n'"]},
-		{"name": "excess", "wait": true, "command": ["/bin/sh", "-c", "seq 1 1000"]},
+		{"name": "long", "wait": true, "command": `+testCommandList("print-long-line")+`},
+		{"name": "forging", "wait": true, "command": `+testCommandList("print-forged-line")+`},
+		{"name": "excess", "wait": true, "command": ["/usr/bin/seq", "1", "1000"]},
 		{"name": "last", "wait": true, "command": ["/bin/touch", "done"]}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil {
@@ -898,9 +896,8 @@ func TestEachServiceAndHelperRunsInAnInterprocessCommunicationNamespaceOfItsOwn(
 
 func TestInitWritesTheKernelSettingsBeforeTheFirstCommandAndLocksModulesAfterTheLast(t *testing.T) {
 	// The step reads the core pattern that the init wrote and leaves a pattern that names a command.
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c",
-		"cat /proc/sys/user/max_user_namespaces > at-step; cat /proc/sys/kernel/modules_disabled > modules-at-step; cat /proc/sys/kernel/core_pattern > core-pattern-at-step; echo '|/bin/false' > /proc/sys/kernel/core_pattern"]}], "services": [
-		{"name": "first", "wait": true, "command": ["/bin/sh", "-c", "cat /proc/sys/kernel/modules_disabled > modules-at-service; cat /proc/sys/kernel/core_pattern > core-pattern-at-service; touch done"]}]}`)
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("record-settings-and-replace-core-pattern")+`}], "services": [
+		{"name": "first", "wait": true, "command": `+testCommandList("record-settings-at-service")+`}]}`)
 	for file, expected := range map[string]string{
 		"at-step": "0", "modules-at-step": "", "modules-at-service": "1", "core-pattern-at-step": "core", "core-pattern-at-service": "core",
 		"sys/fs/protected_symlinks": "1", "sys/fs/protected_hardlinks": "1", "sys/fs/protected_fifos": "2", "sys/fs/protected_regular": "2", "sys/fs/suid_dumpable": "0",

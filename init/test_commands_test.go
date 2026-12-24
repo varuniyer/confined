@@ -238,6 +238,18 @@ func init() {
 			}
 			touch("ran")
 		},
+		// The fifth run outlasts the longest pause and the sixth ends the test.
+		"record-run": func([]string) {
+			testCommands["append"]([]string{"runs", strconv.FormatInt(time.Now().Unix(), 10) + "\n"})
+			switch strings.Count(string(read("runs")), "\n") {
+			case 5:
+				time.Sleep(4500 * time.Millisecond)
+			case 6:
+				touch("done")
+				time.Sleep(time.Minute)
+			}
+			os.Exit(1)
+		},
 		"write-pauses-and-record-limiters": func([]string) {
 			write("restart-pauses", "1 4\n")
 			runAfterFile("started", "record-limiters")
@@ -293,6 +305,25 @@ func init() {
 			write("left", left)
 			touch("done")
 		},
+		"make-owned-directories": func([]string) {
+			must(os.RemoveAll("/tmp/confined-test-owned"))
+			must(os.MkdirAll("/tmp/confined-test-owned/link-target", 0o700))
+			must(os.Mkdir("/tmp/confined-test-owned/open", 0o777))
+			must(os.Chmod("/tmp/confined-test-owned/open", 0o777))
+			must(os.Chmod("/tmp/confined-test-owned", 0o711))
+		},
+		"record-link-target": func([]string) {
+			var status syscall.Stat_t
+			must(syscall.Stat("/tmp/confined-test-owned/link-target", &status))
+			write("link-target", fmt.Sprintf("%d:%o\n", status.Uid, status.Mode&0o7777))
+			must(os.RemoveAll("/tmp/confined-test-owned"))
+			touch("done")
+		},
+		"print-long-line": func([]string) {
+			fmt.Println(strings.Repeat("0", 70000))
+			write("after", "after the long line\n")
+		},
+		"print-forged-line":      func([]string) { fmt.Print("a\rconfined: failed: forged\x1b[2J\n") },
 		"start-recording-cgroup": func([]string) { runAfterFile("read", "copy", "init", "/proc/1/cgroup") },
 		"record-limits-and-sleep": func([]string) {
 			testCommands["copy"]([]string{"service", "/sys/fs/cgroup/limited/memory.max", "/sys/fs/cgroup/limited/memory.swap.max", "/sys/fs/cgroup/limited/pids.max"})
@@ -415,6 +446,17 @@ func init() {
 			for _, process := range strings.Fields(string(read("/sys/fs/cgroup/first-limiter-0/cgroup.procs"))) {
 				testCommands["read-link"]([]string{"/proc/" + process + "/ns/ipc", "helper"})
 			}
+		},
+		"record-settings-and-replace-core-pattern": func([]string) {
+			for source, copied := range map[string]string{"/proc/sys/user/max_user_namespaces": "at-step", "/proc/sys/kernel/modules_disabled": "modules-at-step", "/proc/sys/kernel/core_pattern": "core-pattern-at-step"} {
+				write(copied, string(read(source)))
+			}
+			write("/proc/sys/kernel/core_pattern", "|/bin/false\n")
+		},
+		"record-settings-at-service": func([]string) {
+			write("modules-at-service", string(read("/proc/sys/kernel/modules_disabled")))
+			write("core-pattern-at-service", string(read("/proc/sys/kernel/core_pattern")))
+			touch("done")
 		},
 		"await-subreaper-line": func([]string) {
 			await(func() bool { return strings.Contains(string(read("logged")), "place") })
