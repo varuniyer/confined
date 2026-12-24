@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"strings"
 	"syscall"
 	"time"
@@ -118,14 +117,6 @@ func exchange(socket int, to *syscall.SockaddrLinklayer, sent, answer byte, hard
 	return lease{}, fmt.Errorf("no answer to DHCP message type %d", sent)
 }
 
-func runIPCommand(arguments ...string) error {
-	output, err := exec.Command("/usr/sbin/ip", arguments...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("ip %s: %s", strings.Join(arguments, " "), strings.TrimSpace(string(output)))
-	}
-	return nil
-}
-
 func run(name string) error {
 	var device *net.Interface
 	interfaces, err := net.Interfaces()
@@ -137,7 +128,7 @@ func run(name string) error {
 	if err != nil || device == nil {
 		return fmt.Errorf("no Ethernet interface %q: %v", name, err)
 	}
-	if err := runIPCommand("link", "set", device.Name, "up"); err != nil {
+	if err := linkUp(device.Name); err != nil {
 		return err
 	}
 	// A packet socket sends from an interface without an address and receives the answer that the server
@@ -167,16 +158,16 @@ func run(name string) error {
 		}
 		prefix, _ := net.IPMask(mask).Size()
 		duration := binary.BigEndian.Uint32(seconds)
-		if err := runIPCommand("address", "replace", fmt.Sprintf("%s/%d", acknowledgedLease.address, prefix), "dev", device.Name, "valid_lft", fmt.Sprint(duration), "preferred_lft", fmt.Sprint(duration)); err != nil {
+		if err := replaceAddress(device.Index, acknowledgedLease.address, prefix, duration); err != nil {
 			return err
 		}
 		if maximumTransmissionUnit := acknowledgedLease.options[optionMaximumTransmissionUnit]; len(maximumTransmissionUnit) == 2 {
-			if err := runIPCommand("link", "set", device.Name, "mtu", fmt.Sprint(binary.BigEndian.Uint16(maximumTransmissionUnit))); err != nil {
+			if err := setMaximumTransmissionUnit(device.Name, binary.BigEndian.Uint16(maximumTransmissionUnit)); err != nil {
 				return err
 			}
 		}
 		if router := acknowledgedLease.options[optionRouter]; len(router) >= 4 {
-			if err := runIPCommand("route", "replace", "default", "via", net.IP(router[:4]).String(), "dev", device.Name); err != nil {
+			if err := replaceDefaultRoute(device.Index, net.IP(router[:4])); err != nil {
 				return err
 			}
 		}
