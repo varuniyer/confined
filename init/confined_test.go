@@ -29,9 +29,13 @@ var everySystemCall = func() string {
 	return callList
 }()
 
-// The test binary becomes the init as PID 1, where the shell of performAsPID1 executes it, and as the
-// launch image.
+// The test binary becomes the init as PID 1, where the test command that performAsPID1 starts executes it, as the
+// launch image, and as each test command that a configuration names.
 func TestMain(testSuite *testing.M) {
+	if len(os.Args) > 2 && os.Args[1] == "test-command" {
+		testCommands[os.Args[2]](os.Args[3:])
+		os.Exit(0)
+	}
 	// The test binary under this name stands in the subreaper's place and logs what the subreaper could reach.
 	if filepath.Base(os.Args[0]) == "subreaper" {
 		_, errOpen := os.Open("/etc/confined.json")
@@ -185,7 +189,7 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 	if err := os.WriteFile(directory+"/confined.json", []byte(configuration), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	shellCommand := exec.Command("/bin/sh", append([]string{"-c", `umask 0 && mount -t tmpfs tmpfs /etc && cp confined.json /etc/confined.json && mount -t proc proc /proc && mount --bind sys /proc/sys && touch /etc/null && mount --bind /dev/null /etc/null && mount -t tmpfs tmpfs /dev && touch /dev/null && mount --bind /etc/null /dev/null && exec env GODEBUG=gctrace=1 CONFINED_STEP=1 LD_PRELOAD=/hostile.so PATH=/hostile "$0" "$@"`, binary}, arguments...)...)
+	initCommand := exec.Command(os.Args[0], append([]string{"test-command", "set-up-machine", binary}, arguments...)...)
 	// The init writes its kernel settings into files of the test, so the testing machine keeps its own.
 	for _, setting := range append([]kernelSetting{{name: "kernel.modules_disabled"}}, kernelSettings...) {
 		file := directory + "/sys/" + strings.ReplaceAll(setting.name, ".", "/")
@@ -196,13 +200,13 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 			t.Fatal(err)
 		}
 	}
-	shellCommand.Dir = directory
-	// The /dev of the shell holds null alone, so the init logs to its standard error.
+	initCommand.Dir = directory
+	// The /dev of the init's namespace holds null alone, so the init logs to its standard error.
 	logged, err := os.Create(directory + "/logged")
 	if err != nil {
 		t.Fatal(err)
 	}
-	shellCommand.Stderr = logged
+	initCommand.Stderr = logged
 	// The user namespace maps every number of the test's own to itself. The init holds each capability inside
 	// it alone, so an init that fails leaves the root filesystem writable and the machine running.
 	ownIdentifierRanges, err := os.ReadFile("/proc/self/uid_map")
@@ -215,14 +219,14 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 		fmt.Sscan(extent, &first, &outside, &count)
 		everyIdentifierRange = append(everyIdentifierRange, syscall.SysProcIDMap{ContainerID: first, HostID: first, Size: count})
 	}
-	shellCommand.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWUSER, Unshareflags: syscall.CLONE_NEWNS,
+	initCommand.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWUSER, Unshareflags: syscall.CLONE_NEWNS,
 		UidMappings: everyIdentifierRange, GidMappings: everyIdentifierRange, GidMappingsEnableSetgroups: true}
-	if err := shellCommand.Start(); err != nil {
+	if err := initCommand.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		shellCommand.Process.Kill()
-		shellCommand.Wait()
+		initCommand.Process.Kill()
+		initCommand.Wait()
 	})
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if _, err := os.Stat(directory + "/done"); err == nil {
@@ -233,13 +237,6 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 			t.Fatalf("the init made no done file and logged %q", output)
 		}
 	}
-}
-
-// backgroundCommandsAfterFile returns the text of a shell command that a run_command step ends with. The shell that it leaves
-// runs outside every service's Landlock domain, so it reads the files under /proc of each process. It
-// runs the commands once the file exists and then makes done.
-func backgroundCommandsAfterFile(file, commands string) string {
-	return "(until [ -e " + file + " ]; do sleep 0.01; done; " + commands + "; touch done) > background-output 2>&1 &"
 }
 
 func TestStepInheritsUmask022(t *testing.T) {
@@ -255,7 +252,7 @@ func TestStepInheritsUmask022(t *testing.T) {
 
 // The argument is a word that a kernel command line can pass to PID 1.
 func TestPID1IgnoresAnArgumentAndContinuesAfterAnExecuteAgainStep(t *testing.T) {
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "echo performed >> first-step"]}, {"execute_again": true}, {"run_command": ["/bin/touch", "done"]}]}`, "no_timer_check")
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("append", "first-step", "performed\n")+`}, {"execute_again": true}, {"run_command": ["/bin/touch", "done"]}]}`, "no_timer_check")
 	performed, err := os.ReadFile(directory + "/first-step")
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +292,7 @@ func TestInitContinuesAfterAnExecuteAgainStepThroughASecureExec(t *testing.T) {
 		t.Fatal(err)
 	}
 	directory := performAsPID1(t, binary, `{"steps": [{"run_command": ["/bin/chmod", "2755", "`+binary+`"]}, {"execute_again": true}, {"execute_again": true},
-		{"run_command": ["/bin/sh", "-c", "grep ^Gid: /proc/1/status > group; cat /proc/1/environ > environment; touch done"]}]}`)
+		{"run_command": `+testCommandList("record-group-and-environment")+`}]}`)
 	for file, expected := range map[string]string{"group": "Gid:\t0\t1\t1\t1\n", "environment": pathAssignment + "\x00"} {
 		if content, err := os.ReadFile(directory + "/" + file); err != nil || string(content) != expected {
 			t.Errorf("PID 1 after two secure execs read the %s %q %v", file, content, err)
@@ -305,7 +302,7 @@ func TestInitContinuesAfterAnExecuteAgainStepThroughASecureExec(t *testing.T) {
 
 // The sleep holds the first step's output open for longer than performAsPID1 waits.
 func TestInitGoesOnAfterAStepWhoseChildHoldsItsOutput(t *testing.T) {
-	performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "sleep 300 &"]}, {"run_command": ["/bin/touch", "done"]}]}`)
+	performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("leave-sleep")+`}, {"run_command": ["/bin/touch", "done"]}]}`)
 }
 
 // Each process writes the environment that it started with, or that another process started with.
@@ -317,9 +314,8 @@ func TestEveryProcessStartsWithTheStatedEnvironment(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(own) + "/subreaper"); err != nil {
 		t.Skip("the subreaper and the connection limiter lie beside the test binary only after go build -o")
 	}
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "cat /proc/$$/environ > step; `+backgroundCommandsAfterFile("service",
-		"until grep -qx subreaper /proc/1/comm; do sleep 0.01; done; cat /proc/1/environ > subreaper; for process in /proc/[0-9]*; do if grep -qx connection-limi $process/comm; then cat $process/environ > helper; fi; done")+`"]}],
-		"services": [{"name": "confined-test", "command": ["/bin/sh", "-c", "cat /proc/$$/environ > service; sleep 60"],
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("record-environment-and-start-recording")+`}],
+		"services": [{"name": "confined-test", "command": `+testCommandList("record-environment-and-sleep")+`,
 		"environment": ["OF_THE_SERVICE=1"], "limited_listen": [{"address": "127.0.0.1:48211", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1,
 			"user_number": 2001, "group_number": 2001, "allowed_system_calls": [`+everySystemCall+`]}]}], "drop_privileges": {"user_number": 990, "group_number": 990}}`)
 	for process, expected := range map[string]string{"step": pathAssignment + "\x00", "service": pathAssignment + "\x00OF_THE_SERVICE=1\x00", "helper": pathAssignment + "\x00", "subreaper": pathAssignment + "\x00"} {
@@ -382,8 +378,8 @@ func TestInitLogsTheFailedFirstStartOfAServiceWithoutWait(t *testing.T) {
 }
 
 func TestInitKeepsNoDescriptorOfAChildThatEnded(t *testing.T) {
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "`+backgroundCommandsAfterFile("ran-twice", "ls -l /proc/1/fd > descriptors")+`"]}],
-		"services": [{"name": "first", "every_seconds": 1, "command": ["/bin/sh", "-c", "if [ -e ran ]; then touch ran-twice; fi; touch ran"]}]}`)
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("start-recording-descriptors")+`}],
+		"services": [{"name": "first", "every_seconds": 1, "command": `+testCommandList("touch-on-second-run")+`}]}`)
 	descriptors, err := os.ReadFile(directory + "/descriptors")
 	if err != nil {
 		t.Fatal(err)
@@ -437,7 +433,7 @@ func TestInitPassesItsUnixSocketsInListOrderToEveryStartOfAServiceThatMakesNoSoc
 	}
 	_, port, _ := net.SplitHostPort(free.Addr().String())
 	free.Close()
-	performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "echo 1 4 > restart-pauses"]}, {"execute_again": true}],
+	performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("write", "restart-pauses", "1 4\n")+`}, {"execute_again": true}],
 		"services": [{"name": "first", "command": ["`+os.Args[0]+`", "accept"], "restart": true, "allowed_sockets": [],
 			"listen": ["unix:`+first+`", "tcp:`+port+`", "unix:`+second+`"]},
 		{"name": "last", "command": ["/bin/touch", "done"]}]}`)
@@ -482,9 +478,8 @@ func TestInitEndsTheLimiterOfAnAttemptWhoseNextSocketFailed(t *testing.T) {
 	time.AfterFunc(3500*time.Millisecond, func() { occupiedListener.Close() })
 	limitedListenFragment := `"sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1, "group_number": 2001, "allowed_system_calls": [` + everySystemCall + `]`
 	// With these pauses, the init tries at its start and 1, 3, and 7 seconds later, when the address is free.
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "echo 1 4 > restart-pauses; `+backgroundCommandsAfterFile("started",
-		"for process in /proc/[0-9]*; do if grep -qx connection-limi $process/comm; then echo; fi; done > limiters; ls /sys/fs/cgroup | grep -c confined-test-limiter > cgroups; ls -l /proc/1/fd | grep -c socket: > sockets; ls -l /proc/1/fd | grep -c pipe: > pipes")+`"]}, {"execute_again": true}],
-		"services": [{"name": "confined-test", "every_seconds": 1, "command": ["/bin/sh", "-c", "touch started; sleep 60"],
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("write-pauses-and-record-limiters")+`}, {"execute_again": true}],
+		"services": [{"name": "confined-test", "every_seconds": 1, "command": `+testCommandList("touch-and-sleep", "started", "60")+`,
 		"limited_listen": [{"address": "`+free.Addr().String()+`", "user_number": 2001, `+limitedListenFragment+`}, {"address": "`+occupiedListener.Addr().String()+`", "user_number": 2002, `+limitedListenFragment+`}]}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil {
@@ -534,14 +529,14 @@ func TestInitDoublesThePauseOfARestartServiceUntilARunLastsTheLongestPause(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	var seconds []int
+	var runSeconds []int
 	for _, run := range strings.Fields(string(runs)) {
 		second, _ := strconv.Atoi(run)
-		seconds = append(seconds, second)
+		runSeconds = append(runSeconds, second)
 	}
 	// The pauses are 1, 2, 4, and 4 seconds, and the pause after the long run is 1 second again.
-	if len(seconds) != 6 || seconds[4]-seconds[0] < 10 || seconds[5]-seconds[4] > 6 {
-		t.Errorf("the runs began at the seconds %v", seconds)
+	if len(runSeconds) != 6 || runSeconds[4]-runSeconds[0] < 10 || runSeconds[5]-runSeconds[4] > 6 {
+		t.Errorf("the runs began at the seconds %v", runSeconds)
 	}
 }
 
@@ -594,7 +589,7 @@ func TestTheKernelRefusesWritableAndExecutableMemoryUnderTheInit(t *testing.T) {
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["`+os.Args[0]+`", "executable-memory", "step"]}], "services": [
 		{"name": "first", "wait": true, "command": ["`+os.Args[0]+`", "executable-memory", "first"]},
 		{"name": "second", "wait": true, "command": ["`+os.Args[0]+`", "executable-memory", "/tmp/confined-test-executable-memory"], "user_number": 1001, "group_number": 1001},
-		{"name": "third", "wait": true, "command": ["/bin/sh", "-c", "mv /tmp/confined-test-executable-memory second; touch done"]}]}`)
+		{"name": "third", "wait": true, "command": `+testCommandList("move-and-touch", "/tmp/confined-test-executable-memory", "second", "done")+`}]}`)
 	for _, file := range []string{"step", "first", "second"} {
 		answers, err := os.ReadFile(directory + "/" + file)
 		if expected := "a writable and executable mapping: permission denied\nexecute permission on a writable mapping: permission denied\nan executable mapping of a written memory file: <nil>\n"; err != nil || string(answers) != expected {
@@ -607,7 +602,7 @@ func TestLaunchImageReportsACommandThatFailedToExecuteUnderAnyFilter(t *testing.
 	// The number 1 names a call that the launch image leaves alone on both architectures.
 	directory := performAsPID1(t, os.Args[0], `{"services": [
 		{"name": "first", "command": ["/dev/null/first"], "allowed_system_calls": [1]},
-		{"name": "second", "command": ["/bin/sh", "-c", "sleep 1 && touch done"], "wait": true}]}`)
+		{"name": "second", "command": `+testCommandList("sleep-and-touch", "1", "done")+`, "wait": true}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil {
 		t.Fatal(err)
@@ -620,7 +615,7 @@ func TestLaunchImageReportsACommandThatFailedToExecuteUnderAnyFilter(t *testing.
 func TestInitKillsALaunchImageThatNeverExecutesItsCommand(t *testing.T) {
 	directory := performAsPID1(t, os.Args[0], `{"services": [
 		{"name": "first", "command": ["/bin/true", "launch-never-executes"]},
-		{"name": "second", "command": ["/bin/sh", "-c", "sleep 1; ls -d /sys/fs/cgroup/first > cgroup 2>/dev/null; touch done"], "wait": true}]}`)
+		{"name": "second", "command": `+testCommandList("record-cgroup-after-first")+`, "wait": true}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil {
 		t.Fatal(err)
@@ -635,10 +630,10 @@ func TestInitKillsALaunchImageThatNeverExecutesItsCommand(t *testing.T) {
 
 func TestInitOnOneProcessorWaitsForEveryChildAndLogsWhileAFrozenCgroupHoldsALaunchImage(t *testing.T) {
 	// The process that the step leaves thaws the cgroup after 15 seconds, so an init that waits for the thaw ends the test too.
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "mkdir /sys/fs/cgroup/confined-test-frozen && echo 1 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze && cat /proc/uptime > began; grep Cpus_allowed_list /proc/1/status > processors; (sleep 15; touch thawed; echo 0 > /sys/fs/cgroup/confined-test-frozen/cgroup.freeze) > thaw 2>&1 &"]}],
-		"services": [{"name": "early", "command": ["/bin/sh", "-c", "sleep 1; echo a line of early"]},
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("freeze-cgroup")+`}],
+		"services": [{"name": "early", "command": `+testCommandList("sleep-and-print", "1", "a line of early")+`},
 		{"name": "confined-test-frozen", "command": ["/bin/true"]},
-		{"name": "last", "wait": true, "command": ["/bin/sh", "-c", "cat /proc/uptime > failed; for file in thawed /sys/fs/cgroup/confined-test-frozen; do [ -e $file ] && echo $file; done > left; touch done"]}]}`, "one-processor")
+		{"name": "last", "wait": true, "command": `+testCommandList("record-what-the-thaw-left")+`}]}`, "one-processor")
 	logged, err := os.ReadFile(directory + "/logged")
 	if lines := "confined: early: a line of early\nconfined: early: ended with status 0\nconfined: confined-test-frozen: the first start failed: the launch image never executed the command\n"; err != nil || !strings.HasPrefix(string(logged), lines) {
 		t.Errorf("the init logged %q %v, which starts with other lines than %q", logged, err, lines)
@@ -652,8 +647,8 @@ func TestInitOnOneProcessorWaitsForEveryChildAndLogsWhileAFrozenCgroupHoldsALaun
 		fmt.Sscan(string(content), uptime)
 	}
 	// verify gives the launch image five seconds and the removal of the cgroup one more.
-	if seconds := failed - began; began == 0 || seconds < 5 || seconds > 10 {
-		t.Errorf("the service after the frozen one ran %.2f seconds after the step, outside the 5 to 10 seconds of an init that keeps running", seconds)
+	if elapsed := failed - began; began == 0 || elapsed < 5 || elapsed > 10 {
+		t.Errorf("the service after the frozen one ran %.2f seconds after the step, outside the 5 to 10 seconds of an init that keeps running", elapsed)
 	}
 	if left, err := os.ReadFile(directory + "/left"); err != nil || len(left) != 0 {
 		t.Errorf("the service after the failed start found %q %v, the thaw or the cgroup", left, err)
@@ -709,10 +704,10 @@ func TestInitCutsALongLineReplacesControlCharactersAndDropsExcessLines(t *testin
 func TestInitWritesTheLimitsOfAServiceAndAHelperBeforeEachStarts(t *testing.T) {
 	// The first service reads its own limits at its start, and the second reads those of the first one's limiter.
 	// The step's process reads the cgroup of PID 1, which no service sees.
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "`+backgroundCommandsAfterFile("read", "cat /proc/1/cgroup > init")+`"]}], "services": [
-		{"name": "limited", "memory_max": "64M", "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited/memory.max /sys/fs/cgroup/limited/memory.swap.max /sys/fs/cgroup/limited/pids.max > service; sleep 30"],
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("start-recording-cgroup")+`}], "services": [
+		{"name": "limited", "memory_max": "64M", "command": `+testCommandList("record-limits-and-sleep")+`,
 			"limited_listen": [{"address": "127.0.0.1:48216", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_number": 2001, "group_number": 2001, "allowed_system_calls": [`+everySystemCall+`]}]},
-		{"name": "reading", "wait": true, "command": ["/bin/sh", "-c", "cat /sys/fs/cgroup/limited-limiter-0/memory.max /sys/fs/cgroup/limited-limiter-0/memory.swap.max /sys/fs/cgroup/limited-limiter-0/pids.max > helper; cat /sys/fs/cgroup/cgroup.subtree_control > controllers; touch read"]}]}`)
+		{"name": "reading", "wait": true, "command": `+testCommandList("record-helper-limits")+`}]}`)
 	if cgroup, err := os.ReadFile(directory + "/init"); err != nil || string(cgroup) != "0::/init\n" {
 		t.Errorf("PID 1 runs in the cgroup %q %v", cgroup, err)
 	}
@@ -735,7 +730,7 @@ func TestKernelEndsAServiceThatFillsMoreMemoryThanItsMemoryMax(t *testing.T) {
 	t.Cleanup(func() { os.Remove("/sys/fs/cgroup/filling") })
 	directory := performAsPID1(t, os.Args[0], `{"services": [
 		{"name": "filling", "memory_max": "32M", "command": ["`+os.Args[0]+`", "fill-memory"]},
-		{"name": "last", "wait": true, "command": ["/bin/sh", "-c", "until grep -q filling: logged; do sleep 0.01; done; grep oom_kill /sys/fs/cgroup/filling/memory.events > events; touch done"]}]}`)
+		{"name": "last", "wait": true, "command": `+testCommandList("record-oom-kills")+`}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil || !strings.HasPrefix(string(logged), "confined: filling: ended with status -1\n") {
 		t.Errorf("the init logged %q %v", logged, err)
@@ -746,18 +741,17 @@ func TestKernelEndsAServiceThatFillsMoreMemoryThanItsMemoryMax(t *testing.T) {
 }
 
 func TestEveryProcessInheritsTheDescriptorLimitAndACoreLimitOf0(t *testing.T) {
-	limits := "ulimit -S -n; ulimit -H -n; ulimit -S -c; ulimit -H -c"
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "(`+limits+`) > step"]}], "services": [
-		{"name": "first", "wait": true, "command": ["/bin/sh", "-c", "(`+limits+`) > first"]},
-		{"name": "second", "wait": true, "command": ["/bin/sh", "-c", "(`+limits+`) > /tmp/confined-test-limits"], "user_number": 1001, "group_number": 1001},
-		{"name": "crashing", "command": ["/bin/sh", "-c", "kill -SEGV $$"]},
-		{"name": "last", "wait": true, "command": ["/bin/sh", "-c", "mv /tmp/confined-test-limits second; until grep -q crashing: logged; do sleep 0.01; done; ls > files; touch done"]}]}`)
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("record-descriptor-and-core-limits", "step")+`}], "services": [
+		{"name": "first", "wait": true, "command": `+testCommandList("record-descriptor-and-core-limits", "first")+`},
+		{"name": "second", "wait": true, "command": `+testCommandList("record-descriptor-and-core-limits", "/tmp/confined-test-limits")+`, "user_number": 1001, "group_number": 1001},
+		{"name": "crashing", "command": `+testCommandList("crash")+`},
+		{"name": "last", "wait": true, "command": `+testCommandList("record-files")+`}]}`)
 	for _, file := range []string{"step", "first", "second"} {
 		if printed, err := os.ReadFile(directory + "/" + file); err != nil || string(printed) != "1024\n524288\n0\n0\n" {
 			t.Errorf("the limits of %s read %q %v", file, printed, err)
 		}
 	}
-	// The shell and the crashing service share the init's working directory, where a core pattern that names a file puts its file.
+	// The test commands and the crashing service share the init's working directory, where a core pattern that names a file puts its file.
 	if files, err := os.ReadFile(directory + "/files"); err != nil || string(files) != "confined.json\nfiles\nfirst\nlogged\nsecond\nstep\nsys\n" {
 		t.Errorf("after a service that a SIGSEGV ended, the working directory held %q %v", files, err)
 	}
@@ -768,7 +762,7 @@ func TestLaunchRefusesAPortListWhereItCannotReadWhetherMPTCPIsOn(t *testing.T) {
 		t.Skip("a mount takes user 0")
 	}
 	for _, maskedPath := range []string{"/proc/sys/net/mptcp", "/proc/sys"} {
-		launched := exec.Command("/bin/sh", "-c", `mount -t tmpfs tmpfs "$0" && exec "$1" launch '{"connect_tcp_ports": []}' /bin/true`, maskedPath, os.Args[0])
+		launched := exec.Command(os.Args[0], "test-command", "mask-and-launch", maskedPath)
 		launched.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
 		output, err := launched.CombinedOutput()
 		if expected := "launch: a TCP port list needs net.mptcp.enabled=0, which read \"\" open /proc/sys/net/mptcp/enabled: no such file or directory\n"; err == nil || string(output) != expected {
@@ -781,18 +775,16 @@ func TestLaunchedProcessReachesTheListedPathsAlone(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("a new mount namespace takes user 0")
 	}
-	read, write, other := t.TempDir(), t.TempDir(), t.TempDir()
-	for _, directory := range []string{read, other} {
+	readDirectory, writeDirectory, other := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, directory := range []string{readDirectory, other} {
 		if err := os.WriteFile(directory+"/file", []byte("content\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	script := `for f in "$0/file" "$2/file"; do cat "$f" >/dev/null 2>&1 && echo read || echo refused; done
-for d in "$0" "$1"; do touch "$d/new" 2>/dev/null && echo wrote || echo refused; done`
-	settings := `{"read_paths": ["` + read + `", "/etc"], "write_paths": ["` + write + `", "/dev/null"], "execute_paths": ["/usr"]}`
-	output, err := exec.Command(os.Args[0], "launch", settings, "/bin/sh", "-c", script, read, write, other).CombinedOutput()
+	settings := `{"read_paths": ["` + readDirectory + `", "/etc"], "write_paths": ["` + writeDirectory + `", "/dev/null"], "execute_paths": ["/usr"]}`
+	output, err := exec.Command(os.Args[0], "launch", settings, os.Args[0], "test-command", "report-path-access", readDirectory, writeDirectory, other).CombinedOutput()
 	if expected := "read\nrefused\nrefused\nwrote\n"; err != nil || string(output) != expected {
-		t.Errorf("the launched shell printed %q %v in place of %q", output, err, expected)
+		t.Errorf("the launched process printed %q %v in place of %q", output, err, expected)
 	}
 }
 
@@ -801,25 +793,22 @@ func TestProcessWithAPathListHasARootOfThoseListsAlone(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("a new mount namespace takes user 0")
 	}
-	read, write, other := t.TempDir(), t.TempDir(), t.TempDir()
-	for _, file := range []string{read + "/file", other + "/file", write + "/file"} {
+	readDirectory, writeDirectory, other := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, file := range []string{readDirectory + "/file", other + "/file", writeDirectory + "/file"} {
 		if err := os.WriteFile(file, []byte("content\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	link := t.TempDir() + "/link"
-	if err := os.Symlink(read, link); err != nil {
+	if err := os.Symlink(readDirectory, link); err != nil {
 		t.Fatal(err)
 	}
-	script := `cat "$3/file"; test -e "$2/file" && echo present || echo absent
-for f in "$0/file" "$1/file"; do chmod 600 "$f" 2>/dev/null && echo changed || echo kept; done
-touch /new 2>/dev/null && echo wrote || echo refused`
-	settings := `{"read_paths": ["` + link + `", "/etc"], "write_paths": ["` + write + `", "/dev/null"], "execute_paths": ["/usr"]}`
-	output, err := exec.Command(os.Args[0], "launch", settings, "/bin/sh", "-c", script, read, write, other, link).CombinedOutput()
+	settings := `{"read_paths": ["` + link + `", "/etc"], "write_paths": ["` + writeDirectory + `", "/dev/null"], "execute_paths": ["/usr"]}`
+	output, err := exec.Command(os.Args[0], "launch", settings, os.Args[0], "test-command", "report-path-root", readDirectory, writeDirectory, other, link).CombinedOutput()
 	if expected := "content\nabsent\nkept\nchanged\nrefused\n"; err != nil || string(output) != expected {
-		t.Errorf("the launched shell printed %q %v in place of %q", output, err, expected)
+		t.Errorf("the launched process printed %q %v in place of %q", output, err, expected)
 	}
-	if status, err := os.Stat(read + "/file"); err != nil || status.Mode().Perm() != 0o644 {
+	if status, err := os.Stat(readDirectory + "/file"); err != nil || status.Mode().Perm() != 0o644 {
 		t.Errorf("the file of the read path has the mode %v %v", status.Mode(), err)
 	}
 }
@@ -846,7 +835,7 @@ func TestLaunchedProcessReachesTheListedUDPPortsAlone(t *testing.T) {
 func TestServiceSeesTheProcessesOfItsOwnDomainAlone(t *testing.T) {
 	directory := performAsPID1(t, os.Args[0], `{"services": [
 		{"name": "other", "command": ["/bin/sleep", "30"]},
-		{"name": "lists", "wait": true, "command": ["/bin/sh", "-c", "for p in /proc/[0-9]*; do cat $p/comm; done 2>/dev/null | grep -c sleep > seen; test -e /proc/1 && echo PID 1 >> seen; true"]},
+		{"name": "lists", "wait": true, "command": `+testCommandList("count-sleeps")+`},
 		{"name": "last", "wait": true, "command": ["/bin/touch", "done"]}]}`)
 	if seen, err := os.ReadFile(directory + "/seen"); err != nil || string(seen) != "0\n" {
 		t.Errorf("the service saw %q %v of the sleep of another service and of PID 1", seen, err)
@@ -864,7 +853,7 @@ func TestLaunchedProcessSignalsAndReachesAbstractSocketsInItsOwnDomainAlone(t *t
 	// The service without a setting runs as user 0 with every capability, and the kernel still refuses
 	// it. The last service names its program without a slash.
 	directory := performAsPID1(t, os.Args[0], `{"services": [
-		{"name": "other", "command": ["/bin/sh", "-c", "echo $$ > other-service; exec sleep 30"]},
+		{"name": "other", "command": `+testCommandList("record-process-number-and-sleep")+`},
 		{"name": "filtered", "wait": true, "command": ["`+os.Args[0]+`", "signals-and-abstract-sockets", "filtered", "`+suffix+`"], "allowed_system_calls": [`+everySystemCall+`]},
 		{"name": "without-a-setting", "wait": true, "command": ["`+os.Args[0]+`", "signals-and-abstract-sockets", "without-a-setting", "`+suffix+`"]},
 		{"name": "outside", "wait": true, "command": ["readlink", "/proc/1/ns/mnt"], "outside_domains": true},
@@ -890,11 +879,10 @@ func TestFilterRefusesNamespaceAndTerminalInputCallsThatItsListNames(t *testing.
 }
 
 func TestEachServiceAndHelperRunsInAnInterprocessCommunicationNamespaceOfItsOwn(t *testing.T) {
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/sh", "-c", "readlink /proc/self/ns/ipc > step; `+backgroundCommandsAfterFile("second",
-		"for process in $(cat /sys/fs/cgroup/first-limiter-0/cgroup.procs); do readlink /proc/$process/ns/ipc > helper; done")+`"]}], "services": [
-		{"name": "first", "command": ["/bin/sh", "-c", "readlink /proc/self/ns/ipc > first; sleep 30"],
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("record-namespace-and-start-recording")+`}], "services": [
+		{"name": "first", "command": `+testCommandList("read-link-and-sleep", "/proc/self/ns/ipc", "first", "30")+`,
 			"limited_listen": [{"address": "127.0.0.1:48217", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_number": 2001, "group_number": 2001, "allowed_system_calls": [`+everySystemCall+`]}]},
-		{"name": "second", "wait": true, "command": ["/bin/sh", "-c", "readlink /proc/self/ns/ipc > second"]}]}`)
+		{"name": "second", "wait": true, "command": `+testCommandList("read-link", "/proc/self/ns/ipc", "second")+`}]}`)
 	namespaces := map[string]bool{}
 	for _, file := range []string{"step", "first", "second", "helper"} {
 		namespace, err := os.ReadFile(directory + "/" + file)
@@ -961,7 +949,7 @@ func TestSubreaperOpensNoFileAndNoTCPConnection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	directory := performAsPID1(t, commands+"/init", `{"services": [{"name": "first", "command": ["/bin/sh", "-c", "until grep -q place logged; do sleep 0.01; done; touch done; sleep 30"]}],
+	directory := performAsPID1(t, commands+"/init", `{"services": [{"name": "first", "command": `+testCommandList("await-subreaper-line")+`}],
 		"drop_privileges": {"user_number": 990, "group_number": 990}}`)
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil || string(logged) != "confined: services: all started\nin the subreaper's place: open /etc/confined.json: permission denied, dial tcp 127.0.0.1:1: connect: permission denied\n" {
@@ -972,7 +960,6 @@ func TestSubreaperOpensNoFileAndNoTCPConnection(t *testing.T) {
 // A service holds its listed capabilities alone, as user 0 and as another user, and each line of its
 // arguments file reaches the command as one argument. 0x1400 is CAP_NET_BIND_SERVICE and CAP_NET_ADMIN.
 func TestServiceTakesItsCapabilitiesAndItsArgumentsFile(t *testing.T) {
-	report := `"command": ["/bin/sh", "-c", "(grep -E '^(Cap|NoNewPrivs)' /proc/self/status; printf '[%s]\\n' \"$@\") > \"$0/report\""`
 	for name, userAndGroupFragment := range map[string]string{"user 0": "", "another user": `"user_number": 1001, "group_number": 1001, "owned_directories": ["OUT"],`} {
 		t.Run(name, func(t *testing.T) {
 			out, err := os.MkdirTemp("/tmp", "confined-")
@@ -984,7 +971,7 @@ func TestServiceTakesItsCapabilitiesAndItsArgumentsFile(t *testing.T) {
 				t.Fatal(err)
 			}
 			directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/true"]}], "services": [
-				{"name": "confined-test-capabilities", `+report+`, "`+out+`", "first"], "arguments_file": "`+out+`/arguments", "wait": true,
+				{"name": "confined-test-capabilities", "command": `+testCommandList("report", out, "first")+`, "arguments_file": "`+out+`/arguments", "wait": true,
 					`+strings.ReplaceAll(userAndGroupFragment, "OUT", out)+` "capabilities": ["CAP_NET_BIND_SERVICE", "CAP_NET_ADMIN"]},
 				{"name": "confined-test-done", "command": ["/bin/touch", "done"]}]}`)
 			written, err := os.ReadFile(out + "/report")

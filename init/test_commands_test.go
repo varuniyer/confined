@@ -1,0 +1,437 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+// testCommandList returns the JSON list of a command that runs the test binary's test command of the name, for a
+// configuration's "command" or "run_command".
+func testCommandList(name string, arguments ...string) string {
+	encoded, err := json.Marshal(append([]string{os.Args[0], "test-command", name}, arguments...))
+	if err != nil {
+		panic(err)
+	}
+	return string(encoded)
+}
+
+func must(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// read returns nothing for a file that the process cannot read. The test reads what a test command copies, so a
+// missing file shows there.
+func read(path string) []byte {
+	content, _ := os.ReadFile(path)
+	return content
+}
+
+func write(path, content string) {
+	must(os.WriteFile(path, []byte(content), 0o644))
+}
+
+func touch(path string) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o666)
+	must(err)
+	must(file.Close())
+}
+
+func await(condition func() bool) {
+	for !condition() {
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func seconds(text string) time.Duration {
+	number, err := strconv.ParseFloat(text, 64)
+	must(err)
+	return time.Duration(number * float64(time.Second))
+}
+
+// The command holds neither output of its caller and goes on after the caller ends.
+func startDetachedTestCommand(outputFile, name string, arguments ...string) {
+	output, err := os.Create(outputFile)
+	must(err)
+	command := exec.Command(os.Args[0], append([]string{"test-command", name}, arguments...)...)
+	command.Stdout, command.Stderr = output, output
+	must(command.Start())
+}
+
+// The test command of runAfterFile runs outside every service's Landlock domain, so it reads the files under /proc
+// of each process. It makes done once it has finished.
+func runAfterFile(file, name string, arguments ...string) {
+	startDetachedTestCommand("background-output", "after-file", append([]string{file, name}, arguments...)...)
+}
+
+func processesNamed(name string) (directories []string) {
+	all, err := filepath.Glob("/proc/[0-9]*")
+	must(err)
+	for _, directory := range all {
+		if string(read(directory+"/comm")) == name+"\n" {
+			directories = append(directories, directory)
+		}
+	}
+	return directories
+}
+
+// descriptorTargets returns a line "<number> -> <target>" for each descriptor of PID 1.
+func descriptorTargets() (lines []string) {
+	entries, err := os.ReadDir("/proc/1/fd")
+	must(err)
+	for _, entry := range entries {
+		if target, err := os.Readlink("/proc/1/fd/" + entry.Name()); err == nil {
+			lines = append(lines, " "+entry.Name()+" -> "+target)
+		}
+	}
+	return lines
+}
+
+func countContaining(lines []string, part string) string {
+	count := 0
+	for _, line := range lines {
+		if strings.Contains(line, part) {
+			count++
+		}
+	}
+	return strconv.Itoa(count) + "\n"
+}
+
+func linesContaining(content []byte, part string) string {
+	var kept strings.Builder
+	for line := range strings.Lines(string(content)) {
+		if strings.Contains(line, part) {
+			kept.WriteString(line)
+		}
+	}
+	return kept.String()
+}
+
+var testCommands map[string]func(arguments []string)
+
+// The map is built in init because the test commands name each other through startDetachedTestCommand.
+func init() {
+	testCommands = map[string]func(arguments []string){
+		// set-up-machine gives the test binary the namespaces' root of a machine and then becomes the binary that its
+		// first argument names, under an environment as a kernel command line can give.
+		"set-up-machine": func(arguments []string) {
+			syscall.Umask(0)
+			mount := func(source, target, filesystem string, flags uintptr) {
+				must(syscall.Mount(source, target, filesystem, flags, ""))
+			}
+			mount("tmpfs", "/etc", "tmpfs", 0)
+			write("/etc/confined.json", string(read("confined.json")))
+			mount("proc", "/proc", "proc", 0)
+			mount("sys", "/proc/sys", "", syscall.MS_BIND)
+			touch("/etc/null")
+			mount("/dev/null", "/etc/null", "", syscall.MS_BIND)
+			mount("tmpfs", "/dev", "tmpfs", 0)
+			touch("/dev/null")
+			mount("/etc/null", "/dev/null", "", syscall.MS_BIND)
+			environment := slices.DeleteFunc(os.Environ(), func(variable string) bool {
+				name, _, _ := strings.Cut(variable, "=")
+				return slices.Contains([]string{"GODEBUG", "CONFINED_STEP", "LD_PRELOAD", "PATH"}, name)
+			})
+			must(syscall.Exec(arguments[0], arguments, append(environment, "GODEBUG=gctrace=1", "CONFINED_STEP=1", "LD_PRELOAD=/hostile.so", "PATH=/hostile")))
+		},
+		"write": func(arguments []string) { write(arguments[0], arguments[1]) },
+		"append": func(arguments []string) {
+			file, err := os.OpenFile(arguments[0], os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o666)
+			must(err)
+			_, err = io.WriteString(file, arguments[1])
+			must(err)
+		},
+		// copy writes to its first argument the content of the files that the others name, in order.
+		"copy": func(arguments []string) {
+			var content []byte
+			for _, source := range arguments[1:] {
+				content = append(content, read(source)...)
+			}
+			write(arguments[0], string(content))
+		},
+		"copy-and-touch": func(arguments []string) {
+			write(arguments[1], string(read(arguments[0])))
+			touch(arguments[2])
+		},
+		"read-link": func(arguments []string) {
+			target, err := os.Readlink(arguments[0])
+			must(err)
+			write(arguments[1], target+"\n")
+		},
+		"read-link-and-sleep": func(arguments []string) {
+			target, err := os.Readlink(arguments[0])
+			must(err)
+			write(arguments[1], target+"\n")
+			time.Sleep(seconds(arguments[2]))
+		},
+		"sleep-and-touch": func(arguments []string) {
+			time.Sleep(seconds(arguments[0]))
+			touch(arguments[1])
+		},
+		"sleep-and-print": func(arguments []string) {
+			time.Sleep(seconds(arguments[0]))
+			fmt.Println(arguments[1])
+		},
+		"touch-and-sleep": func(arguments []string) {
+			touch(arguments[0])
+			time.Sleep(seconds(arguments[1]))
+		},
+		"after-file": func(arguments []string) {
+			await(func() bool {
+				_, err := os.Stat(arguments[0])
+				return err == nil
+			})
+			testCommands[arguments[1]](arguments[2:])
+			touch("done")
+		},
+		"record-group-and-environment": func([]string) {
+			write("group", linesContaining(read("/proc/1/status"), "Gid:"))
+			write("environment", string(read("/proc/1/environ")))
+			touch("done")
+		},
+		// The sleep holds the output of its caller open after the caller ends.
+		"leave-sleep": func([]string) {
+			command := exec.Command("/usr/bin/sleep", "300")
+			command.Stdout, command.Stderr = os.Stdout, os.Stderr
+			must(command.Start())
+		},
+		"record-environment-and-start-recording": func([]string) {
+			write("step", string(read("/proc/self/environ")))
+			runAfterFile("service", "record-helper-environments")
+		},
+		"record-helper-environments": func([]string) {
+			await(func() bool { return string(read("/proc/1/comm")) == "subreaper\n" })
+			// The kernel renames the process before its new environment is readable.
+			var environment []byte
+			await(func() bool {
+				environment = read("/proc/1/environ")
+				return len(environment) > 0
+			})
+			write("subreaper", string(environment))
+			for _, process := range processesNamed("connection-limi") {
+				write("helper", string(read(process+"/environ")))
+			}
+		},
+		"record-environment-and-sleep": func([]string) {
+			write("service", string(read("/proc/self/environ")))
+			time.Sleep(time.Minute)
+		},
+		"start-recording-descriptors": func([]string) { runAfterFile("ran-twice", "record-descriptors") },
+		"record-descriptors": func([]string) {
+			write("descriptors", strings.Join(descriptorTargets(), "\n")+"\n")
+		},
+		"touch-on-second-run": func([]string) {
+			if _, err := os.Stat("ran"); err == nil {
+				touch("ran-twice")
+			}
+			touch("ran")
+		},
+		"write-pauses-and-record-limiters": func([]string) {
+			write("restart-pauses", "1 4\n")
+			runAfterFile("started", "record-limiters")
+		},
+		"record-limiters": func([]string) {
+			write("limiters", strings.Repeat("\n", len(processesNamed("connection-limi"))))
+			entries, err := os.ReadDir("/sys/fs/cgroup")
+			must(err)
+			var names []string
+			for _, entry := range entries {
+				names = append(names, entry.Name())
+			}
+			write("cgroups", countContaining(names, "confined-test-limiter"))
+			write("sockets", countContaining(descriptorTargets(), "socket:"))
+			write("pipes", countContaining(descriptorTargets(), "pipe:"))
+		},
+		"move-and-touch": func(arguments []string) {
+			content, err := os.ReadFile(arguments[0])
+			must(err)
+			write(arguments[1], string(content))
+			must(os.Remove(arguments[0]))
+			touch(arguments[2])
+		},
+		"record-cgroup-after-first": func([]string) {
+			time.Sleep(time.Second)
+			listed := ""
+			if _, err := os.Stat("/sys/fs/cgroup/first"); err == nil {
+				listed = "/sys/fs/cgroup/first\n"
+			}
+			write("cgroup", listed)
+			touch("done")
+		},
+		"freeze-cgroup": func([]string) {
+			must(os.Mkdir("/sys/fs/cgroup/confined-test-frozen", 0o777))
+			write("/sys/fs/cgroup/confined-test-frozen/cgroup.freeze", "1\n")
+			write("began", string(read("/proc/uptime")))
+			write("processors", linesContaining(read("/proc/1/status"), "Cpus_allowed_list"))
+			startDetachedTestCommand("thaw", "thaw-cgroup")
+		},
+		"thaw-cgroup": func([]string) {
+			time.Sleep(15 * time.Second)
+			touch("thawed")
+			write("/sys/fs/cgroup/confined-test-frozen/cgroup.freeze", "0\n")
+		},
+		"record-what-the-thaw-left": func([]string) {
+			write("failed", string(read("/proc/uptime")))
+			left := ""
+			for _, path := range []string{"thawed", "/sys/fs/cgroup/confined-test-frozen"} {
+				if _, err := os.Stat(path); err == nil {
+					left += path + "\n"
+				}
+			}
+			write("left", left)
+			touch("done")
+		},
+		"start-recording-cgroup": func([]string) { runAfterFile("read", "copy", "init", "/proc/1/cgroup") },
+		"record-limits-and-sleep": func([]string) {
+			testCommands["copy"]([]string{"service", "/sys/fs/cgroup/limited/memory.max", "/sys/fs/cgroup/limited/memory.swap.max", "/sys/fs/cgroup/limited/pids.max"})
+			time.Sleep(30 * time.Second)
+		},
+		"record-helper-limits": func([]string) {
+			testCommands["copy"]([]string{"helper", "/sys/fs/cgroup/limited-limiter-0/memory.max", "/sys/fs/cgroup/limited-limiter-0/memory.swap.max", "/sys/fs/cgroup/limited-limiter-0/pids.max"})
+			testCommands["copy-and-touch"]([]string{"/sys/fs/cgroup/cgroup.subtree_control", "controllers", "read"})
+		},
+		"record-oom-kills": func([]string) {
+			await(func() bool { return strings.Contains(string(read("logged")), "filling:") })
+			write("events", linesContaining(read("/sys/fs/cgroup/filling/memory.events"), "oom_kill"))
+			touch("done")
+		},
+		// The Go runtime raises the soft descriptor limit of its own process, and os/exec gives a child the limit
+		// that the process started with, so cat reads the inherited limits.
+		"record-descriptor-and-core-limits": func(arguments []string) {
+			limits, err := exec.Command("/usr/bin/cat", "/proc/self/limits").Output()
+			must(err)
+			var values strings.Builder
+			for _, name := range []string{"Max open files", "Max core file size"} {
+				fields := strings.Fields(strings.TrimPrefix(linesContaining(limits, name), name))
+				values.WriteString(fields[0] + "\n" + fields[1] + "\n")
+			}
+			write(arguments[0], values.String())
+		},
+		// crash ends by SIGSEGV under the kernel's default action, which writes a core file where the limit allows one.
+		// The Go runtime handles the signal, so this command restores the default first.
+		"crash": func([]string) {
+			var defaultAction [4]uint64
+			_, _, errno := syscall.RawSyscall6(syscall.SYS_RT_SIGACTION, uintptr(syscall.SIGSEGV), uintptr(unsafe.Pointer(&defaultAction)), 0, 8, 0, 0)
+			if errno != 0 {
+				must(errno)
+			}
+			must(syscall.Kill(os.Getpid(), syscall.SIGSEGV))
+			time.Sleep(time.Minute)
+		},
+		"record-files": func([]string) {
+			content, err := os.ReadFile("/tmp/confined-test-limits")
+			must(err)
+			write("second", string(content))
+			must(os.Remove("/tmp/confined-test-limits"))
+			await(func() bool { return strings.Contains(string(read("logged")), "crashing:") })
+			touch("files")
+			entries, err := os.ReadDir(".")
+			must(err)
+			var names strings.Builder
+			for _, entry := range entries {
+				names.WriteString(entry.Name() + "\n")
+			}
+			write("files", names.String())
+			touch("done")
+		},
+		"mask-and-launch": func(arguments []string) {
+			must(syscall.Mount("tmpfs", arguments[0], "tmpfs", 0, ""))
+			must(syscall.Exec(os.Args[0], []string{os.Args[0], "launch", `{"connect_tcp_ports": []}`, "/usr/bin/true"}, os.Environ()))
+		},
+		// report-path-access takes a read, a write, and another directory, and prints what the process can do there.
+		"report-path-access": func(arguments []string) {
+			for _, path := range []string{arguments[0] + "/file", arguments[2] + "/file"} {
+				if _, err := os.ReadFile(path); err == nil {
+					fmt.Println("read")
+				} else {
+					fmt.Println("refused")
+				}
+			}
+			for _, directory := range arguments[:2] {
+				if file, err := os.OpenFile(directory+"/new", os.O_CREATE|os.O_WRONLY, 0o666); err == nil {
+					file.Close()
+					fmt.Println("wrote")
+				} else {
+					fmt.Println("refused")
+				}
+			}
+		},
+		// report-path-root takes a read, a write, and another directory and a link to the read one.
+		"report-path-root": func(arguments []string) {
+			os.Stdout.Write(read(arguments[3] + "/file"))
+			if _, err := os.Stat(arguments[2] + "/file"); err == nil {
+				fmt.Println("present")
+			} else {
+				fmt.Println("absent")
+			}
+			for _, path := range []string{arguments[0] + "/file", arguments[1] + "/file"} {
+				if os.Chmod(path, 0o600) == nil {
+					fmt.Println("changed")
+				} else {
+					fmt.Println("kept")
+				}
+			}
+			if file, err := os.OpenFile("/new", os.O_CREATE|os.O_WRONLY, 0o666); err == nil {
+				file.Close()
+				fmt.Println("wrote")
+			} else {
+				fmt.Println("refused")
+			}
+		},
+		"count-sleeps": func([]string) {
+			all, err := filepath.Glob("/proc/[0-9]*")
+			must(err)
+			var names []string
+			for _, directory := range all {
+				names = append(names, string(read(directory+"/comm")))
+			}
+			seen := countContaining(names, "sleep")
+			if _, err := os.Stat("/proc/1"); err == nil {
+				seen += "PID 1\n"
+			}
+			write("seen", seen)
+		},
+		"record-process-number-and-sleep": func([]string) {
+			write("other-service", strconv.Itoa(os.Getpid())+"\n")
+			must(syscall.Exec("/usr/bin/sleep", []string{"sleep", "30"}, os.Environ()))
+		},
+		"record-namespace-and-start-recording": func([]string) {
+			testCommands["read-link"]([]string{"/proc/self/ns/ipc", "step"})
+			runAfterFile("second", "record-helper-namespace")
+		},
+		"record-helper-namespace": func([]string) {
+			for _, process := range strings.Fields(string(read("/sys/fs/cgroup/first-limiter-0/cgroup.procs"))) {
+				testCommands["read-link"]([]string{"/proc/" + process + "/ns/ipc", "helper"})
+			}
+		},
+		"await-subreaper-line": func([]string) {
+			await(func() bool { return strings.Contains(string(read("logged")), "place") })
+			touch("done")
+			time.Sleep(30 * time.Second)
+		},
+		"report": func(arguments []string) {
+			var report strings.Builder
+			for line := range strings.Lines(string(read("/proc/self/status"))) {
+				if strings.HasPrefix(line, "Cap") || strings.HasPrefix(line, "NoNewPrivs") {
+					report.WriteString(line)
+				}
+			}
+			for _, argument := range arguments[1:] {
+				report.WriteString("[" + argument + "]\n")
+			}
+			write(arguments[0]+"/report", report.String())
+		},
+	}
+}
