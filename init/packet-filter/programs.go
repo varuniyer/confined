@@ -55,11 +55,16 @@ type maps struct {
 	blocked, rate, open, drops, allowed int
 }
 
-// dropTargets defines each label "drop-<reason>". The code at a label reads the address in r7, the port in
+// dropLabel is the label of the code that drops a packet for the reason.
+func dropLabel(reason int) string {
+	return fmt.Sprint("drop-", reason)
+}
+
+// dropTargets defines the label of each reason. The code at a label reads the address in r7, the port in
 // r8, and the cgroup in r9.
 func (program *assembler) dropTargets(drops int, used ...int) {
 	for _, reason := range used {
-		program.label(fmt.Sprint("drop-", reason))
+		program.label(dropLabel(reason))
 		program.emit(storeWordImmediate, r10, 0, -4, int32(reason))
 		program.jumpTo("record", jump, 0, 0, 0)
 	}
@@ -83,7 +88,7 @@ func (program *assembler) loadBytes(offset, slot, length int32) {
 	program.stackAddress(r3, slot)
 	program.emit(moveImmediate, r4, 0, 0, length)
 	program.emit(call, 0, 0, 0, loadPacketBytes)
-	program.jumpTo(fmt.Sprint("drop-", malformed), jumpNotEqualImmediate, r0, 0, 0)
+	program.jumpTo(dropLabel(malformed), jumpNotEqualImmediate, r0, 0, 0)
 }
 
 // r6 holds the packet for the rest of the program.
@@ -105,11 +110,11 @@ func ingressProgram(rules Rules, state maps) []byte {
 	program := newAssembler()
 	program.start()
 	program.jumpTo("pass", jumpEqualImmediate, r2, 0, etherTypeARP)
-	program.jumpTo(fmt.Sprint("drop-", otherEtherType), jumpNotEqualImmediate, r2, 0, etherTypeIPv4)
+	program.jumpTo(dropLabel(otherEtherType), jumpNotEqualImmediate, r2, 0, etherTypeIPv4)
 	program.loadBytes(ipHeader, -24, 20)
 	program.emit(loadByte, r2, r10, -24, 0)
 	// The first byte must be 0x45, which states version 4 and a header of five words.
-	program.jumpTo(fmt.Sprint("drop-", withOptions), jumpNotEqualImmediate, r2, 0, 0x45)
+	program.jumpTo(dropLabel(withOptions), jumpNotEqualImmediate, r2, 0, 0x45)
 	program.emit(loadWord, r7, r10, -12, 0)
 	// A fragment past the first holds only payload, and the datagram's first fragment holds its ports.
 	program.emit(loadHalf, r2, r10, -18, 0)
@@ -120,7 +125,7 @@ func ingressProgram(rules Rules, state maps) []byte {
 	program.jumpTo("pass", jumpEqualImmediate, r2, 0, 1)
 	program.jumpTo("tcp", jumpEqualImmediate, r2, 0, 6)
 	program.jumpTo("udp", jumpEqualImmediate, r2, 0, 17)
-	program.jumpTo(fmt.Sprint("drop-", otherProtocol), jump, 0, 0, 0)
+	program.jumpTo(dropLabel(otherProtocol), jump, 0, 0, 0)
 
 	program.label("udp")
 	program.loadBytes(transportHeader, -40, 4)
@@ -136,8 +141,8 @@ func ingressProgram(rules Rules, state maps) []byte {
 	program.jumpTo("pass", jumpEqualImmediate, r8, 0, 68)
 	// An answer to the machine's own datagram goes to an ephemeral port.
 	program.label("ephemeral")
-	program.jumpTo(fmt.Sprint("drop-", closedUDPPort), jumpLessImmediate, r8, 0, int32(rules.LowestEphemeralPort))
-	program.jumpTo(fmt.Sprint("drop-", closedUDPPort), jumpGreaterImmediate, r8, 0, int32(rules.HighestEphemeralPort))
+	program.jumpTo(dropLabel(closedUDPPort), jumpLessImmediate, r8, 0, int32(rules.LowestEphemeralPort))
+	program.jumpTo(dropLabel(closedUDPPort), jumpGreaterImmediate, r8, 0, int32(rules.HighestEphemeralPort))
 	program.jumpTo("pass", jump, 0, 0, 0)
 
 	program.label("tcp")
@@ -154,7 +159,7 @@ func ingressProgram(rules Rules, state maps) []byte {
 	for _, port := range rules.TCPPorts {
 		program.jumpTo("pass", jumpEqualImmediate, r8, 0, int32(port))
 	}
-	program.jumpTo(fmt.Sprint("drop-", closedTCPPort), jump, 0, 0, 0)
+	program.jumpTo(dropLabel(closedTCPPort), jump, 0, 0, 0)
 
 	// The stack holds the source at -44, as the key of blocked and rate, and the source and port at -56,
 	// as the key of open.
@@ -169,7 +174,7 @@ func ingressProgram(rules Rules, state maps) []byte {
 		program.emit(call, 0, 0, 0, monotonicTime)
 		program.emit(move, r2, r9, 0, 0)
 		program.emit(moveImmediate, r9, 0, 0, 0)
-		program.jumpTo(fmt.Sprint("drop-", blockedSource), jumpGreater, r2, r0, 0)
+		program.jumpTo(dropLabel(blockedSource), jumpGreater, r2, r0, 0)
 		program.label(fmt.Sprint("unblocked-", limit.Port))
 		program.lookupAt(state.open, -56)
 		program.jumpTo("rate", jumpEqualImmediate, r0, 0, 0)
@@ -180,7 +185,7 @@ func ingressProgram(rules Rules, state maps) []byte {
 	if len(rules.TCPLimits) > 0 {
 		program.label("block")
 		program.block(state.blocked, -44, rules.BlockSeconds)
-		program.jumpTo(fmt.Sprint("drop-", connectionLimit), jump, 0, 0, 0)
+		program.jumpTo(dropLabel(connectionLimit), jump, 0, 0, 0)
 
 		program.label("rate")
 		if rules.Rate != nil {
@@ -199,7 +204,7 @@ func ingressProgram(rules Rules, state maps) []byte {
 			program.emit(subtract, r3, r9, 0, 0)
 			program.constant(r4, interval*uint64(rules.Rate.Burst-1))
 			program.emit(moveImmediate, r9, 0, 0, 0)
-			program.jumpTo(fmt.Sprint("drop-", rateLimit), jumpGreater, r3, r4, 0)
+			program.jumpTo(dropLabel(rateLimit), jumpGreater, r3, r4, 0)
 			program.constant(r3, interval)
 			program.emit(add, r2, r3, 0, 0)
 			program.emit(storeDouble, r0, r2, 0, 0)
@@ -242,7 +247,7 @@ func (program *assembler) block(blocked int, keyOffset int32, blockSeconds int) 
 func egressProgram(rules Rules, state maps, kernelCgroup *uint64) []byte {
 	program := newAssembler()
 	program.start()
-	program.jumpTo(fmt.Sprint("drop-", otherEtherType), jumpEqualImmediate, r2, 0, etherTypeIPv6)
+	program.jumpTo(dropLabel(otherEtherType), jumpEqualImmediate, r2, 0, etherTypeIPv6)
 	program.jumpTo("pass", jumpNotEqualImmediate, r2, 0, etherTypeIPv4)
 	program.loadBytes(ipHeader, -24, 20)
 	program.emit(loadWord, r7, r10, -8, 0)
@@ -256,7 +261,7 @@ func egressProgram(rules Rules, state maps, kernelCgroup *uint64) []byte {
 	used := []int{otherEtherType, malformed}
 	if len(rules.RestrictedAddresses) > 0 {
 		used = append(used, restrictedAddress)
-		drop := fmt.Sprint("drop-", restrictedAddress)
+		drop := dropLabel(restrictedAddress)
 		program.label("restricted")
 		program.emit(move, r1, r6, 0, 0)
 		program.emit(call, 0, 0, 0, socketCgroup)
