@@ -1,5 +1,5 @@
-// Command check runs every check of this repository, from its root, as root on a throwaway Fedora instance with the
-// newest stable Go on PATH. The checks run as nobody on a copy of the checkout, and then the init's tests run as root.
+// Command check runs every check of this repository, from its root, as root on a throwaway Fedora instance or CI image
+// with the newest stable Go on PATH. The checks run as nobody on a copy of the checkout, and then the init's tests run as root.
 package main
 
 import (
@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -28,8 +29,11 @@ func main() {
 }
 
 func checkAll() error {
-	if err := dnfInstall("git", "diffutils", "findutils", "util-linux"); err != nil {
-		return err
+	// The CI image holds these programs' needed commands and lacks dnf.
+	if _, err := exec.LookPath("dnf"); err == nil {
+		if err := dnfInstall("git", "diffutils", "findutils", "util-linux"); err != nil {
+			return err
+		}
 	}
 	work, err := workDirectory(map[string]string{"repository": "."})
 	defer os.RemoveAll(work)

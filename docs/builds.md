@@ -1,6 +1,6 @@
 # Builds
 
-The image build of [bootc-sealed-VM](https://github.com/varuniyer/bootc-sealed-VM) runs `go run ./check` from this repository's root, as root on a throwaway Fedora instance with the newest stable Go, and publishes the image only when it passes. The command runs the unit tests and the other checks, the tests of the init and of its packet filter again as root, and builds for arm64 and amd64, and it fails when the committed system call lists differ from the generator's output.
+The image build of [bootc-sealed-VM](https://github.com/varuniyer/bootc-sealed-VM) runs `go run ./check` from this repository's root, as root on a throwaway Fedora instance or an image of [CI on CodeCommit](ci.md) with the newest stable Go, and publishes the image only when it passes. The command runs the unit tests and the other checks, the tests of the init and of its packet filter again as root, and builds for arm64 and amd64, and it fails when the committed system call lists differ from the generator's output.
 
 Each `go.mod`'s `go` line, the one Go version that the file holds, is the oldest release whose go command builds the module. [`check/`](../check/main.go) holds the commands of each check and of the module update that precedes them.
 
