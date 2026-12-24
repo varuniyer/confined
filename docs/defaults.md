@@ -15,3 +15,11 @@ A process without an `allowed_system_calls` list runs under a default filter, wh
 - It refuses `socket` of the family `AF_ALG` or `AF_VSOCK`, unless an `allowed_sockets` list names the sockets.
 
 It answers "Function not implemented" for a call whose number is past 471, `rseq_slice_yield`.
+
+## Protected paths
+
+In a process's mount namespace, the paths of the machine's kernel settings and `/sys`, with the filesystems below it, are read-only. The files that show the machine's memory, keys, firmware, and hardware are masked, a file by `/dev/null` and a directory by an empty one. [`init/protected-paths.go`](../init/protected-paths.go) lists both.
+
+Under an SELinux policy, the domain of the init needs `mounton` on the types of these paths, and a container that runs the init needs to allow these mounts. A start fails where the kernel refuses one.
+
+The [subreaper](privilege-drop.md), and a process whose list names `CAP_SYS_ADMIN`, keep the mount namespace of the init, the latter because it could unmount the protection and mounts filesystems for the machine. A step that mounts a filesystem lists the capability, because a mount of a step without it ends with the step.

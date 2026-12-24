@@ -17,6 +17,70 @@ type tree struct {
 	directory, writable bool
 }
 
+// workingDirectoryDescriptor is AT_FDCWD, and emptyPath is the NUL-terminated path of a call on a descriptor alone.
+var workingDirectoryDescriptor, emptyPath = -100, []byte{0}
+
+func openTree(path string, writable bool) (tree, error) {
+	name, err := syscall.BytePtrFromString(path)
+	if err != nil {
+		return tree{}, err
+	}
+	// The call is open_tree with OPEN_TREE_CLONE, OPEN_TREE_CLOEXEC, and AT_RECURSIVE.
+	descriptor, _, errno := syscall.Syscall(428, uintptr(workingDirectoryDescriptor), uintptr(unsafe.Pointer(name)), 1|syscall.O_CLOEXEC|0x8000)
+	if errno != 0 {
+		return tree{}, fmt.Errorf("open_tree: %w", errno)
+	}
+	status, err := os.Stat(path)
+	if err != nil {
+		return tree{}, err
+	}
+	return tree{path, descriptor, status.IsDir(), writable}, nil
+}
+
+func (mounted tree) makeReadOnly() error {
+	// The call is mount_setattr with AT_EMPTY_PATH and AT_RECURSIVE, and the attribute is MOUNT_ATTR_RDONLY.
+	attributes := [4]uint64{1}
+	if _, _, errno := syscall.Syscall6(442, mounted.descriptor, uintptr(unsafe.Pointer(&emptyPath[0])), 0x1000|0x8000, uintptr(unsafe.Pointer(&attributes)), unsafe.Sizeof(attributes), 0); errno != 0 {
+		return fmt.Errorf("%s: mount_setattr: %w", mounted.path, errno)
+	}
+	return nil
+}
+
+// moveTo mounts the tree at target, which it makes first where it is missing.
+func (mounted tree) moveTo(target string) error {
+	if _, err := os.Lstat(target); err != nil {
+		if mounted.directory {
+			err = os.MkdirAll(target, 0o755)
+		} else if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
+			err = os.WriteFile(target, nil, 0o644)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	name, err := syscall.BytePtrFromString(target)
+	if err != nil {
+		return err
+	}
+	// The call is move_mount with MOVE_MOUNT_F_EMPTY_PATH. The number is the same on every architecture.
+	if _, _, errno := syscall.Syscall6(429, mounted.descriptor, uintptr(unsafe.Pointer(&emptyPath[0])), uintptr(workingDirectoryDescriptor), uintptr(unsafe.Pointer(name)), 4, 0); errno != 0 {
+		return fmt.Errorf("%s: move_mount: %w", mounted.path, errno)
+	}
+	return nil
+}
+
+// enterMountNamespace moves the calling thread into a mount namespace of its own.
+func enterMountNamespace() error {
+	if err := syscall.Unshare(syscall.CLONE_NEWNS); err != nil {
+		return fmt.Errorf("unshare: %w", err)
+	}
+	// A slave receives the later mounts of the init's namespace and passes none back.
+	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_SLAVE, ""); err != nil {
+		return fmt.Errorf("making the mounts slaves: %w", err)
+	}
+	return nil
+}
+
 // enterMinimalRoot moves the calling thread into a mount namespace whose root holds the listed paths, the command's
 // file, and the symbolic links on the way to them. Trees outside writePaths mount read-only.
 func enterMinimalRoot(command string, readPaths, writePaths []string) error {
@@ -24,12 +88,8 @@ func enterMinimalRoot(command string, readPaths, writePaths []string) error {
 	if err != nil {
 		return err
 	}
-	if err := syscall.Unshare(syscall.CLONE_NEWNS); err != nil {
-		return fmt.Errorf("unshare: %w", err)
-	}
-	// A slave receives the later mounts of the init's namespace and passes none back.
-	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_SLAVE, ""); err != nil {
-		return fmt.Errorf("making the mounts slaves: %w", err)
+	if err := enterMountNamespace(); err != nil {
+		return err
 	}
 	links := map[string]string{}
 	entries, err := os.ReadDir("/")
@@ -80,21 +140,11 @@ func enterMinimalRoot(command string, readPaths, writePaths []string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", listed, err)
 		}
-		name, err := syscall.BytePtrFromString(path)
+		opened, err := openTree(path, writable)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %w", listed, err)
 		}
-		// The call is open_tree with OPEN_TREE_CLONE, OPEN_TREE_CLOEXEC, and AT_RECURSIVE. AT_FDCWD is -100.
-		workingDirectoryDescriptor := -100
-		descriptor, _, errno := syscall.Syscall(428, uintptr(workingDirectoryDescriptor), uintptr(unsafe.Pointer(name)), 1|syscall.O_CLOEXEC|0x8000)
-		if errno != 0 {
-			return fmt.Errorf("%s: open_tree: %w", listed, errno)
-		}
-		status, err := os.Stat(path)
-		if err != nil {
-			return err
-		}
-		trees = append(trees, tree{path, descriptor, status.IsDir(), writable})
+		trees = append(trees, opened)
 		return nil
 	}
 	for _, path := range writePaths {
@@ -114,40 +164,17 @@ func enterMinimalRoot(command string, readPaths, writePaths []string) error {
 	if err := syscall.Mount("tmpfs", root, "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV, "mode=755"); err != nil {
 		return fmt.Errorf("mounting the root: %w", err)
 	}
-	empty, err := syscall.BytePtrFromString("")
-	if err != nil {
-		return err
-	}
 	for _, mounted := range trees {
 		writableParent := slices.ContainsFunc(trees, func(other tree) bool {
 			return other.writable && (other.path == "/" || mounted.path == other.path || strings.HasPrefix(mounted.path, other.path+"/"))
 		})
 		if !writableParent {
-			// The call is mount_setattr with AT_EMPTY_PATH and AT_RECURSIVE, and the attribute is MOUNT_ATTR_RDONLY.
-			attributes := [4]uint64{1}
-			if _, _, errno := syscall.Syscall6(442, mounted.descriptor, uintptr(unsafe.Pointer(empty)), 0x1000|0x8000, uintptr(unsafe.Pointer(&attributes)), unsafe.Sizeof(attributes), 0); errno != 0 {
-				return fmt.Errorf("%s: mount_setattr: %w", mounted.path, errno)
-			}
-		}
-		target := root + mounted.path
-		if _, err := os.Lstat(target); err != nil {
-			if mounted.directory {
-				err = os.MkdirAll(target, 0o755)
-			} else if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-				err = os.WriteFile(target, nil, 0o644)
-			}
-			if err != nil {
+			if err := mounted.makeReadOnly(); err != nil {
 				return err
 			}
 		}
-		name, err := syscall.BytePtrFromString(target)
-		if err != nil {
+		if err := mounted.moveTo(root + mounted.path); err != nil {
 			return err
-		}
-		// The call is move_mount with MOVE_MOUNT_F_EMPTY_PATH. The number is the same on every architecture.
-		workingDirectoryDescriptor := -100
-		if _, _, errno := syscall.Syscall6(429, mounted.descriptor, uintptr(unsafe.Pointer(empty)), uintptr(workingDirectoryDescriptor), uintptr(unsafe.Pointer(name)), 4, 0); errno != 0 {
-			return fmt.Errorf("%s: move_mount: %w", mounted.path, errno)
 		}
 	}
 	for path, target := range links {

@@ -529,6 +529,10 @@ func enableControllers(cgroup string, processes []string) error {
 	return os.WriteFile(cgroup+"/cgroup.subtree_control", []byte("+memory +pids +cpu"), 0)
 }
 
+// The init runs as user 0. A launch image of another user comes from a test or a run of the binary by
+// hand, and it lacks the privilege to make a mount namespace and to change its groups and capabilities.
+var privileged = os.Geteuid() == 0
+
 // A helper's cgroup carries its service's name and one of these endings, the limiter's with its table's index.
 const limiterCgroupEnding, proxyCgroupEnding = "-limiter-", "-proxy"
 
@@ -1204,6 +1208,16 @@ func launch(settings launchSettings, command []string) error {
 		}
 		syscall.Close(*settings.NetworkNamespaceDescriptor)
 	}
+	capabilityBits := listedCapabilities(settings.Capabilities)
+	if !settings.opensCommandAlone && needsProtectedPaths(capabilityBits) {
+		err := enterMountNamespace()
+		if err == nil {
+			err = protectPaths()
+		}
+		if err != nil {
+			return fmt.Errorf("the protected paths: %w", err)
+		}
+	}
 	handledPortAccesses := uint64(0)
 	rules := [][2]uint64{}
 	if settings.ConnectTCPPorts != nil || settings.BindTCPPorts != nil {
@@ -1241,10 +1255,6 @@ func launch(settings launchSettings, command []string) error {
 			return fmt.Errorf("the minimal root: %w", err)
 		}
 	}
-	// The init runs as user 0. A launch image of another user comes from no init, and it has no privilege to
-	// change its groups and capabilities.
-	privileged := os.Geteuid() == 0
-	capabilityBits := listedCapabilities(settings.Capabilities)
 	// The groups of the process that started the init would otherwise reach each service and helper.
 	if groups, err := syscall.Getgroups(); privileged && (err != nil || len(groups) > 0) {
 		if err := syscall.Setgroups(nil); err != nil {
@@ -1455,7 +1465,7 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 				return fmt.Errorf("%s runs in the init's interprocess communication namespace", configuredService.Name)
 			}
 		}
-		if configuredService.listsPaths() {
+		if configuredService.listsPaths() || needsProtectedPaths(capabilityBits) {
 			initMountNamespace, errInit := os.Readlink("/proc/self/ns/mnt")
 			if running, err := os.Readlink(process + "/ns/mnt"); err == nil && errInit == nil && running == initMountNamespace {
 				return fmt.Errorf("%s runs in the init's mount namespace", configuredService.Name)
