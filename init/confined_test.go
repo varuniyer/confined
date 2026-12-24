@@ -642,7 +642,7 @@ func TestInitKillsALaunchImageThatNeverExecutesItsCommand(t *testing.T) {
 
 func TestInitOnOneProcessorWaitsForEveryChildAndLogsWhileAFrozenCgroupHoldsALaunchImage(t *testing.T) {
 	// The process that the step leaves thaws the cgroup after 15 seconds, so an init that waits for the thaw ends the test too.
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("freeze-cgroup")+`, "capabilities": ["CAP_DAC_OVERRIDE"]}],
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("freeze-cgroup")+`, "disabled_defaults": ["protected_paths"], "capabilities": ["CAP_DAC_OVERRIDE"]}],
 		"services": [{"name": "early", "command": `+testCommandList("sleep-and-print", "1", "a line of early")+`},
 		{"name": "confined-test-frozen", "command": ["/bin/true"]},
 		{"name": "last", "wait": true, "command": `+testCommandList("record-what-the-thaw-left")+`}]}`, "one-processor")
@@ -911,7 +911,7 @@ func TestEachServiceAndHelperRunsInAnInterprocessCommunicationNamespaceOfItsOwn(
 
 func TestInitWritesTheKernelSettingsBeforeTheFirstCommandAndLocksModulesAfterTheLast(t *testing.T) {
 	// The step reads the core pattern that the init wrote and leaves a pattern that names a command.
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("record-settings-and-replace-core-pattern")+`}], "services": [
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("record-settings-and-replace-core-pattern")+`, "disabled_defaults": ["protected_paths"]}], "services": [
 		{"name": "first", "wait": true, "command": `+testCommandList("record-settings-at-service")+`}]}`)
 	for file, expected := range map[string]string{
 		"at-step": "0", "modules-at-step": "", "modules-at-service": "1", "core-pattern-at-step": "core", "core-pattern-at-service": "core",
@@ -937,7 +937,7 @@ func TestWriteKernelSettingsFailsOnAnAbsentSettingThatEveryBuildHolds(t *testing
 }
 
 func TestInitPassesOverAnAbsentKernelSettingOfABuildOption(t *testing.T) {
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/rm", "/proc/sys/kernel/modules_disabled"]}], "services": [{"name": "first", "wait": true, "command": ["/bin/touch", "done"]}]}`)
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/rm", "/proc/sys/kernel/modules_disabled"], "disabled_defaults": ["protected_paths"]}], "services": [{"name": "first", "wait": true, "command": ["/bin/touch", "done"]}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil || !strings.HasPrefix(string(logged), "confined: kernel settings: passed over kernel.modules_disabled, which is absent, as in a kernel without CONFIG_MODULES\n") {
 		t.Errorf("the init logged %q %v", logged, err)
