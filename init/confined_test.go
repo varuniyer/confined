@@ -349,6 +349,17 @@ func TestLaunchWithUserAndGroupNumbersEmptiesEveryCapabilitySet(t *testing.T) {
 	}
 }
 
+func TestLaunchEmptiesTheSupplementaryGroups(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("changing the supplementary groups takes user 0")
+	}
+	launched := exec.Command(os.Args[0], "launch", "{}", "/bin/cat", "/proc/self/status")
+	launched.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Groups: []uint32{1001}}}
+	if status, err := launched.Output(); err != nil || !regexp.MustCompile(`\nGroups:\s*\n`).Match(status) {
+		t.Errorf("a launch from a process of group 1001 read %q %v", status, err)
+	}
+}
+
 func TestLaunchWithoutUserAndGroupNumbersKeepsTheBoundingSet(t *testing.T) {
 	own, err := os.ReadFile("/proc/self/status")
 	if err != nil {

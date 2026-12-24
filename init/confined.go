@@ -84,8 +84,8 @@ func (settings confinement) installsFilter() bool {
 	return settings.AllowedSystemCalls != nil || settings.AllowedSockets != nil
 }
 
-// userAndGroup names the user and the group that a process runs as, with its supplementary groups empty. Its
-// capability sets are empty too, unless its service lists capabilities.
+// userAndGroup names the user and the group that a process runs as. The capability sets of a process with them
+// are empty, unless its service lists capabilities.
 type userAndGroup struct {
 	UserNumber  *int `json:"user_number"`
 	GroupNumber *int `json:"group_number"`
@@ -1151,6 +1151,13 @@ func launch(settings launchSettings, command []string) error {
 			return fmt.Errorf("the minimal root: %w", err)
 		}
 	}
+	// The groups of the process that started the init would otherwise reach each service and helper. A launch image
+	// of a user other than 0 comes from no init, and it has no privilege to change its groups.
+	if groups, err := syscall.Getgroups(); os.Geteuid() == 0 && (err != nil || len(groups) > 0) {
+		if err := syscall.Setgroups(nil); err != nil {
+			return fmt.Errorf("setgroups: %w", err)
+		}
+	}
 	// The user and group numbers and capabilities follow setns, which takes CAP_SYS_ADMIN, and precede the filter, which the
 	// service keeps.
 	if capabilityBits, limits := limitsCapabilities(settings.userAndGroup, settings.Capabilities); limits {
@@ -1171,9 +1178,6 @@ func launch(settings launchSettings, command []string) error {
 			// user changes from 0.
 			if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 8, 1, 0); errno != 0 {
 				return fmt.Errorf("keeping capabilities: %w", errno)
-			}
-			if err := syscall.Setgroups(nil); err != nil {
-				return fmt.Errorf("setgroups: %w", err)
 			}
 			if err := syscall.Setresgid(*settings.GroupNumber, *settings.GroupNumber, *settings.GroupNumber); err != nil {
 				return fmt.Errorf("setresgid: %w", err)
@@ -1335,6 +1339,10 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 					return fmt.Errorf("%s runs with capabilities outside its list in %s", configuredService.Name, set)
 				}
 			}
+		}
+		_, rest, _ := strings.Cut(string(status), "\nGroups:")
+		if groups, _, _ := strings.Cut(rest, "\n"); strings.TrimSpace(groups) != "" {
+			return fmt.Errorf("%s runs with supplementary groups", configuredService.Name)
 		}
 		if content, err := os.ReadFile(process + "/cgroup"); err == nil {
 			if membership := strings.TrimSpace(string(content)); membership != "0::"+strings.TrimPrefix(cgroup, "/sys/fs/cgroup") {
