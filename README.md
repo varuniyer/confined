@@ -13,10 +13,10 @@ You need Go, and Podman to run the init as PID 1 of a container.
 2. Write a configuration with one service that runs as a user of its own (see [A service's settings](docs/service-settings.md)):
    ```
    cat > build/confined.json <<'EOF'
-   {"services": [{"name": "hello", "command": ["/usr/bin/sh", "-c", "echo hello from user $(id -u); exec sleep infinity"], "user_number": 1001, "group_number": 1001}]}
+   {"services": [{"name": "hello", "command": ["/usr/bin/id"], "user_number": 1001, "group_number": 1001}]}
    EOF
    ```
-3. Run the init as PID 1 with that configuration (see [How the init starts](docs/init-start.md)). It logs the service's line, and Ctrl-C stops it. The container holds `CAP_SYS_ADMIN`, with which the init makes the service's interprocess communication namespace:
+3. Run the init as PID 1 with that configuration (see [How the init starts](docs/init-start.md)). It logs the line that `id` prints under the service's user and group numbers, and Ctrl-C stops it. The container holds `CAP_SYS_ADMIN`, with which the init makes the service's interprocess communication namespace:
    ```
    podman run --rm --systemd=always --cap-add=sys_admin -v ./build:/usr/lib/confined:ro,Z -v ./build/confined.json:/etc/confined.json:ro,Z registry.fedoraproject.org/fedora:45 /usr/lib/confined/init
    ```
