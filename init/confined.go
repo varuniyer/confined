@@ -49,7 +49,7 @@ type switchRootStep struct {
 	NewInit string `json:"new_init"`
 }
 
-// A step sets exactly one of its actions.
+// A step sets exactly one of its actions. The capabilities are those of a run_command.
 type step struct {
 	Mount          *mountStep      `json:"mount"`
 	Partition      *partitionStep  `json:"partition"`
@@ -57,6 +57,7 @@ type step struct {
 	ExecuteAgain   bool            `json:"execute_again"`
 	SwitchRoot     *switchRootStep `json:"switch_root"`
 	TimeoutSeconds *int            `json:"timeout_seconds"`
+	Capabilities   *[]string       `json:"capabilities"`
 }
 
 // The launch image of the init applies a confinement to itself before it becomes the service. The system
@@ -118,7 +119,7 @@ func listedCapabilities(capabilities *[]string) (capabilityBits uint64) {
 
 // setsNoNewPrivileges reports whether the launch image sets no-new-privileges on a process with these
 // settings. An exec of a process without any of them still enters the SELinux domain that its policy names,
-// which holds for an outside_domains service, whatever capabilities it lists.
+// which holds for a step and an outside_domains service, whatever capabilities they list.
 func setsNoNewPrivileges(identity userAndGroup, capabilities *[]string, appliedConfinement confinement, joinsPrivateNetworkNamespace, outsideDomains bool) bool {
 	return identity.UserNumber != nil || capabilities != nil && !outsideDomains || appliedConfinement != (confinement{}) || joinsPrivateNetworkNamespace
 }
@@ -539,6 +540,12 @@ func (settings configuration) refusal() error {
 		if configuredStep.TimeoutSeconds != nil && *configuredStep.TimeoutSeconds < 1 {
 			return fmt.Errorf("step %d: timeout_seconds is 1 or more", index)
 		}
+		if len(configuredStep.RunCommand) == 0 && configuredStep.Capabilities != nil {
+			return fmt.Errorf("step %d: capabilities stand with a run_command", index)
+		}
+		if err := capabilitiesRefusal(configuredStep.Capabilities); err != nil {
+			return fmt.Errorf("step %d: %w", index, err)
+		}
 		var flags []string
 		if configuredStep.Mount != nil {
 			flags = configuredStep.Mount.MountFlags
@@ -648,12 +655,8 @@ func (settings configuration) refusal() error {
 		if configuredService.ArgumentsFile != nil && !filepath.IsAbs(*configuredService.ArgumentsFile) {
 			return fmt.Errorf("%s: the arguments_file %q is other than an absolute path", configuredService.Name, *configuredService.ArgumentsFile)
 		}
-		if configuredService.Capabilities != nil {
-			for _, name := range *configuredService.Capabilities {
-				if !slices.Contains(capabilityNames, name) {
-					return fmt.Errorf("%s: unknown capability %q", configuredService.Name, name)
-				}
-			}
+		if err := capabilitiesRefusal(configuredService.Capabilities); err != nil {
+			return fmt.Errorf("%s: %w", configuredService.Name, err)
 		}
 		if configuredService.MemoryMax != nil && !regexp.MustCompile(`^(max|[0-9]+[KMGTPE]?)$`).MatchString(*configuredService.MemoryMax) {
 			return fmt.Errorf("%s: memory_max holds max or a number of bytes with at most one suffix of K, M, G, T, P, and E, unlike %q", configuredService.Name, *configuredService.MemoryMax)
@@ -785,6 +788,17 @@ func (settings configuration) refusal() error {
 	}
 	if settings.PacketFilter != nil {
 		return settings.packetFilterRefusal()
+	}
+	return nil
+}
+
+func capabilitiesRefusal(capabilities *[]string) error {
+	if capabilities != nil {
+		for _, name := range *capabilities {
+			if !slices.Contains(capabilityNames, name) {
+				return fmt.Errorf("unknown capability %q", name)
+			}
+		}
 	}
 	return nil
 }
@@ -961,7 +975,9 @@ func perform(index int, configuredStep step) error {
 		}
 		return mount(device, configuredStep.Partition.filesystem)
 	case len(configuredStep.RunCommand) > 0:
-		pid, done, err := start(configuredStep.RunCommand[0], configuredStep.RunCommand, nil, nil, nil, nil, false)
+		// A step stays outside every Landlock domain.
+		command, files := throughLaunch(resolvedCommand(configuredStep.RunCommand), nil, launchSettings{Capabilities: configuredStep.Capabilities, OutsideDomains: true}, nil, nil)
+		pid, done, err := start(configuredStep.RunCommand[0], command, nil, files, nil, nil, false)
 		if err != nil {
 			return err
 		}
@@ -1412,10 +1428,20 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 	return nil
 }
 
+// resolvedCommand returns a copy of the command whose name, without a slash, is its file on the init's PATH,
+// because the launch image executes a path.
+func resolvedCommand(command []string) []string {
+	resolved := slices.Clone(command)
+	if path, err := exec.LookPath(resolved[0]); err == nil {
+		resolved[0] = path
+	}
+	return resolved
+}
+
 // throughLaunch returns the command and files that start a command through the launch image of the init,
-// which enters the cgroup. The network namespace becomes the last file, whose descriptor number the launch image receives.
-func throughLaunch(command []string, files []*os.File, settings launchSettings, networkNamespace *os.File, cgroup string) ([]string, []*os.File) {
-	settings.Cgroup = &cgroup
+// which enters the cgroup when one is given. The network namespace becomes the last file, whose descriptor number the launch image receives.
+func throughLaunch(command []string, files []*os.File, settings launchSettings, networkNamespace *os.File, cgroup *string) ([]string, []*os.File) {
+	settings.Cgroup = cgroup
 	if networkNamespace != nil {
 		files = append(files, networkNamespace)
 		descriptor := 2 + len(files)
@@ -1458,7 +1484,7 @@ func waitBeforeStart(name string, pause time.Duration, ending <-chan struct{}) b
 // it and removes its cgroup. An init that keeps its privileges starts the helper again a restartPause
 // after each time it ends, and an init that drops them returns the error of the one start.
 func startHelper(name string, command []string, settings launchSettings, networkNamespace *os.File, cgroup string, files ...*os.File) (func(), error) {
-	command, files = throughLaunch(command, files, settings, networkNamespace, cgroup)
+	command, files = throughLaunch(command, files, settings, networkNamespace, &cgroup)
 	var began time.Time
 	startVerified := func() (chan syscall.WaitStatus, error) {
 		began = time.Now()
@@ -1707,13 +1733,9 @@ func supervise(configuredService service, started chan<- error) {
 		var err error
 		if command == nil {
 			if err = prepare(); err == nil {
-				// The launch image executes a path, so a name without a slash becomes its file on the init's PATH.
-				command = slices.Clone(configuredService.Command)
-				if path, err := exec.LookPath(command[0]); err == nil {
-					command[0] = path
-				}
+				command = resolvedCommand(configuredService.Command)
 				// Every service starts through the launch image, which makes its Landlock domain unless it is outside_domains.
-				command, files = throughLaunch(command, files, launchSettings{userAndGroup: configuredService.userAndGroup, Capabilities: configuredService.Capabilities, confinement: configuredService.confinement, OutsideDomains: configuredService.OutsideDomains}, networkNamespace, cgroup)
+				command, files = throughLaunch(command, files, launchSettings{userAndGroup: configuredService.userAndGroup, Capabilities: configuredService.Capabilities, confinement: configuredService.confinement, OutsideDomains: configuredService.OutsideDomains}, networkNamespace, &cgroup)
 			} else {
 				for _, release := range slices.Backward(releases) {
 					release()

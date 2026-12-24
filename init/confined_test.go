@@ -291,8 +291,8 @@ func TestInitContinuesAfterAnExecuteAgainStepThroughASecureExec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	directory := performAsPID1(t, binary, `{"steps": [{"run_command": ["/bin/chmod", "2755", "`+binary+`"]}, {"execute_again": true}, {"execute_again": true},
-		{"run_command": `+testCommandList("record-group-and-environment")+`}]}`)
+	directory := performAsPID1(t, binary, `{"steps": [{"run_command": ["/bin/chmod", "2755", "`+binary+`"], "capabilities": ["CAP_FSETID"]}, {"execute_again": true}, {"execute_again": true},
+		{"run_command": `+testCommandList("record-group-and-environment")+`, "capabilities": ["CAP_SYS_PTRACE", "CAP_DAC_READ_SEARCH"]}]}`)
 	for file, expected := range map[string]string{"group": "Gid:\t0\t1\t1\t1\n", "environment": pathAssignment + "\x00"} {
 		if content, err := os.ReadFile(directory + "/" + file); err != nil || string(content) != expected {
 			t.Errorf("PID 1 after two secure execs read the %s %q %v", file, content, err)
@@ -314,7 +314,7 @@ func TestEveryProcessStartsWithTheStatedEnvironment(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(own) + "/subreaper"); err != nil {
 		t.Skip("the subreaper and the connection limiter lie beside the test binary only after go build -o")
 	}
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("record-environment-and-start-recording")+`}],
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("record-environment-and-start-recording")+`, "capabilities": ["CAP_SYS_PTRACE", "CAP_DAC_READ_SEARCH"]}],
 		"services": [{"name": "confined-test", "command": `+testCommandList("record-environment-and-sleep")+`,
 		"environment": ["OF_THE_SERVICE=1"], "limited_listen": [{"address": "127.0.0.1:48211", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1,
 			"user_number": 2001, "group_number": 2001, "allowed_system_calls": [`+everySystemCall+`]}]}], "drop_privileges": {"user_number": 990, "group_number": 990}}`)
@@ -389,7 +389,7 @@ func TestInitLogsTheFailedFirstStartOfAServiceWithoutWait(t *testing.T) {
 }
 
 func TestInitKeepsNoDescriptorOfAChildThatEnded(t *testing.T) {
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("start-recording-descriptors")+`}],
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("start-recording-descriptors")+`, "capabilities": ["CAP_SYS_PTRACE", "CAP_DAC_READ_SEARCH"]}],
 		"services": [{"name": "first", "every_seconds": 1, "command": `+testCommandList("touch-on-second-run")+`}]}`)
 	descriptors, err := os.ReadFile(directory + "/descriptors")
 	if err != nil {
@@ -489,7 +489,7 @@ func TestInitEndsTheLimiterOfAnAttemptWhoseNextSocketFailed(t *testing.T) {
 	time.AfterFunc(3500*time.Millisecond, func() { occupiedListener.Close() })
 	limitedListenFragment := `"sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1, "group_number": 2001, "allowed_system_calls": [` + everySystemCall + `]`
 	// With these pauses, the init tries at its start and 1, 3, and 7 seconds later, when the address is free.
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("write-pauses-and-record-limiters")+`}, {"execute_again": true}],
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("write-pauses-and-record-limiters")+`, "capabilities": ["CAP_SYS_PTRACE", "CAP_DAC_READ_SEARCH"]}, {"execute_again": true}],
 		"services": [{"name": "confined-test", "every_seconds": 1, "command": `+testCommandList("touch-and-sleep", "started", "60")+`,
 		"limited_listen": [{"address": "`+free.Addr().String()+`", "user_number": 2001, `+limitedListenFragment+`}, {"address": "`+occupiedListener.Addr().String()+`", "user_number": 2002, `+limitedListenFragment+`}]}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
@@ -640,7 +640,7 @@ func TestInitKillsALaunchImageThatNeverExecutesItsCommand(t *testing.T) {
 
 func TestInitOnOneProcessorWaitsForEveryChildAndLogsWhileAFrozenCgroupHoldsALaunchImage(t *testing.T) {
 	// The process that the step leaves thaws the cgroup after 15 seconds, so an init that waits for the thaw ends the test too.
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("freeze-cgroup")+`}],
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("freeze-cgroup")+`, "capabilities": ["CAP_DAC_OVERRIDE"]}],
 		"services": [{"name": "early", "command": `+testCommandList("sleep-and-print", "1", "a line of early")+`},
 		{"name": "confined-test-frozen", "command": ["/bin/true"]},
 		{"name": "last", "wait": true, "command": `+testCommandList("record-what-the-thaw-left")+`}]}`, "one-processor")
@@ -713,7 +713,7 @@ func TestInitCutsALongLineReplacesControlCharactersAndDropsExcessLines(t *testin
 func TestInitWritesTheLimitsOfAServiceAndAHelperBeforeEachStarts(t *testing.T) {
 	// The first service reads its own limits at its start, and the second reads those of the first one's limiter.
 	// The step's process reads the cgroup of PID 1, which no service sees.
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("start-recording-cgroup")+`}], "services": [
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("start-recording-cgroup")+`, "capabilities": ["CAP_SYS_PTRACE", "CAP_DAC_READ_SEARCH"]}], "services": [
 		{"name": "limited", "memory_max": "64M", "command": `+testCommandList("record-limits-and-sleep")+`,
 			"limited_listen": [{"address": "127.0.0.1:48216", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_number": 2001, "group_number": 2001, "allowed_system_calls": [`+everySystemCall+`]}]},
 		{"name": "reading", "wait": true, "command": `+testCommandList("record-helper-limits")+`}]}`)
@@ -888,7 +888,7 @@ func TestFilterRefusesNamespaceAndTerminalInputCallsThatItsListNames(t *testing.
 }
 
 func TestEachServiceAndHelperRunsInAnInterprocessCommunicationNamespaceOfItsOwn(t *testing.T) {
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("record-namespace-and-start-recording")+`}], "services": [
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("record-namespace-and-start-recording")+`, "capabilities": ["CAP_SYS_PTRACE", "CAP_DAC_READ_SEARCH"]}], "services": [
 		{"name": "first", "command": `+testCommandList("read-link-and-sleep", "/proc/self/ns/ipc", "first", "30")+`,
 			"limited_listen": [{"address": "127.0.0.1:48217", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_number": 2001, "group_number": 2001, "allowed_system_calls": [`+everySystemCall+`]}]},
 		{"name": "second", "wait": true, "command": `+testCommandList("read-link", "/proc/self/ns/ipc", "second")+`}]}`)
