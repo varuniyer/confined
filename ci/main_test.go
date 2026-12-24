@@ -1,9 +1,17 @@
 package main
 
 import (
+	"archive/tar"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -143,5 +151,79 @@ func TestCheckStatusRefusesRevokedAndExpiredKeys(t *testing.T) {
 		if err := checkStatus(status, expiry); (err == nil) != passes {
 			t.Errorf("%q: %v", status, err)
 		}
+	}
+}
+
+func TestLatestObjectTakesOnlyTheKeysSignature(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := []byte(`{"release":1}`)
+	digest := sha256.Sum256(signed)
+	signature, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if object, err := latestObject(public, signature, digest, signed); err != nil || !strings.HasSuffix(string(object), "\n{\"release\":1}") {
+		t.Errorf("latestObject returned %q %v", object, err)
+	}
+	if _, err := latestObject(public, signature, sha256.Sum256([]byte(`{"release":2}`)), []byte(`{"release":2}`)); err == nil {
+		t.Error("latestObject took a signature of another manifest")
+	}
+}
+
+func TestArchiveAndDescribeTheTree(t *testing.T) {
+	tree, file := t.TempDir(), filepath.Join(t.TempDir(), "builder.tar")
+	if err := os.Mkdir(tree+"/usr", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tree+"/usr/program", make([]byte, chunkSize), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("usr/program", tree+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(tree+"/usr/program", tree+"/usr/second"); err != nil {
+		t.Fatal(err)
+	}
+	for _, left := range []string{"/usr/local/go", "/etc"} {
+		if err := os.MkdirAll(tree+left, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("/run/resolv.conf", tree+"/etc/resolv.conf"); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive(tree, file); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	listed := ""
+	for reader := tar.NewReader(opened); ; {
+		header, err := reader.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed += header.Name + " " + header.Linkname + ";"
+	}
+	if listed != "etc/ ;link usr/program;usr/ ;usr/local/ ;usr/program ;usr/second usr/program;" {
+		t.Errorf("the archive holds %q", listed)
+	}
+	described, err := describe(file)
+	information, statErr := os.Stat(file)
+	if err != nil || statErr != nil || described.Size != information.Size() || len(described.Chunks) != 2 {
+		t.Errorf("describe returned %+v %v for a file of %v", described.Size, err, information.Size())
 	}
 }

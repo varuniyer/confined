@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -27,6 +28,13 @@ var (
 	endpoint = func(service, region string) string { return "https://" + service + "." + region + ".amazonaws.com" }
 )
 
+type statusError struct {
+	status  int
+	message string
+}
+
+func (failed *statusError) Error() string { return failed.message }
+
 // content returns the body of the answer to a request that the server accepts.
 func content(request *http.Request) ([]byte, error) {
 	response, err := http.DefaultClient.Do(request)
@@ -36,7 +44,7 @@ func content(request *http.Request) ([]byte, error) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		answer, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
-		return nil, fmt.Errorf("%s %s: %s %s", request.Method, request.URL, response.Status, answer)
+		return nil, &statusError{response.StatusCode, fmt.Sprintf("%s %s: %s %s", request.Method, request.URL, response.Status, answer)}
 	}
 	return io.ReadAll(response.Body)
 }
@@ -160,16 +168,26 @@ func (caller awsCaller) call(service, target string, parameters, result any) err
 	return json.Unmarshal(answer, result)
 }
 
-func (caller awsCaller) put(bucket, key string, uploaded []byte) error {
+// object returns a signed request for an object of the bucket. size and payloadHash describe what it uploads.
+func (caller awsCaller) object(method, bucket, key string, upload io.Reader, size int64, payloadHash string) (*http.Request, error) {
 	keys, err := roleCredentials()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	request, err := http.NewRequest(http.MethodPut, endpoint("s3", caller.region)+"/"+bucket+"/"+key, strings.NewReader(string(uploaded)))
+	request, err := http.NewRequest(method, endpoint("s3", caller.region)+"/"+bucket+"/"+key, upload)
+	if err != nil {
+		return nil, err
+	}
+	request.ContentLength = size
+	sign(request, keys, "s3", caller.region, payloadHash, time.Now())
+	return request, nil
+}
+
+func (caller awsCaller) put(bucket, key string, uploaded []byte) error {
+	request, err := caller.object(http.MethodPut, bucket, key, strings.NewReader(string(uploaded)), int64(len(uploaded)), hashed(uploaded))
 	if err != nil {
 		return err
 	}
-	sign(request, keys, "s3", caller.region, hashed(uploaded), time.Now())
 	_, err = content(request)
 	return err
 }
@@ -196,6 +214,54 @@ func (caller awsCaller) ec2Query(result any, action string, parameters ...string
 		return err
 	}
 	return xml.Unmarshal(answer, result)
+}
+
+// putFile uploads the file to a bucket that keeps versions and returns the new version's ID.
+func (caller awsCaller) putFile(bucket, key, file string, size int64) (string, error) {
+	opened, err := os.Open(file)
+	if err != nil {
+		return "", err
+	}
+	defer opened.Close()
+	sum := sha256.New()
+	_, err = io.Copy(sum, opened)
+	if err == nil {
+		_, err = opened.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		return "", err
+	}
+	request, err := caller.object(http.MethodPut, bucket, key, opened, size, hex.EncodeToString(sum.Sum(nil)))
+	if err != nil {
+		return "", err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("the upload of %s to %s failed: %s", key, bucket, response.Status)
+	}
+	version := response.Header.Get("x-amz-version-id")
+	if version == "" {
+		return "", errors.New("the bucket " + bucket + " keeps no versions")
+	}
+	return version, nil
+}
+
+// exists reports whether the bucket holds the object. A role without s3:ListBucket gets 403 for an absent one.
+func (caller awsCaller) exists(bucket, key string) (bool, error) {
+	request, err := caller.object(http.MethodGet, bucket, key, nil, 0, hashed(nil))
+	if err != nil {
+		return false, err
+	}
+	_, err = content(request)
+	var failed *statusError
+	if errors.As(err, &failed) && (failed.status == http.StatusNotFound || failed.status == http.StatusForbidden) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // checkout writes the files of the commit under directory, from CodeCommit's API.

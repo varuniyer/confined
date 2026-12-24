@@ -2,7 +2,7 @@
 
 `ci` in [`ci/`](../ci) checks a commit of the CodeCommit repository `confined` on a throwaway instance whose PID 1 is confined. `ci run` reads the instance's tags and the role's credentials from the instance metadata service, and it calls CodeCommit and S3 with Signature Version 4 over Go's standard library. It takes the run from these tags:
 
-- `Phase` is `check` or `build`.
+- `Phase` is `check`, `build`, or, for [the boot test](#the-build-phase) of a new image, `boot`, at which `ci` only powers its instance off.
 - `Commit` is the commit's ID of 40 hex digits.
 - `Run` names the run, and `Bucket` names the log bucket.
 
@@ -18,7 +18,9 @@ The run formats the blank volume of 40 GiB and mounts it at `/var`. The image's 
 
 ## The build phase
 
-The build phase takes a run whose `Phase` tag is `build`, and it powers off as the check phase does. It makes [an image](#the-images-disk) from the commit and records its AMI in `/confined-ci/image` and the previous one in `/confined-ci/previous-image`. It removes every older CI image.
+The build phase takes a run whose `Phase` tag is `build`, and it powers off as the check phase does. It makes [an image](#the-images-disk) from the commit and starts an instance of it, which records a pass once `ci` runs under its confined. It then publishes the image's tree, without its Go and resolver link, as `builder.tar` in the release bucket and replaces the bucket's `latest`. The build of [bootc-sealed-VM](https://github.com/varuniyer/bootc-sealed-VM) starts its stages from that archive. It records the new AMI in `/confined-ci/image` and the previous one in `/confined-ci/previous-image`, and it removes every older CI image. The instance's `BootTemplate`, `KeyId`, and `ReleaseBucket` tags name the launch template of the boot test, the KMS key, and the release bucket.
+
+`latest` holds the base64 ECDSA signature of the KMS key, a newline, and the signed manifest: `release`, `commit`, the archive's S3 `version`, and `builder` with the archive's `size` and the SHA-256 of each 4 MiB in `chunk_sha256`.
 
 ## Signed and unsigned inputs
 

@@ -186,6 +186,10 @@ func (current runTags) key(name string) string {
 }
 
 func perform(current runTags) error {
+	// The boot test of a new image needs only the record that ci runs under its confined.
+	if current.phase == "boot" {
+		return nil
+	}
 	if err := current.caller.put(current.bucket, current.key("booted"), nil); err != nil {
 		return err
 	}
@@ -212,7 +216,7 @@ func perform(current runTags) error {
 	case "check":
 		return check(source, goRoot)
 	case "build":
-		return build(current, source, goRoot)
+		return build(current, commit, source, goRoot)
 	}
 	return fmt.Errorf("the Phase tag holds %q", current.phase)
 }

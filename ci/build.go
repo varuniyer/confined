@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ type ec2Items struct {
 	SnapshotID string   `xml:"snapshotId"`
 	Statuses   []string `xml:"snapshotSet>item>status"`
 	ImageID    string   `xml:"imageId"`
+	Instance   string   `xml:"instancesSet>item>instanceId"`
 	Images     []struct {
 		ImageID    string `xml:"imageId"`
 		SnapshotID string `xml:"blockDeviceMapping>item>ebs>snapshotId"`
@@ -92,6 +94,32 @@ func makeImage(caller awsCaller, name, goRoot, source string) (string, error) {
 	return image.ImageID, err
 }
 
+// bootTest starts an instance of the image, which records a pass once ci runs under its confined, and ends it.
+func bootTest(current runTags, image string) error {
+	template, err := tag("BootTemplate")
+	if err != nil {
+		return err
+	}
+	parameters := []string{"LaunchTemplate.LaunchTemplateId", template, "ImageId", image, "MinCount", "1", "MaxCount", "1",
+		"TagSpecification.1.ResourceType", "instance"}
+	for i, pair := range [][2]string{{"Name", imageName}, {"Phase", "boot"}, {"Run", current.runID}, {"Bucket", current.bucket}} {
+		prefix := "TagSpecification.1.Tag." + strconv.Itoa(i+1)
+		parameters = append(parameters, prefix+".Key", pair[0], prefix+".Value", pair[1])
+	}
+	var launched ec2Items
+	if err := current.caller.ec2Query(&launched, "RunInstances", parameters...); err != nil {
+		return err
+	}
+	failed := waitFor(10*time.Minute, func() error {
+		found, err := current.caller.exists(current.bucket, "runs/"+current.runID+"/boot/passed")
+		if err == nil && !found {
+			err = fmt.Errorf("the instance %s of %s recorded no pass", launched.Instance, image)
+		}
+		return err
+	})
+	return errors.Join(failed, current.caller.ec2Query(nil, "TerminateInstances", "InstanceId.1", launched.Instance))
+}
+
 // promote makes the image the one that the next run starts, keeps previous as the previous image, and removes
 // every other CI image.
 func promote(caller awsCaller, image, previous string) error {
@@ -118,10 +146,25 @@ func promote(caller awsCaller, image, previous string) error {
 	return nil
 }
 
-// build makes the next CI image from the commit, whose source it only compiles, and promotes it.
-func build(current runTags, source, goRoot string) error {
+// build makes the next CI image from the commit, whose source it only compiles, boots it, publishes its tree as
+// the builder, and promotes it.
+func build(current runTags, commit, source, goRoot string) error {
 	image, err := makeImage(current.caller, imageName+"-"+current.runID, goRoot, source)
 	if err != nil {
+		return err
+	}
+	if err := bootTest(current, image); err != nil {
+		return err
+	}
+	keyID, err := tag("KeyId")
+	if err != nil {
+		return err
+	}
+	releaseBucket, err := tag("ReleaseBucket")
+	if err != nil {
+		return err
+	}
+	if err := current.caller.publishBuilder(releaseBucket, keyID, commit, work+"/tree", work, uint64(time.Now().Unix())); err != nil {
 		return err
 	}
 	previous, err := metadata("ami-id")
