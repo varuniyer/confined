@@ -94,3 +94,54 @@ func TestBlankDiskPassesOverAPartitionedDisk(t *testing.T) {
 		t.Errorf("blankDisk of 30 GiB returned %q", found)
 	}
 }
+
+func TestCheckVersion(t *testing.T) {
+	makefile := func(sublevel, extra string) string {
+		return "# SPDX\nVERSION = 7\nPATCHLEVEL = 3\nSUBLEVEL = " + sublevel + "\nEXTRAVERSION =" + extra + "\nNAME = x\n"
+	}
+	for _, test := range []struct {
+		makefile, release string
+		fails             bool
+	}{
+		{makefile("11", ""), "7.3.11", false},
+		{makefile("0", ""), "7.3", false},
+		{makefile("10", ""), "7.3.11", true},
+		{makefile("11", " -rc1"), "7.3.11", true},
+	} {
+		if err := checkVersion(test.makefile, test.release); (err != nil) != test.fails {
+			t.Errorf("%s: %v", test.release, err)
+		}
+	}
+}
+
+func TestCheckFragment(t *testing.T) {
+	configuration := "CONFIG_CFI=y\n# CONFIG_RUST is not set\nCONFIG_LSM=\"landlock,yama\"\n"
+	if err := checkFragment(configuration, "# A comment.\nCONFIG_CFI=y\n# CONFIG_RUST is not set\n# CONFIG_ABSENT is not set\n"); err != nil {
+		t.Error(err)
+	}
+	for _, fragment := range []string{"CONFIG_PCI=y\n", "CONFIG_CFI=m\n", "# CONFIG_CFI is not set\n", "CONFIG_LSM=\"landlock\"\n"} {
+		if err := checkFragment(configuration, fragment); err == nil {
+			t.Errorf("checkFragment accepted %q", fragment)
+		}
+	}
+}
+
+func TestCheckStatusRefusesRevokedAndExpiredKeys(t *testing.T) {
+	const prefix = "[GNUPG:] NEWSIG\n[GNUPG:] "
+	valid := func(signed string) string {
+		return "\n[GNUPG:] VALIDSIG AAAA 2020-01-01 " + signed + " 0 4 0 22 8 00 BBBB\n"
+	}
+	expiry := expiries("pub:e:255:22:X:1:200:::::\nfpr:::::::::BBBB:\n")
+	for status, passes := range map[string]bool{
+		prefix + "GOODSIG X a" + valid("300"):   true,
+		prefix + "EXPKEYSIG X a" + valid("100"): true,
+		prefix + "EXPKEYSIG X a" + valid("200"): false,
+		prefix + "REVKEYSIG X a" + valid("100"): false,
+		prefix + "EXPSIG X a" + valid("100"):    false,
+		"[GNUPG:] NEWSIG\n":                     false,
+	} {
+		if err := checkStatus(status, expiry); (err == nil) != passes {
+			t.Errorf("%q: %v", status, err)
+		}
+	}
+}

@@ -118,6 +118,19 @@ func sign(request *http.Request, keys credentials, service, region, payloadHash 
 	request.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+keys.AccessKeyId+"/"+scope+", SignedHeaders="+signedHeaders+", Signature="+hex.EncodeToString(key))
 }
 
+// download writes the body of the address to the file.
+func download(address, file string) error {
+	request, err := http.NewRequest(http.MethodGet, address, nil)
+	if err != nil {
+		return err
+	}
+	body, err := content(request)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(file, body, 0o644)
+}
+
 // An awsCaller calls AWS in one region as the instance's role.
 type awsCaller struct{ region string }
 
