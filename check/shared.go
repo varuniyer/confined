@@ -18,13 +18,15 @@ import (
 
 var architectures = []string{"arm64", "amd64"}
 
+// homeName and temporaryName are the directories of the work directory that serve as HOME and TMPDIR.
+const homeName, temporaryName = "home", "tmp"
+
 func preparedCommand(directory string, env []string, name string, arguments ...string) *exec.Cmd {
 	prepared := exec.Command(name, arguments...)
 	prepared.Dir, prepared.Env = directory, append(os.Environ(), env...)
 	return prepared
 }
 
-// The error of runPrepared states the whole command line.
 func runPrepared(command *exec.Cmd) error {
 	if err := command.Run(); err != nil {
 		return fmt.Errorf("%s: %w", strings.Join(command.Args, " "), err)
@@ -105,8 +107,8 @@ func dnfInstall(packages ...string) error {
 	return run(os.Stdout, "", nil, "dnf", append([]string{"-y", "-q", "install"}, packages...)...)
 }
 
-// workDirectory makes a directory outside /tmp, which is memory on Fedora, and copies each source into it under its
-// name. nobody owns all of it. The builds and tests of this process and its children write there.
+// workDirectory returns a directory that user nobody owns, outside /tmp, which is memory on Fedora. It holds a copy of each
+// source under its name, and the builds and tests of this process and its children write there.
 func workDirectory(sources map[string]string) (string, error) {
 	work, err := os.MkdirTemp("/var/tmp", "c.")
 	if err != nil {
@@ -121,7 +123,7 @@ func workDirectory(sources map[string]string) (string, error) {
 			return work, err
 		}
 	}
-	for _, name := range []string{"home", "tmp"} {
+	for _, name := range []string{homeName, temporaryName} {
 		if err := os.Mkdir(filepath.Join(work, name), 0o755); err != nil {
 			return work, err
 		}
@@ -153,18 +155,15 @@ func runUnprivileged(work string, arguments ...string) error {
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr
 	command.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
 	for _, name := range []string{"GOPATH", "GOCACHE", "GOMODCACHE", "XDG_CACHE_HOME"} {
-		if err := os.Unsetenv(name); err != nil {
-			return err
-		}
+		os.Unsetenv(name)
 	}
-	command.Env = append(os.Environ(), "HOME="+work+"/home", "TMPDIR="+work+"/tmp")
+	command.Env = append(os.Environ(), "HOME="+filepath.Join(work, homeName), "TMPDIR="+filepath.Join(work, temporaryName))
 	finished := make(chan error)
 	go func() {
 		// no_new_privs belongs to a thread and passes to the processes that the thread starts. The thread ends with
 		// this goroutine, which keeps it locked.
 		runtime.LockOSThread()
-		const setNoNewPrivileges = 38
-		if _, _, errno := syscall.Syscall(syscall.SYS_PRCTL, setNoNewPrivileges, 1, 0); errno != 0 {
+		if _, _, errno := syscall.Syscall(syscall.SYS_PRCTL, 38 /* PR_SET_NO_NEW_PRIVS */, 1, 0); errno != 0 {
 			finished <- errno
 			return
 		}
@@ -173,7 +172,6 @@ func runUnprivileged(work string, arguments ...string) error {
 	return <-finished
 }
 
-// The gofmt under GOROOT belongs to the toolchain that runs the checks.
 func gofmt(log io.Writer, directory string) error {
 	goroot, err := capturedOutput(log, directory, nil, "go", "env", "GOROOT")
 	if err != nil {
@@ -186,14 +184,13 @@ func gofmt(log io.Writer, directory string) error {
 	return err
 }
 
-// exitOnFailure runs the check and exits with status 1 when it fails or a signal arrived. A signal leaves the check
-// running, so its deferred removals follow the children that the signal ends.
+// exitOnFailure runs the check and exits with status 1 when it fails or a signal arrived.
 func exitOnFailure(body func() error) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	err := body()
 	if err == nil && len(signals) > 0 {
-		err = fmt.Errorf("received %s", <-signals)
+		err = fmt.Errorf("the check received %s and stopped", <-signals)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "check:", err)

@@ -182,7 +182,7 @@ func rootTests(work string) error {
 	log := io.MultiWriter(os.Stdout, &printed)
 	for _, test := range []string{"init.test", "packet-filter.test"} {
 		// Fedora mounts /tmp with nosuid, and a test executes a set-group-ID binary from TMPDIR.
-		if err := run(log, work+"/repository/init", []string{"TMPDIR=" + work + "/tmp"}, work+"/commands/"+test, "-test.v"); err != nil {
+		if err := run(log, work+"/repository/init", []string{"TMPDIR=" + filepath.Join(work, temporaryName)}, work+"/commands/"+test, "-test.v"); err != nil {
 			return err
 		}
 	}
