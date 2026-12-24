@@ -58,6 +58,7 @@ type step struct {
 	SwitchRoot     *switchRootStep `json:"switch_root"`
 	TimeoutSeconds *int            `json:"timeout_seconds"`
 	Capabilities   *[]string       `json:"capabilities"`
+	defaultSettings
 }
 
 // The launch image of the init applies a confinement to itself before it becomes the service. The system
@@ -129,7 +130,8 @@ type launchSettings struct {
 	confinement
 	NetworkNamespaceDescriptor *int `json:"network_namespace_descriptor"`
 	OutsideDomains             bool `json:"outside_domains"`
-	opensCommandAlone          bool
+	defaultSettings
+	opensCommandAlone bool
 }
 
 // The connection limiter holds the TCP socket at Address. The service gets a Unix socket in its place, or
@@ -175,7 +177,8 @@ type service struct {
 	SELinuxContext          *string                  `json:"selinux_context"`
 	PrivateNetworkNamespace *privateNetworkNamespace `json:"private_network_namespace"`
 	OutsideDomains          bool                     `json:"outside_domains"`
-	UnlimitedLog            bool                     `json:"unlimited_log"`
+	defaultSettings
+	UnlimitedLog bool `json:"unlimited_log"`
 }
 
 // The packet filter drops inbound packets to every port that no service listens on or lists as bound, and
@@ -574,10 +577,10 @@ func (settings configuration) refusal() error {
 		if configuredStep.TimeoutSeconds != nil && *configuredStep.TimeoutSeconds < 1 {
 			return fmt.Errorf("step %d: timeout_seconds is 1 or more", index)
 		}
-		if len(configuredStep.RunCommand) == 0 && configuredStep.Capabilities != nil {
-			return fmt.Errorf("step %d: capabilities stand with a run_command", index)
+		if len(configuredStep.RunCommand) == 0 && (configuredStep.Capabilities != nil || configuredStep.Devices != nil) {
+			return fmt.Errorf("step %d: capabilities and devices stand with a run_command", index)
 		}
-		if err := capabilitiesRefusal(configuredStep.Capabilities); err != nil {
+		if err := errors.Join(capabilitiesRefusal(configuredStep.Capabilities), configuredStep.defaultSettings.refusal()); err != nil {
 			return fmt.Errorf("step %d: %w", index, err)
 		}
 		var flags []string
@@ -689,7 +692,7 @@ func (settings configuration) refusal() error {
 		if configuredService.ArgumentsFile != nil && !filepath.IsAbs(*configuredService.ArgumentsFile) {
 			return fmt.Errorf("%s: the arguments_file %q is other than an absolute path", configuredService.Name, *configuredService.ArgumentsFile)
 		}
-		if err := capabilitiesRefusal(configuredService.Capabilities); err != nil {
+		if err := errors.Join(capabilitiesRefusal(configuredService.Capabilities), configuredService.defaultSettings.refusal()); err != nil {
 			return fmt.Errorf("%s: %w", configuredService.Name, err)
 		}
 		if configuredService.MemoryMax != nil && !regexp.MustCompile(`^(max|[0-9]+[KMGTPE]?)$`).MatchString(*configuredService.MemoryMax) {
@@ -1031,7 +1034,7 @@ func perform(index int, configuredStep step) error {
 		return mount(device, configuredStep.Partition.filesystem)
 	case len(configuredStep.RunCommand) > 0:
 		// A step stays outside every Landlock domain.
-		command, files := throughLaunch(resolvedCommand(configuredStep.RunCommand), nil, launchSettings{Capabilities: configuredStep.Capabilities, OutsideDomains: true}, nil, nil)
+		command, files := throughLaunch(resolvedCommand(configuredStep.RunCommand), nil, launchSettings{Capabilities: configuredStep.Capabilities, OutsideDomains: true, defaultSettings: configuredStep.defaultSettings}, nil, nil)
 		pid, done, err := start(configuredStep.RunCommand[0], command, nil, files, nil, nil, false, false)
 		if err != nil {
 			return err
@@ -1214,8 +1217,13 @@ func launch(settings launchSettings, command []string) error {
 		if err == nil {
 			err = protectPaths()
 		}
+		// The root of a process with a path list holds only the listed devices. The masks take the /dev/null of
+		// the machine, so they precede the new /dev.
+		if err == nil && !settings.listsPaths() {
+			err = mountDevices(settings.listedDevices())
+		}
 		if err != nil {
-			return fmt.Errorf("the protected paths: %w", err)
+			return fmt.Errorf("the mount namespace: %w", err)
 		}
 	}
 	handledPortAccesses := uint64(0)
@@ -1816,7 +1824,7 @@ func supervise(configuredService service, started chan<- error) {
 			if err = prepare(); err == nil {
 				command = resolvedCommand(configuredService.Command)
 				// Every service starts through the launch image, which makes its Landlock domain unless it is outside_domains.
-				command, files = throughLaunch(command, files, launchSettings{userAndGroup: configuredService.userAndGroup, Capabilities: configuredService.Capabilities, confinement: configuredService.confinement, OutsideDomains: configuredService.OutsideDomains}, networkNamespace, &cgroup)
+				command, files = throughLaunch(command, files, launchSettings{userAndGroup: configuredService.userAndGroup, Capabilities: configuredService.Capabilities, confinement: configuredService.confinement, OutsideDomains: configuredService.OutsideDomains, defaultSettings: configuredService.defaultSettings}, networkNamespace, &cgroup)
 			} else {
 				releaseInReverse(releases)
 				for _, file := range files {

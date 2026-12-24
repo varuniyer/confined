@@ -201,6 +201,8 @@ func init() {
 			write("environment", string(read("/proc/1/environ")))
 			touch("done")
 		},
+		"write-defaults-report": func(arguments []string) { write(arguments[0], defaultsReport()) },
+		"make-test-devices":     func([]string) { makeTestDevices() },
 		// The sleep holds the output of its caller open after the caller ends.
 		"leave-sleep": func([]string) {
 			command := exec.Command("/usr/bin/sleep", "300")
