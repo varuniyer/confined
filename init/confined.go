@@ -4,6 +4,7 @@ package main
 
 import (
 	"confined/init/log-copier"
+	"confined/init/loopback"
 	"confined/init/packet-filter"
 	"encoding/binary"
 	"encoding/json"
@@ -1779,11 +1780,7 @@ func supervise(configuredService service, started chan<- error) {
 					socket, err = syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 				}
 				if err == nil {
-					// The request is an ifreq that names lo and sets IFF_UP, for SIOCSIFFLAGS.
-					request := [40]byte{'l', 'o', 16: 1}
-					if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(socket), syscall.SIOCSIFFLAGS, uintptr(unsafe.Pointer(&request))); errno != 0 {
-						err = errno
-					}
+					err = loopback.BringUp(socket)
 				}
 				if err == nil {
 					networkNamespace, err = os.Open("/proc/thread-self/ns/net")

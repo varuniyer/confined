@@ -1,6 +1,7 @@
 package main
 
 import (
+	"confined/init/stream-links"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -99,10 +100,11 @@ func mountDevices(openedDevices []tree) error {
 			return fmt.Errorf("mounting %s: %w", mounted.target, err)
 		}
 	}
-	for name, target := range map[string]string{"fd": "/proc/self/fd", "stdin": "/proc/self/fd/0", "stdout": "/proc/self/fd/1", "stderr": "/proc/self/fd/2", "ptmx": "pts/ptmx"} {
-		if err := os.Symlink(target, "/dev/"+name); err != nil {
-			return err
-		}
+	if err := streamlinks.Make(); err != nil {
+		return err
+	}
+	if err := os.Symlink("pts/ptmx", "/dev/ptmx"); err != nil {
+		return err
 	}
 	for _, device := range openedDevices {
 		if err := device.moveTo(device.path); err != nil {

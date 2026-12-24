@@ -1,6 +1,7 @@
 package packetfilter
 
 import (
+	"confined/init/loopback"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -239,10 +240,8 @@ func TestAttachedProgramsLimitConnectionsAndRestrictAnAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The request is an ifreq that names lo and sets IFF_UP, for SIOCSIFFLAGS.
-	request := [40]byte{'l', 'o', 16: 1}
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(socket), syscall.SIOCSIFFLAGS, uintptr(unsafe.Pointer(&request))); errno != 0 {
-		t.Fatal(errno)
+	if err := loopback.BringUp(socket); err != nil {
+		t.Fatal(err)
 	}
 	syscall.Close(socket)
 	// The limited port listens on a socket of both families, whose IPv4 connections the programs count too.
@@ -266,7 +265,7 @@ func TestAttachedProgramsLimitConnectionsAndRestrictAnAddress(t *testing.T) {
 			}
 		}()
 	}
-	loopback, err := net.InterfaceByName("lo")
+	lo, err := net.InterfaceByName("lo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +276,7 @@ func TestAttachedProgramsLimitConnectionsAndRestrictAnAddress(t *testing.T) {
 	restricted := netip.MustParseAddr("127.0.0.2")
 	filter, err := Attach(Rules{TCPPorts: []int{8025, 8080}, LowestEphemeralPort: 32768, HighestEphemeralPort: 60999,
 		TCPLimits: []TCPLimit{{Port: 8025, OpenConnections: 2}}, BlockSeconds: 2,
-		RestrictedAddresses: []netip.Addr{restricted}}, cgroup, []int{loopback.Index})
+		RestrictedAddresses: []netip.Addr{restricted}}, cgroup, []int{lo.Index})
 	if err != nil {
 		t.Fatal(err)
 	}

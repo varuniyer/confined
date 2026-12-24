@@ -1,6 +1,7 @@
 package main
 
 import (
+	"confined/init/loopback"
 	packetfilter "confined/init/packet-filter"
 	"errors"
 	"fmt"
@@ -12,7 +13,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-	"unsafe"
 )
 
 // The test runs itself again in a network namespace of its own, where it attaches the filter to loopback
@@ -39,10 +39,8 @@ func TestAServiceReachesItsRestrictedAddressAfterAStartThatNeverExecuted(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The request is an ifreq that names lo and sets IFF_UP, for SIOCSIFFLAGS.
-	request := [40]byte{'l', 'o', 16: 1}
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(socket), syscall.SIOCSIFFLAGS, uintptr(unsafe.Pointer(&request))); errno != 0 {
-		t.Fatal(errno)
+	if err := loopback.BringUp(socket); err != nil {
+		t.Fatal(err)
 	}
 	syscall.Close(socket)
 	listener, err := net.Listen("tcp4", "127.0.0.2:0")
@@ -50,13 +48,13 @@ func TestAServiceReachesItsRestrictedAddressAfterAStartThatNeverExecuted(t *test
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	loopback, err := net.InterfaceByName("lo")
+	lo, err := net.InterfaceByName("lo")
 	if err != nil {
 		t.Fatal(err)
 	}
 	address := netip.MustParseAddr("127.0.0.2")
 	attachedFilter, err = packetfilter.Attach(packetfilter.Rules{TCPPorts: []int{listener.Addr().(*net.TCPAddr).Port}, LowestEphemeralPort: 32768, HighestEphemeralPort: 60999,
-		RestrictedAddresses: []netip.Addr{address}}, "/sys/fs/cgroup", []int{loopback.Index})
+		RestrictedAddresses: []netip.Addr{address}}, "/sys/fs/cgroup", []int{lo.Index})
 	if errors.Is(err, syscall.EPERM) {
 		t.Skip("loading a program takes CAP_BPF in the first user namespace")
 	}
