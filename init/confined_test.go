@@ -688,6 +688,7 @@ func TestInitCutsALongLineReplacesControlCharactersAndDropsExcessLines(t *testin
 		{"name": "long", "wait": true, "command": `+testCommandList("print-long-line")+`},
 		{"name": "forging", "wait": true, "command": `+testCommandList("print-forged-line")+`},
 		{"name": "excess", "wait": true, "command": ["/usr/bin/seq", "1", "1000"]},
+		{"name": "building", "wait": true, "unlimited_log": true, "command": ["/usr/bin/seq", "1", "100"]},
 		{"name": "last", "wait": true, "command": ["/bin/touch", "done"]}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil {
@@ -700,6 +701,7 @@ func TestInitCutsALongLineReplacesControlCharactersAndDropsExcessLines(t *testin
 		"confined: long: " + strings.Repeat("0", 256) + "\nconfined: long: dropped 234 lines\nconfined: long: ended with status 0\n",
 		"confined: forging: a?confined: failed: forged?[2J\n",
 		"confined: excess: 40\nconfined: excess: dropped 960 lines\nconfined: excess: ended with status 0\n",
+		"confined: building: 99\nconfined: building: 100\nconfined: building: ended with status 0\n",
 	} {
 		if !strings.Contains(string(logged), expected) {
 			t.Errorf("the init logged %q, which lacks %q", logged, expected)

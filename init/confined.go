@@ -175,6 +175,7 @@ type service struct {
 	SELinuxContext          *string                  `json:"selinux_context"`
 	PrivateNetworkNamespace *privateNetworkNamespace `json:"private_network_namespace"`
 	OutsideDomains          bool                     `json:"outside_domains"`
+	UnlimitedLog            bool                     `json:"unlimited_log"`
 }
 
 // The packet filter drops inbound packets to every port that no service listens on or lists as bound, and
@@ -724,6 +725,10 @@ func (settings configuration) refusal() error {
 		if (configuredService.UserNumber != nil || configuredService.GroupNumber != nil) && !configuredService.userAndGroup.named() {
 			return fmt.Errorf("%s: a service names a user_number and a group_number greater than 0 together", configuredService.Name)
 		}
+		// The subreaper, which takes over each output, limits every name.
+		if configuredService.UnlimitedLog && settings.DropPrivileges != nil {
+			return fmt.Errorf("%s: unlimited_log is set beside drop_privileges", configuredService.Name)
+		}
 		if configuredService.OutsideDomains && (configuredService.userAndGroup != (userAndGroup{}) || configuredService.confinement != (confinement{}) || configuredService.PrivateNetworkNamespace != nil) {
 			return fmt.Errorf("%s: outside_domains is for a service of user 0 without user and group numbers, confinement settings, and private_network_namespace", configuredService.Name)
 		}
@@ -855,7 +860,7 @@ func waitForEveryChild() {
 // The channel that start returns receives the child's wait status once the log copier has logged every line of
 // the child's output. It receives the status a second after the child ended while a process still holds
 // the output's pipe open, and the log copier goes on logging until the init's next image.
-func start(name string, command, environment []string, files []*os.File, cgroup *string, limits map[string]string, endsInitWhenExited bool) (int, chan syscall.WaitStatus, error) {
+func start(name string, command, environment []string, files []*os.File, cgroup *string, limits map[string]string, endsInitWhenExited, unlimitedLog bool) (int, chan syscall.WaitStatus, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return 0, nil, err
@@ -907,7 +912,7 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 	logCopiers.Add(1)
 	go func() {
 		// A step is the one child without a cgroup.
-		logcopier.Lines(reader, name, cgroup != nil, logLine)
+		logcopier.Lines(reader, name, cgroup != nil && !unlimitedLog, logLine)
 		close(copyEnded)
 		logCopiers.Done()
 		waitStatusChannelsLock.Lock()
@@ -972,7 +977,7 @@ func perform(index int, configuredStep step) error {
 	case len(configuredStep.RunCommand) > 0:
 		// A step stays outside every Landlock domain.
 		command, files := throughLaunch(resolvedCommand(configuredStep.RunCommand), nil, launchSettings{Capabilities: configuredStep.Capabilities, OutsideDomains: true}, nil, nil)
-		pid, done, err := start(configuredStep.RunCommand[0], command, nil, files, nil, nil, false)
+		pid, done, err := start(configuredStep.RunCommand[0], command, nil, files, nil, nil, false, false)
 		if err != nil {
 			return err
 		}
@@ -1506,7 +1511,7 @@ func startHelper(name string, command []string, settings launchSettings, network
 	var began time.Time
 	startVerified := func() (chan syscall.WaitStatus, error) {
 		began = time.Now()
-		pid, done, err := start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", swapLimit: "0", "pids.max": "256"}, true)
+		pid, done, err := start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", swapLimit: "0", "pids.max": "256"}, true, false)
 		if err == nil {
 			if err = verify(pid, service{Name: name, userAndGroup: settings.userAndGroup, confinement: settings.confinement}, cgroup, networkNamespace); err != nil {
 				<-done
@@ -1784,7 +1789,7 @@ func supervise(configuredService service, started chan<- error) {
 				err = allowRestrictedAddresses(configuredService.Name, cgroup)
 			}
 			if err == nil {
-				pid, done, err = start(configuredService.Name, arguments, configuredService.Environment, files, &cgroup, limits, configuredService.Restart)
+				pid, done, err = start(configuredService.Name, arguments, configuredService.Environment, files, &cgroup, limits, configuredService.Restart, configuredService.UnlimitedLog)
 			}
 		}
 		if done != nil {
