@@ -452,3 +452,15 @@ func TestDenyAttachesTwiceToOneCgroup(t *testing.T) {
 		}
 	}
 }
+
+func TestDenyProgramsOfEachFamilyPassTheVerifier(t *testing.T) {
+	skipWithoutBPF(t)
+	for _, addresses := range [][]netip.Addr{nil, {netip.MustParseAddr("192.0.2.2")}, {netip.MustParseAddr("fd00:ec2::254")}} {
+		program, err := load(cgroupSKBProgram, denyProgram(addresses))
+		if err != nil {
+			t.Errorf("the program of %v: %v", addresses, err)
+			continue
+		}
+		syscall.Close(program)
+	}
+}
