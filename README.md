@@ -33,6 +33,7 @@ You need Go, and Podman to run the init as PID 1 of a container.
 - [The configuration's steps](docs/steps.md) covers the members of `/etc/confined.json` and each step.
 - [The defaults](docs/defaults.md) covers what every service and step gets without a setting.
 - [A service's settings](docs/service-settings.md) covers each setting of a service, its connection limiters, its private network namespace, and its confinement.
+- [The run mode](docs/run.md) covers running services once on a running machine.
 - [The packet filter](docs/packet-filter.md) covers the `packet_filter` table: the inbound port allowlist, the limits on a source, and the restricted addresses.
 - [A service's user and group](docs/service-user-and-group.md) covers the user and group numbers of a service and of each helper.
 - [An init that drops its privileges](docs/privilege-drop.md) covers the `drop_privileges` table and the subreaper.

@@ -338,8 +338,11 @@ func allowRestrictedAddresses(name, cgroup string) error {
 	return attachedFilter.Allow(name, id, addresses)
 }
 
+// cgroupRoot is the cgroup above each service's. A run without PID 1 takes it from its argument.
+var cgroupRoot = "/sys/fs/cgroup"
+
 func serviceCgroup(name string) string {
-	return "/sys/fs/cgroup/" + name
+	return cgroupRoot + "/" + name
 }
 
 // A cgroup's ID is the inode number of its directory.
@@ -494,6 +497,37 @@ func writeKernelSettings(settings []kernelSetting) error {
 
 // Each process outside a service or a helper runs in this cgroup, so the cgroup above holds none.
 const initCgroup = "/sys/fs/cgroup/init"
+
+// The kernel kills every process of a cgroup whose cgroup.kill receives 1.
+func killCgroup(cgroup string) error {
+	return os.WriteFile(cgroup+"/cgroup.kill", []byte("1"), 0)
+}
+
+// removeCgroup removes the cgroup, for up to a second while its killed processes end.
+func removeCgroup(cgroup string) {
+	for deadline := time.Now().Add(time.Second); os.Remove(cgroup) != nil && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func releaseInReverse(releases []func()) {
+	for _, release := range slices.Backward(releases) {
+		release()
+	}
+}
+
+// enableControllers moves the processes into the init cgroup below cgroup, because a cgroup with processes of its
+// own enables no controller, and enables the memory, pids, and cpu controllers for the cgroups below cgroup.
+func enableControllers(cgroup string, processes []string) error {
+	leaf := cgroup + "/" + filepath.Base(initCgroup)
+	if err := os.MkdirAll(leaf, 0o755); err != nil {
+		return err
+	}
+	for _, process := range processes {
+		os.WriteFile(leaf+"/cgroup.procs", []byte(process), 0)
+	}
+	return os.WriteFile(cgroup+"/cgroup.subtree_control", []byte("+memory +pids +cpu"), 0)
+}
 
 // A helper's cgroup carries its service's name and one of these endings, the limiter's with its table's index.
 const limiterCgroupEnding, proxyCgroupEnding = "-limiter-", "-proxy"
@@ -792,6 +826,22 @@ func (settings configuration) refusal() error {
 	return nil
 }
 
+// load reads the configuration of the file into loaded and returns why the init refuses it.
+func load(configurationFile string) error {
+	file, err := os.Open(configurationFile)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	// A misspelled key would otherwise start its service without the confinement the key names.
+	decoder := json.NewDecoder(file)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&loaded); err != nil {
+		return err
+	}
+	return loaded.refusal()
+}
+
 func capabilitiesRefusal(capabilities *[]string) error {
 	if capabilities != nil {
 		for _, name := range *capabilities {
@@ -912,7 +962,8 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 	logCopiers.Add(1)
 	go func() {
 		// A step is the one child without a cgroup.
-		logcopier.Lines(reader, name, cgroup != nil && !unlimitedLog, logLine)
+		// A run without PID 1 logs a build's output, every line of which is wanted.
+		logcopier.Lines(reader, name, cgroup != nil && !unlimitedLog && os.Getpid() == 1, logLine)
 		close(copyEnded)
 		logCopiers.Done()
 		waitStatusChannelsLock.Lock()
@@ -1428,7 +1479,7 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 		time.Sleep(10 * time.Millisecond)
 	}
 	if mismatch == errNeverExecuted {
-		os.WriteFile(cgroup+"/cgroup.kill", []byte("1"), 0)
+		killCgroup(cgroup)
 		// A launch image that has yet to enter the cgroup ends by its number, which stays its own until
 		// waitForEveryChild has waited for it.
 		waitStatusChannelsLock.Lock()
@@ -1438,9 +1489,7 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 		waitStatusChannelsLock.Unlock()
 		// The next start makes the directory anew, because some kernels end at once each process
 		// that starts in a cgroup after its cgroup.kill was written.
-		for deadline := time.Now().Add(time.Second); os.Remove(cgroup) != nil && time.Now().Before(deadline); {
-			time.Sleep(10 * time.Millisecond)
-		}
+		removeCgroup(cgroup)
 		return mismatch
 	}
 	if mismatch != nil {
@@ -1535,8 +1584,7 @@ func startHelper(name string, command []string, settings launchSettings, network
 				select {
 				case <-done:
 				case <-ending:
-					// The kernel kills every process of a cgroup whose cgroup.kill receives 1.
-					if err := os.WriteFile(cgroup+"/cgroup.kill", []byte("1"), 0); err != nil {
+					if err := killCgroup(cgroup); err != nil {
 						logLine(name, err.Error())
 						return
 					}
@@ -1760,9 +1808,7 @@ func supervise(configuredService service, started chan<- error) {
 				// Every service starts through the launch image, which makes its Landlock domain unless it is outside_domains.
 				command, files = throughLaunch(command, files, launchSettings{userAndGroup: configuredService.userAndGroup, Capabilities: configuredService.Capabilities, confinement: configuredService.confinement, OutsideDomains: configuredService.OutsideDomains}, networkNamespace, &cgroup)
 			} else {
-				for _, release := range slices.Backward(releases) {
-					release()
-				}
+				releaseInReverse(releases)
 				for _, file := range files {
 					file.Close()
 				}
@@ -1831,6 +1877,10 @@ func supervise(configuredService service, started chan<- error) {
 		case configuredService.Restart && loaded.DropPrivileges == nil:
 			waitBeforeStart(configuredService.Name, pause.next(lasted), nil)
 		default:
+			// PID 1 keeps a finished service's helpers. A run without PID 1 ends them before it exits.
+			if os.Getpid() != 1 {
+				releaseInReverse(releases)
+			}
 			return
 		}
 	}
@@ -1885,9 +1935,13 @@ func main() {
 		logLine("failed", fmt.Sprintf("executing %s again: %v", os.Args[0], syscall.Exec(os.Args[0], []string{"execute_again", "0"}, []string{pathAssignment})))
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
 	}
+	if os.Getpid() != 1 && len(os.Args) == 4 && os.Args[1] == "run" {
+		cgroupRoot = strings.TrimSuffix(os.Args[3], "/")
+		os.Exit(run(os.Args[2]))
+	}
 	// The launch image is always a child of the init.
 	if os.Getpid() != 1 {
-		err := fmt.Errorf("a process other than PID 1 takes the arguments launch <settings> <command>...")
+		err := fmt.Errorf("a process other than PID 1 takes the arguments launch <settings> <command>... or run <configuration> <cgroup>")
 		if len(os.Args) > 3 && os.Args[1] == "launch" {
 			var settings launchSettings
 			if err = json.Unmarshal([]byte(os.Args[2]), &settings); err == nil {
@@ -1901,16 +1955,7 @@ func main() {
 		logOutput = console
 	}
 	go waitForEveryChild()
-	file, err := os.Open("/etc/confined.json")
-	if err == nil {
-		// A misspelled key would otherwise start its service without the confinement the key names.
-		decoder := json.NewDecoder(file)
-		decoder.DisallowUnknownFields()
-		err = decoder.Decode(&loaded)
-	}
-	if err == nil {
-		err = loaded.refusal()
-	}
+	err := load("/etc/confined.json")
 	// Go's runtime adds GOTRACEBACK=none to the environment of an image that a secure exec started, as an
 	// exec into another SELinux domain is, so the image states its environment again.
 	name, value, _ := strings.Cut(pathAssignment, "=")
@@ -1944,13 +1989,9 @@ func main() {
 	}
 	// A cgroup holds the files of a controller only once its parent's cgroup.subtree_control names it.
 	if len(loaded.Services) > 0 {
-		os.Mkdir(initCgroup, 0o755)
 		// The kernel refuses to move its own threads, which run only in the cgroup of a whole machine.
 		processes, _ := os.ReadFile("/sys/fs/cgroup/cgroup.procs")
-		for _, process := range append(strings.Fields(string(processes)), "1") {
-			os.WriteFile(initCgroup+"/cgroup.procs", []byte(process), 0)
-		}
-		if err := os.WriteFile("/sys/fs/cgroup/cgroup.subtree_control", []byte("+memory +pids +cpu"), 0); err != nil {
+		if err := enableControllers(cgroupRoot, append(strings.Fields(string(processes)), "1")); err != nil {
 			logLine("failed", "enabling the memory, pids, and cpu controllers: "+err.Error())
 			stop(syscall.LINUX_REBOOT_CMD_RESTART)
 		}

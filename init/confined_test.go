@@ -152,7 +152,7 @@ func TestMain(testSuite *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "launch" && os.Args[len(os.Args)-1] == "launch-never-executes" {
 		time.Sleep(time.Hour)
 	}
-	if os.Getpid() == 1 || len(os.Args) > 1 && os.Args[1] == "launch" {
+	if os.Getpid() == 1 || len(os.Args) > 1 && (os.Args[1] == "launch" || os.Args[1] == "run") {
 		// A test's first step writes the seconds of both pauses, and the image of its execute_again step reads them.
 		var first, longest int
 		if pauses, err := os.ReadFile("restart-pauses"); err == nil {
