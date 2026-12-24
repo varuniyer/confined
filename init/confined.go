@@ -80,11 +80,6 @@ func (settings confinement) listsPaths() bool {
 	return settings.ReadPaths != nil || settings.WritePaths != nil || settings.ExecutePaths != nil
 }
 
-// installsFilter reports whether the settings give the process a system call filter.
-func (settings confinement) installsFilter() bool {
-	return settings.AllowedSystemCalls != nil || settings.AllowedSockets != nil
-}
-
 // userAndGroup names the user and the group that a process runs as.
 type userAndGroup struct {
 	UserNumber  *int `json:"user_number"`
@@ -1017,16 +1012,16 @@ func perform(index int, configuredStep step) error {
 	return syscall.Exec(configuredStep.SwitchRoot.NewInit, []string{configuredStep.SwitchRoot.NewInit}, []string{pathAssignment})
 }
 
-// architectureNumbers holds an architecture's seccomp value and the numbers of the system calls that
-// every filter names. The generator reads the launch image's own setns call from the constant
-// setnsNumber, which a test compares with this table.
+// architectureNumbers holds an architecture's seccomp value and the numbers of the system calls that the
+// filters name, of which the default filter alone names personality. A test compares setns with setnsNumber,
+// which the generator reads for the launch image's own setns call.
 type architectureNumbers struct {
-	architecture, clone, clone3, unshare, setns, ioctl, socket, execve, write, exitGroup, bpf uint32
+	architecture, clone, clone3, unshare, setns, ioctl, socket, execve, write, exitGroup, personality uint32
 }
 
 var systemCallNumbers = map[string]architectureNumbers{
-	"arm64": {architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94, bpf: 280},
-	"amd64": {architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231, bpf: 321},
+	"arm64": {personality: 92, architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94},
+	"amd64": {personality: 135, architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231},
 }
 
 // A socketKind is a name of the allowed_sockets setting. Without socketType, every type and protocol of the
@@ -1046,10 +1041,12 @@ var socketKinds = []socketKind{
 }
 
 // systemCallFilter returns the seccomp program of an allowed_system_calls list and an allowed_sockets list, each
-// nil without its setting. Fixed and socket rules come ahead of the list, so they hold for a call that the list names.
-func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectureNumbers) []syscall.SockFilter {
+// nil without its setting. Fixed and socket rules come ahead of the list, so they hold for a call that the list
+// names. Without the list, the filter is the default one of a process with the capabilities.
+func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectureNumbers, capabilityBits uint64) []syscall.SockFilter {
 	// The return value 0x00050000 is SECCOMP_RET_ERRNO, which fails the call with the error in its low bits.
 	const loadWord, jumpEqual, returnValue, failWith = 0x20, 0x15, 0x06, 0x00050000
+	allow := syscall.SockFilter{Code: returnValue, K: 0x7fff0000} // SECCOMP_RET_ALLOW
 	// The kernel's data holds the call's number at offset 0, the architecture at 4, and the low word of
 	// argument i at 16+8*i. The kernel reads the flags of clone and the request of ioctl from that word.
 	loadNumber := syscall.SockFilter{Code: loadWord, K: 0}
@@ -1071,7 +1068,6 @@ func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectur
 	var socketRule []syscall.SockFilter
 	if sockets != nil {
 		var instructions []syscall.SockFilter
-		allow := syscall.SockFilter{Code: returnValue, K: 0x7fff0000}
 		for _, kind := range socketKinds {
 			if !slices.Contains(*sockets, kind.name) {
 				continue
@@ -1086,28 +1082,52 @@ func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectur
 		}
 		socketRule = rule(callNumbers.socket, append(instructions, refuse)...)
 	}
-	if allowed == nil {
-		// Without a list every other call passes, so the filter refuses x32 calls, whose numbers hold bit 30,
-		// io_uring_setup, call 425, whose rings make sockets past the socket rule, and bpf, which changes the packet filter.
-		filter = append(filter, syscall.SockFilter{Code: 0x45, Jf: 1, K: 0x40000000}, refuse)
-		filter = append(filter, rule(425, refuse)...)
-		filter = append(filter, rule(callNumbers.bpf, refuse)...)
-		filter = append(filter, socketRule...)
-		return append(filter, syscall.SockFilter{Code: returnValue, K: 0x7fff0000})
-	}
-	filter = append(filter, rule(callNumbers.clone, withoutNamespace...)...)
-	filter = append(filter, rule(callNumbers.unshare, withoutNamespace...)...)
-	filter = append(filter, rule(callNumbers.setns, refuse)...)
-	filter = append(filter, rule(callNumbers.clone3, syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.ENOSYS)})...)
+	missing := syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.ENOSYS)}
+	namespaces := append(rule(callNumbers.clone, withoutNamespace...), rule(callNumbers.unshare, withoutNamespace...)...)
+	namespaces = append(namespaces, rule(callNumbers.setns, refuse)...)
+	namespaces = append(namespaces, rule(callNumbers.clone3, missing)...)
 	// TIOCSTI and TIOCLINUX put input into a terminal.
-	filter = append(filter, rule(callNumbers.ioctl, syscall.SockFilter{Code: loadWord, K: 24}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 0x5412}, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x541c}, refuse, loadNumber)...)
+	terminalInput := rule(callNumbers.ioctl, syscall.SockFilter{Code: loadWord, K: 24}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 0x5412}, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x541c}, refuse, loadNumber)
+	if allowed == nil {
+		// Without a list every other call passes, so the filter refuses x32 calls, whose numbers hold bit 30.
+		filter = append(filter, syscall.SockFilter{Code: 0x45, Jf: 1, K: 0x40000000}, refuse)
+		// The rings of io_uring make sockets past a socket rule, and bpf changes the packet filter.
+		for _, refused := range refusedCalls {
+			if number, known := refused.numbers[callNumbers.architecture]; known && (sockets != nil && (refused.name == "io_uring_setup" || refused.name == "bpf") || refused.permittedBy&capabilityBits == 0) {
+				filter = append(filter, rule(number, refuse)...)
+			}
+		}
+		// A C library takes "Function not implemented" for a call past highestSystemCall as a kernel without it.
+		filter = append(filter, syscall.SockFilter{Code: 0x25, Jf: 1, K: highestSystemCall}, missing)
+		filter = append(filter, terminalInput...)
+		if capabilityBits&sysAdmin == 0 {
+			filter = append(filter, namespaces...)
+		}
+		// The values of personality that pass are those of Podman's default profile.
+		filter = append(filter, rule(callNumbers.personality, syscall.SockFilter{Code: loadWord, K: 16},
+			syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0}, allow,
+			syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 8}, allow,
+			syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x20000}, allow,
+			syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x20008}, allow,
+			syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0xffffffff}, allow,
+			refuse)...)
+		if sockets == nil {
+			// AF_ALG (38) reaches the kernel's cryptography, and AF_VSOCK (40) reaches the host of a virtual machine.
+			filter = append(filter, rule(callNumbers.socket, syscall.SockFilter{Code: loadWord, K: 16}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 38},
+				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 40}, refuse, loadNumber)...)
+		}
+		filter = append(filter, socketRule...)
+		return append(filter, allow)
+	}
+	filter = append(filter, namespaces...)
+	filter = append(filter, terminalInput...)
 	// The socket rule allows the call, so it stands only where the list holds socket.
 	if slices.Contains(*allowed, int(callNumbers.socket)) {
 		filter = append(filter, socketRule...)
 	}
 	// With write and exit_group, an image whose execve failed reports the error and ends.
 	for _, systemCallNumber := range append(*allowed, int(callNumbers.execve), int(callNumbers.write), int(callNumbers.exitGroup)) {
-		filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: uint32(systemCallNumber)}, syscall.SockFilter{Code: returnValue, K: 0x7fff0000}) // SECCOMP_RET_ALLOW
+		filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: uint32(systemCallNumber)}, allow)
 	}
 	return append(filter, refuse)
 }
@@ -1305,16 +1325,14 @@ func launch(settings launchSettings, command []string) error {
 			return fmt.Errorf("landlock_restrict_self: %w", errno)
 		}
 	}
-	if settings.installsFilter() {
-		callNumbers, known := systemCallNumbers[runtime.GOARCH]
-		if !known {
-			return fmt.Errorf("no system call numbers for %s", runtime.GOARCH)
-		}
-		filter := systemCallFilter(settings.AllowedSystemCalls, settings.AllowedSockets, callNumbers)
-		// The prctl call is PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
-		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
-			return errno
-		}
+	callNumbers, known := systemCallNumbers[runtime.GOARCH]
+	if !known {
+		return fmt.Errorf("no system call numbers for %s", runtime.GOARCH)
+	}
+	filter := systemCallFilter(settings.AllowedSystemCalls, settings.AllowedSockets, callNumbers, capabilityBits)
+	// The prctl call is PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
+	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
+		return errno
 	}
 	if !noNewPrivileges {
 		if err := takeCapabilities(); err != nil {
@@ -1347,7 +1365,7 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 		if setsNoNewPrivileges(configuredService.userAndGroup, configuredService.Capabilities, configuredService.confinement, networkNamespace != nil, configuredService.OutsideDomains) && !strings.Contains(string(status), "\nNoNewPrivs:\t1\n") {
 			return fmt.Errorf("%s runs without no-new-privileges", configuredService.Name)
 		}
-		if configuredService.installsFilter() && !strings.Contains(string(status), "\nSeccomp:\t2\n") {
+		if !strings.Contains(string(status), "\nSeccomp:\t2\n") {
 			return fmt.Errorf("%s runs without its system call filter", configuredService.Name)
 		}
 		if configuredService.UserNumber != nil {

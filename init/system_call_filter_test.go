@@ -2,12 +2,18 @@ package main
 
 import (
 	"encoding/binary"
+	"maps"
+	"os"
+	"regexp"
 	"runtime"
+	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 )
 
-// filterResult runs the seccomp program on a call as the kernel does, for the five instructions that
+// filterResult runs the seccomp program on a call as the kernel does, for the six instructions that
 // systemCallFilter writes.
 func filterResult(t *testing.T, filter []syscall.SockFilter, architecture, systemCallNumber uint32, arguments ...uint64) uint32 {
 	data := make([]byte, 64)
@@ -24,8 +30,8 @@ func filterResult(t *testing.T, filter []syscall.SockFilter, architecture, syste
 			accumulator = binary.LittleEndian.Uint32(data[instruction.K:])
 		case 0x54:
 			accumulator &= instruction.K
-		case 0x15, 0x45:
-			if instruction.Code == 0x15 && accumulator == instruction.K || instruction.Code == 0x45 && accumulator&instruction.K != 0 {
+		case 0x15, 0x25, 0x45:
+			if instruction.Code == 0x15 && accumulator == instruction.K || instruction.Code == 0x25 && accumulator > instruction.K || instruction.Code == 0x45 && accumulator&instruction.K != 0 {
 				position += int(instruction.Jt)
 			} else {
 				position += int(instruction.Jf)
@@ -82,11 +88,11 @@ func TestSystemCallFilter(t *testing.T) {
 			{"a listed ioctl with TIOCSTI and bits above the low word", list, callNumbers.ioctl, []uint64{0, 0x100005412}, notPermitted},
 			{"an unlisted ioctl with TCGETS", []int{0}, callNumbers.ioctl, []uint64{0, 0x5401}, notPermitted},
 		} {
-			if result := filterResult(t, systemCallFilter(&call.list, nil, systemCallNumbers[name]), callNumbers.architecture, call.systemCallNumber, call.arguments...); result != call.expected {
+			if result := filterResult(t, systemCallFilter(&call.list, nil, systemCallNumbers[name], 0), callNumbers.architecture, call.systemCallNumber, call.arguments...); result != call.expected {
 				t.Errorf("%s: %s gave %#x in place of %#x", name, call.description, result, call.expected)
 			}
 		}
-		if result := filterResult(t, systemCallFilter(&list, nil, systemCallNumbers[name]), callNumbers.other, callNumbers.listed); result != 0x80000000 {
+		if result := filterResult(t, systemCallFilter(&list, nil, systemCallNumbers[name], 0), callNumbers.other, callNumbers.listed); result != 0x80000000 {
 			t.Errorf("%s: a listed call of the other architecture gave %#x", name, result)
 		}
 	}
@@ -120,7 +126,7 @@ func TestSystemCallFilterChecksTheSocketThatACallAsksFor(t *testing.T) {
 		{"a Unix stream under an empty list", list, []string{}, syscall.AF_UNIX, syscall.SOCK_STREAM, 0, notPermitted},
 		{"a Unix stream without socket in the call list", []int{0}, sockets, syscall.AF_UNIX, syscall.SOCK_STREAM, 0, notPermitted},
 	} {
-		filter := systemCallFilter(&call.list, &call.sockets, callNumbers)
+		filter := systemCallFilter(&call.list, &call.sockets, callNumbers, 0)
 		if result := filterResult(t, filter, callNumbers.architecture, callNumbers.socket, call.family, call.socketType, call.protocol); result != call.expected {
 			t.Errorf("%s gave %#x in place of %#x", call.description, result, call.expected)
 		}
@@ -131,7 +137,7 @@ func TestSystemCallFilterChecksTheSocketThatACallAsksFor(t *testing.T) {
 func TestSystemCallFilterWithoutACallList(t *testing.T) {
 	const allowed, notPermitted = 0x7fff0000, 0x00050001
 	callNumbers := systemCallNumbers[runtime.GOARCH]
-	filter := systemCallFilter(nil, &[]string{"unix"}, callNumbers)
+	filter := systemCallFilter(nil, &[]string{"unix"}, callNumbers, 0)
 	for _, call := range []struct {
 		description string
 		number      uint32
@@ -141,12 +147,85 @@ func TestSystemCallFilterWithoutACallList(t *testing.T) {
 		{"a Unix socket", callNumbers.socket, syscall.AF_UNIX, allowed},
 		{"an IPv4 socket", callNumbers.socket, syscall.AF_INET, notPermitted},
 		{"io_uring_setup", 425, 0, notPermitted},
-		{"bpf", callNumbers.bpf, 0, notPermitted},
+		{"bpf", refusedNumber(t, "bpf"), 0, notPermitted},
 		{"an x32 call", 0x40000000 | callNumbers.socket, syscall.AF_UNIX, notPermitted},
-		{"clone3", callNumbers.clone3, 0, allowed},
+		{"getpid", uint32(syscall.SYS_GETPID), 0, allowed},
 	} {
 		if result := filterResult(t, filter, callNumbers.architecture, call.number, call.family, syscall.SOCK_STREAM, 0); result != call.expected {
 			t.Errorf("%s gave %#x in place of %#x", call.description, result, call.expected)
+		}
+	}
+}
+
+// refusedNumber returns the number of the named entry of refusedCalls on the machine's architecture.
+func refusedNumber(t *testing.T, name string) uint32 {
+	for _, refused := range refusedCalls {
+		if number, known := refused.numbers[systemCallNumbers[runtime.GOARCH].architecture]; known && refused.name == name {
+			return number
+		}
+	}
+	t.Fatalf("no refused call %s", name)
+	return 0
+}
+
+func TestDefaultSystemCallFilter(t *testing.T) {
+	const allowed, notPermitted, notImplemented = 0x7fff0000, 0x00050001, 0x00050026
+	callNumbers := systemCallNumbers[runtime.GOARCH]
+	for _, call := range []struct {
+		description  string
+		capabilities []string
+		number       uint32
+		arguments    []uint64
+		expected     uint32
+	}{
+		{"getpid", nil, uint32(syscall.SYS_GETPID), nil, allowed},
+		{"mount", nil, refusedNumber(t, "mount"), nil, notPermitted},
+		{"mount with CAP_SYS_ADMIN", []string{"CAP_SYS_ADMIN"}, refusedNumber(t, "mount"), nil, allowed},
+		{"finit_module with CAP_SYS_ADMIN", []string{"CAP_SYS_ADMIN"}, refusedNumber(t, "finit_module"), nil, notPermitted},
+		{"finit_module with CAP_SYS_MODULE", []string{"CAP_SYS_MODULE"}, refusedNumber(t, "finit_module"), nil, allowed},
+		{"bpf with CAP_BPF", []string{"CAP_BPF"}, refusedNumber(t, "bpf"), nil, allowed},
+		{"keyctl with CAP_SYS_ADMIN", []string{"CAP_SYS_ADMIN"}, refusedNumber(t, "keyctl"), nil, notPermitted},
+		{"io_uring_setup", nil, refusedNumber(t, "io_uring_setup"), nil, notPermitted},
+		{"a clone of a thread", nil, callNumbers.clone, []uint64{0x3d0f00}, allowed},
+		{"a clone with CLONE_NEWUSER", nil, callNumbers.clone, []uint64{0x10000000}, notPermitted},
+		{"clone3", nil, callNumbers.clone3, nil, notImplemented},
+		{"clone3 with CAP_SYS_ADMIN", []string{"CAP_SYS_ADMIN"}, callNumbers.clone3, nil, allowed},
+		{"ioctl with TIOCSTI", []string{"CAP_SYS_ADMIN"}, callNumbers.ioctl, []uint64{0, 0x5412}, notPermitted},
+		{"personality as a query", nil, callNumbers.personality, []uint64{0xffffffff}, allowed},
+		{"personality without address randomization", nil, callNumbers.personality, []uint64{0x40000}, notPermitted},
+		{"a TCP socket", nil, callNumbers.socket, []uint64{syscall.AF_INET, syscall.SOCK_STREAM}, allowed},
+		{"a socket of the kernel's cryptography", nil, callNumbers.socket, []uint64{38, syscall.SOCK_SEQPACKET}, notPermitted},
+		{"a socket to a virtual machine's host", nil, callNumbers.socket, []uint64{40, syscall.SOCK_STREAM}, notPermitted},
+		{"a call past the newest known one", nil, highestSystemCall + 1, nil, notImplemented},
+	} {
+		filter := systemCallFilter(nil, nil, callNumbers, listedCapabilities(&call.capabilities))
+		if result := filterResult(t, filter, callNumbers.architecture, call.number, call.arguments...); result != call.expected {
+			t.Errorf("%s gave %#x in place of %#x", call.description, result, call.expected)
+		}
+	}
+}
+
+// The generator's table holds the number that each architecture gives a name.
+func TestRefusedCallNumbersMatchTheGeneratorsTable(t *testing.T) {
+	content, err := os.ReadFile("../generator/allowed-system-calls/numbers.go")
+	if err != nil {
+		t.Skip(err)
+	}
+	for architecture := range systemCallNumbers {
+		_, table, _ := strings.Cut(string(content), `"`+architecture+`": {`)
+		table, _, _ = strings.Cut(table, "\n\t},")
+		numbers := map[string]int{}
+		for _, match := range regexp.MustCompile(`"(\w+)":\s+(\d+)`).FindAllStringSubmatch(table, -1) {
+			numbers[match[1]], _ = strconv.Atoi(match[2])
+		}
+		for _, refused := range refusedCalls {
+			expected, known := numbers[refused.name]
+			if number, has := refused.numbers[systemCallNumbers[architecture].architecture]; has != known || known && int(number) != expected {
+				t.Errorf("%s: %s has the number %d, and the generator's table holds %d", architecture, refused.name, number, expected)
+			}
+		}
+		if highest := slices.Max(slices.Collect(maps.Values(numbers))); highest != highestSystemCall {
+			t.Errorf("%s: the generator's table ends at %d", architecture, highest)
 		}
 	}
 }

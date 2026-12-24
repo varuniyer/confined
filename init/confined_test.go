@@ -365,7 +365,7 @@ func TestLaunchOfUser0WithoutACapabilityListEmptiesEveryCapabilitySet(t *testing
 		t.Skip("dropping capabilities takes user 0")
 	}
 	status := launchedStatus(t, `{}`)
-	for _, line := range []string{"CapPrm:\t0000000000000000", "CapEff:\t0000000000000000", "CapBnd:\t0000000000000000", "NoNewPrivs:\t0"} {
+	for _, line := range []string{"CapPrm:\t0000000000000000", "CapEff:\t0000000000000000", "CapBnd:\t0000000000000000", "NoNewPrivs:\t0", "Seccomp:\t2"} {
 		if !strings.Contains(status, "\n"+line+"\n") {
 			t.Errorf("the status of a launch of user 0 lacks the line %q", line)
 		}
