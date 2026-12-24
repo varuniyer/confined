@@ -50,4 +50,8 @@ A step that writes kernel settings, and a service that sets the clock through a 
 {"name": "clock", "command": ["/usr/bin/clock"], "capabilities": ["CAP_SYS_TIME"], "devices": ["/dev/ptp0"]}
 ```
 
-A helper refuses `disabled_defaults`.
+A service with an `image_root` refuses `protected_paths` and `private_devices`, because [its root](run.md#an-images-root) holds its own. A helper refuses `disabled_defaults`.
+
+## What the defaults leave shared
+
+A service shares the machine's filesystem, `/tmp` included, and its network, unless a path list, an `image_root`, or a `private_network_namespace` gives it one of its own. A service of user 0 also connects to the Unix sockets that user 0 reaches. `memory_max` is unset.

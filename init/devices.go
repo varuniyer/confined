@@ -62,9 +62,9 @@ func (settings defaultSettings) refusal() error {
 	return nil
 }
 
-// mountDevices gives /dev a filesystem of its own with the harmless devices and the listed ones. It opens
-// them before the mount, which hides the machine's.
-func mountDevices(listed []string) error {
+// openDevices opens the machine's harmless devices, where it holds them, and each of the listed ones. A caller
+// opens them ahead of the mount of the new /dev, which hides the machine's.
+func openDevices(listed []string) ([]tree, error) {
 	var trees []tree
 	harmless := []string{"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty"}
 	for index, device := range append(harmless, listed...) {
@@ -73,10 +73,15 @@ func mountDevices(listed []string) error {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("%s: %w", device, err)
+			return nil, fmt.Errorf("%s: %w", device, err)
 		}
 		trees = append(trees, opened)
 	}
+	return trees, nil
+}
+
+// mountDevices gives /dev a filesystem of its own with the devices.
+func mountDevices(openedDevices []tree) error {
 	if err := syscall.Mount("tmpfs", "/dev", "tmpfs", syscall.MS_NOSUID|syscall.MS_NOEXEC, "mode=755,size=65536k"); err != nil {
 		return fmt.Errorf("mounting /dev: %w", err)
 	}
@@ -99,7 +104,7 @@ func mountDevices(listed []string) error {
 			return err
 		}
 	}
-	for _, device := range trees {
+	for _, device := range openedDevices {
 		if err := device.moveTo(device.path); err != nil {
 			return err
 		}

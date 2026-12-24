@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -76,5 +77,22 @@ func TestRunKeepsAServiceFromTheInstanceMetadataAddress(t *testing.T) {
 		{"name": "allowed", "command": `+testCommandList("connect", address)+`, "wait": true, "disabled_defaults": ["metadata_block"]}]}`)
 	if err != nil || !strings.Contains(output, "blocked: connected false\n") || !strings.Contains(output, "allowed: connected true\n") {
 		t.Errorf("run gave %v and logged %q", err, output)
+	}
+}
+
+func TestRunGivesAServiceInAnImagesRootItsDefaults(t *testing.T) {
+	image, results := t.TempDir(), t.TempDir()
+	own, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := runBuild(t, `{"services": [{"name": "image", "command": ["/test", "test-command", "write-defaults-report", "/results/report"], "wait": true,
+		"image_root": {"directory": "`+image+`", "binds": [{"source": "`+filepath.Clean(own)+`", "target": "/test"}, {"source": "`+results+`", "target": "/results", "writable": true}]}}]}`)
+	report, readErr := os.ReadFile(results + "/report")
+	// The image's /proc/sys is read-only, its /sys is empty, and its /dev holds the harmless devices alone.
+	for _, line := range []string{"CapBnd: 0000000000000000\n", "Seccomp: 2\n", "write a kernel setting: open /proc/sys/kernel/sysrq: read-only file system\n", "see a device of the machine: lstat /dev/defaults-test: no such file or directory\n"} {
+		if err != nil || readErr != nil || !strings.Contains(string(report), line) {
+			t.Errorf("run gave %v %q and the report %q %v lacks %q", err, output, report, readErr, line)
+		}
 	}
 }

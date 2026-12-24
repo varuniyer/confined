@@ -128,8 +128,9 @@ type launchSettings struct {
 	userAndGroup
 	Capabilities *[]string `json:"capabilities"`
 	confinement
-	NetworkNamespaceDescriptor *int `json:"network_namespace_descriptor"`
-	OutsideDomains             bool `json:"outside_domains"`
+	NetworkNamespaceDescriptor *int       `json:"network_namespace_descriptor"`
+	OutsideDomains             bool       `json:"outside_domains"`
+	ImageRoot                  *imageRoot `json:"image_root"`
 	defaultSettings
 	opensCommandAlone bool
 }
@@ -177,6 +178,7 @@ type service struct {
 	SELinuxContext          *string                  `json:"selinux_context"`
 	PrivateNetworkNamespace *privateNetworkNamespace `json:"private_network_namespace"`
 	OutsideDomains          bool                     `json:"outside_domains"`
+	ImageRoot               *imageRoot               `json:"image_root"`
 	defaultSettings
 	UnlimitedLog bool `json:"unlimited_log"`
 }
@@ -728,11 +730,19 @@ func (settings configuration) refusal() error {
 		if len(configuredService.Command) == 0 {
 			return fmt.Errorf("%s: a service needs a command", configuredService.Name)
 		}
+		if root := configuredService.ImageRoot; root != nil {
+			if err := root.refusal(); err != nil {
+				return fmt.Errorf("%s: %w", configuredService.Name, err)
+			}
+		}
 		if configuredService.ArgumentsFile != nil && !filepath.IsAbs(*configuredService.ArgumentsFile) {
 			return fmt.Errorf("%s: the arguments_file %q is other than an absolute path", configuredService.Name, *configuredService.ArgumentsFile)
 		}
 		if err := errors.Join(capabilitiesRefusal(configuredService.Capabilities), configuredService.defaultSettings.refusal()); err != nil {
 			return fmt.Errorf("%s: %w", configuredService.Name, err)
+		}
+		if configuredService.ImageRoot != nil && (configuredService.disabled(protectedPathsDefault) || configuredService.disabled(privateDevicesDefault)) {
+			return fmt.Errorf("%s: an image_root always holds its own /proc, /sys, and /dev", configuredService.Name)
 		}
 		if configuredService.MemoryMax != nil && !regexp.MustCompile(`^(max|[0-9]+[KMGTPE]?)$`).MatchString(*configuredService.MemoryMax) {
 			return fmt.Errorf("%s: memory_max holds max or a number of bytes with at most one suffix of K, M, G, T, P, and E, unlike %q", configuredService.Name, *configuredService.MemoryMax)
@@ -956,7 +966,7 @@ func waitForEveryChild() {
 // The channel that start returns receives the child's wait status once the log copier has logged every line of
 // the child's output. It receives the status a second after the child ended while a process still holds
 // the output's pipe open, and the log copier goes on logging until the init's next image.
-func start(name string, command, environment []string, files []*os.File, cgroup *string, limits map[string]string, endsInitWhenExited, unlimitedLog bool) (int, chan syscall.WaitStatus, error) {
+func start(name string, command, environment []string, files []*os.File, cgroup *string, limits map[string]string, endsInitWhenExited, unlimitedLog bool, cloneFlags uintptr) (int, chan syscall.WaitStatus, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return 0, nil, err
@@ -982,7 +992,7 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 			}
 		}
 		// System V objects and POSIX message queues live in the interprocess communication namespace, which ends with its last process.
-		child.SysProcAttr.Cloneflags = syscall.CLONE_NEWIPC
+		child.SysProcAttr.Cloneflags = syscall.CLONE_NEWIPC | cloneFlags
 	}
 	ended, copyEnded, done := make(chan syscall.WaitStatus, 1), make(chan struct{}), make(chan syscall.WaitStatus, 1)
 	waitStatusChannelsLock.Lock()
@@ -1085,7 +1095,7 @@ func perform(index int, configuredStep step) error {
 		}
 		// A step stays outside every Landlock domain.
 		command, files := throughLaunch(resolvedCommand(configuredStep.RunCommand), nil, launchSettings{Capabilities: configuredStep.Capabilities, OutsideDomains: true, defaultSettings: configuredStep.defaultSettings}, nil, cgroup)
-		pid, done, err := start(configuredStep.RunCommand[0], command, nil, files, nil, nil, false, false)
+		pid, done, err := start(configuredStep.RunCommand[0], command, nil, files, nil, nil, false, false, 0)
 		if err != nil {
 			return err
 		}
@@ -1270,14 +1280,26 @@ func launch(settings launchSettings, command []string) error {
 	}
 	capabilityBits := listedCapabilities(settings.Capabilities)
 	protects, privateDevices := mountDefaults(settings.defaultSettings, capabilityBits, settings.listsPaths())
-	if !settings.opensCommandAlone && (protects || privateDevices) {
+	if settings.ImageRoot != nil {
+		if err := enterImageRoot(*settings.ImageRoot, settings.listedDevices()); err != nil {
+			return fmt.Errorf("the image's root: %w", err)
+		}
+		path, err := exec.LookPath(command[0])
+		if err != nil {
+			return err
+		}
+		command[0] = path
+	} else if !settings.opensCommandAlone && (protects || privateDevices) {
 		err := enterMountNamespace()
 		// The masks take the /dev/null of the machine, so they precede the new /dev.
 		if err == nil && protects {
 			err = protectPaths()
 		}
 		if err == nil && privateDevices {
-			err = mountDevices(settings.listedDevices())
+			var openedDevices []tree
+			if openedDevices, err = openDevices(settings.listedDevices()); err == nil {
+				err = mountDevices(openedDevices)
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("the mount namespace: %w", err)
@@ -1534,7 +1556,7 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 			}
 		}
 		protects, privateDevices := mountDefaults(configuredService.defaultSettings, capabilityBits, configuredService.listsPaths())
-		if configuredService.listsPaths() || protects || privateDevices {
+		if configuredService.listsPaths() || configuredService.ImageRoot != nil || protects || privateDevices {
 			initMountNamespace, errInit := os.Readlink("/proc/self/ns/mnt")
 			if running, err := os.Readlink(process + "/ns/mnt"); err == nil && errInit == nil && running == initMountNamespace {
 				return fmt.Errorf("%s runs in the init's mount namespace", configuredService.Name)
@@ -1647,7 +1669,7 @@ func startHelper(name string, command []string, settings launchSettings, network
 			_, err = blockMetadata(cgroup, nil)
 		}
 		if err == nil {
-			pid, done, err = start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", swapLimit: "0", "pids.max": "256"}, true, false)
+			pid, done, err = start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", swapLimit: "0", "pids.max": "256"}, true, false, 0)
 		}
 		if err == nil {
 			if err = verify(pid, service{Name: name, userAndGroup: settings.userAndGroup, confinement: settings.confinement}, cgroup, networkNamespace); err != nil {
@@ -1892,9 +1914,12 @@ func supervise(configuredService service, started chan<- error) {
 		var err error
 		if command == nil {
 			if err = prepare(); err == nil {
-				command = resolvedCommand(configuredService.Command)
+				// The launch of a service with an image_root looks up a name of its command in that root.
+				if command = configuredService.Command; configuredService.ImageRoot == nil {
+					command = resolvedCommand(command)
+				}
 				// Every service starts through the launch image, which makes its Landlock domain unless it is outside_domains.
-				command, files = throughLaunch(command, files, launchSettings{userAndGroup: configuredService.userAndGroup, Capabilities: configuredService.Capabilities, confinement: configuredService.confinement, OutsideDomains: configuredService.OutsideDomains, defaultSettings: configuredService.defaultSettings}, networkNamespace, &cgroup)
+				command, files = throughLaunch(command, files, launchSettings{userAndGroup: configuredService.userAndGroup, Capabilities: configuredService.Capabilities, confinement: configuredService.confinement, OutsideDomains: configuredService.OutsideDomains, ImageRoot: configuredService.ImageRoot, defaultSettings: configuredService.defaultSettings}, networkNamespace, &cgroup)
 			} else {
 				releaseInReverse(releases)
 				for _, file := range files {
@@ -1927,7 +1952,12 @@ func supervise(configuredService service, started chan<- error) {
 				_, err = blockMetadata(cgroup, allowed)
 			}
 			if err == nil {
-				pid, done, err = start(configuredService.Name, arguments, configuredService.Environment, files, &cgroup, limits, configuredService.Restart, configuredService.UnlimitedLog)
+				// The launch image is PID 1 of the namespace, so its /proc shows the image's processes alone.
+				var cloneFlags uintptr
+				if configuredService.ImageRoot != nil {
+					cloneFlags = syscall.CLONE_NEWPID
+				}
+				pid, done, err = start(configuredService.Name, arguments, configuredService.Environment, files, &cgroup, limits, configuredService.Restart, configuredService.UnlimitedLog, cloneFlags)
 			}
 		}
 		if done != nil {
@@ -1996,24 +2026,27 @@ func init() {
 }
 
 func main() {
+	// The launch image is always a child of the init, which names it /proc/self/exe. In the PID namespace of a
+	// service with an image_root, it is PID 1 too.
+	isInit := os.Getpid() == 1 && !(len(os.Args) > 3 && os.Args[0] == "/proc/self/exe" && os.Args[1] == "launch")
 	// A switch-root from an initrd hands PID 1 a umask of 0, and every step, helper, and service inherits
 	// the init's. No mode that the init states holds a bit of 022.
 	syscall.Umask(0o022)
 	// The prctl call is PR_SET_MDWE with PR_MDWE_REFUSE_EXEC_GAIN, which Linux 6.3 added. It comes ahead
 	// of every system call filter that the init installs.
-	if _, _, errno := syscall.RawSyscall6(syscall.SYS_PRCTL, 65, 1, 0, 0, 0, 0); errno != 0 && os.Getpid() == 1 {
+	if _, _, errno := syscall.RawSyscall6(syscall.SYS_PRCTL, 65, 1, 0, 0, 0, 0); errno != 0 && isInit {
 		logLine("failed", fmt.Sprintf("refusing writable and executable memory, which takes Linux 6.3: %v", errno))
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
 	}
 	// The call is landlock_create_ruleset with LANDLOCK_CREATE_RULESET_VERSION. Version 6, which Linux
 	// 6.12 added, holds the scopes of the domain that the launch image makes for each process.
-	if version, _, errno := syscall.Syscall(444, 0, 0, 1); (errno != 0 || version < 6) && os.Getpid() == 1 {
+	if version, _, errno := syscall.Syscall(444, 0, 0, 1); (errno != 0 || version < 6) && isInit {
 		logLine("failed", fmt.Sprintf("confining signals and abstract sockets, which takes Landlock of Linux 6.12: version %d, %v", version, errno))
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
 	}
 	// Every process inherits both limits. A descriptor limit of 1024 serves a program that calls select,
 	// and one that needs more raises its own up to the hard limit. No process writes a core file.
-	if os.Getpid() == 1 {
+	if isInit {
 		for resource, limit := range map[int]syscall.Rlimit{syscall.RLIMIT_NOFILE: {Cur: 1024, Max: 524288}, syscall.RLIMIT_CORE: {}} {
 			if err := syscall.Setrlimit(resource, &limit); err != nil {
 				logLine("failed", fmt.Sprintf("setting the resource limit %d: %v", resource, err))
@@ -2023,7 +2056,7 @@ func main() {
 	}
 	// The kernel and a switch-root name the init by its path, so that image executes itself once under
 	// the name execute_again, with the environment that every later image of the init starts with.
-	if os.Getpid() == 1 && (len(os.Args) != 2 || os.Args[0] != "execute_again") {
+	if isInit && (len(os.Args) != 2 || os.Args[0] != "execute_again") {
 		logLine("failed", fmt.Sprintf("executing %s again: %v", os.Args[0], syscall.Exec(os.Args[0], []string{"execute_again", "0"}, []string{pathAssignment})))
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
 	}
@@ -2031,8 +2064,7 @@ func main() {
 		cgroupRoot = strings.TrimSuffix(os.Args[3], "/")
 		os.Exit(run(os.Args[2]))
 	}
-	// The launch image is always a child of the init.
-	if os.Getpid() != 1 {
+	if !isInit {
 		err := fmt.Errorf("a process other than PID 1 takes the arguments launch <settings> <command>... or run <configuration> <cgroup>")
 		if len(os.Args) > 3 && os.Args[1] == "launch" {
 			var settings launchSettings
