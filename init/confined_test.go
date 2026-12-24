@@ -29,6 +29,8 @@ var everySystemCall = func() string {
 	return callList
 }()
 
+const blockPassedOver = "confined: metadata block: passed over, because the kernel keeps BPF programs from a user namespace\n"
+
 // The test binary becomes the init as PID 1, where the test command that performAsPID1 starts executes it, as the
 // launch image, and as each test command that a configuration names.
 func TestMain(testSuite *testing.M) {
@@ -414,7 +416,7 @@ func TestInitStartsARestartServiceOnceItsListenPortIsFree(t *testing.T) {
 	// The command makes the done file before the init logs its end.
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		logged, err := os.ReadFile(directory + "/logged")
-		if strings.HasPrefix(string(logged), "confined: first: the first start failed: "+failure+"confined: services: all started\nconfined: first: the start failed: "+failure+"confined: first: the next start follows in 10 seconds\nconfined: first: ended") {
+		if strings.HasPrefix(string(logged), blockPassedOver+"confined: first: the first start failed: "+failure+"confined: services: all started\nconfined: first: the start failed: "+failure+"confined: first: the next start follows in 10 seconds\nconfined: first: ended") {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -617,7 +619,7 @@ func TestLaunchImageReportsACommandThatFailedToExecuteUnderAnyFilter(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lines := "confined: first: launch: not a directory\nconfined: first: ended with status 1\n"; !strings.HasPrefix(string(logged), lines) {
+	if lines := blockPassedOver + "confined: first: launch: not a directory\nconfined: first: ended with status 1\n"; !strings.HasPrefix(string(logged), lines) {
 		t.Errorf("the init logged %q, which starts with other lines than %q", logged, lines)
 	}
 }
@@ -630,7 +632,7 @@ func TestInitKillsALaunchImageThatNeverExecutesItsCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if line := "confined: first: the first start failed: the launch image never executed the command\n"; !strings.HasPrefix(string(logged), line) || strings.Contains(string(logged), "first: ended") {
+	if line := blockPassedOver + "confined: first: the first start failed: the launch image never executed the command\n"; !strings.HasPrefix(string(logged), line) || strings.Contains(string(logged), "first: ended") {
 		t.Errorf("the init logged %q, which starts with another line than %q", logged, line)
 	}
 	if cgroup, err := os.ReadFile(directory + "/cgroup"); err != nil || len(cgroup) != 0 {
@@ -645,7 +647,7 @@ func TestInitOnOneProcessorWaitsForEveryChildAndLogsWhileAFrozenCgroupHoldsALaun
 		{"name": "confined-test-frozen", "command": ["/bin/true"]},
 		{"name": "last", "wait": true, "command": `+testCommandList("record-what-the-thaw-left")+`}]}`, "one-processor")
 	logged, err := os.ReadFile(directory + "/logged")
-	if lines := "confined: early: a line of early\nconfined: early: ended with status 0\nconfined: confined-test-frozen: the first start failed: the launch image never executed the command\n"; err != nil || !strings.HasPrefix(string(logged), lines) {
+	if lines := blockPassedOver + "confined: early: a line of early\nconfined: early: ended with status 0\nconfined: confined-test-frozen: the first start failed: the launch image never executed the command\n"; err != nil || !strings.HasPrefix(string(logged), lines) {
 		t.Errorf("the init logged %q %v, which starts with other lines than %q", logged, err, lines)
 	}
 	if processors, err := os.ReadFile(directory + "/processors"); err != nil || !regexp.MustCompile(`^Cpus_allowed_list:\t\d+\n$`).Match(processors) {
@@ -743,7 +745,7 @@ func TestKernelEndsAServiceThatFillsMoreMemoryThanItsMemoryMax(t *testing.T) {
 		{"name": "filling", "memory_max": "32M", "command": ["`+os.Args[0]+`", "fill-memory"]},
 		{"name": "last", "wait": true, "command": `+testCommandList("record-oom-kills")+`}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
-	if err != nil || !strings.HasPrefix(string(logged), "confined: filling: ended with status -1\n") {
+	if err != nil || !strings.HasPrefix(string(logged), blockPassedOver+"confined: filling: ended with status -1\n") {
 		t.Errorf("the init logged %q %v", logged, err)
 	}
 	if events, err := os.ReadFile(directory + "/events"); err != nil || string(events) != "oom_kill 1\n" {
@@ -962,7 +964,7 @@ func TestSubreaperOpensNoFileAndNoTCPConnection(t *testing.T) {
 	directory := performAsPID1(t, commands+"/init", `{"services": [{"name": "first", "command": `+testCommandList("await-subreaper-line")+`}],
 		"drop_privileges": {"user_number": 990, "group_number": 990}}`)
 	logged, err := os.ReadFile(directory + "/logged")
-	if err != nil || string(logged) != "confined: services: all started\nin the subreaper's place: open /etc/confined.json: permission denied, dial tcp 127.0.0.1:1: connect: permission denied\n" {
+	if err != nil || string(logged) != blockPassedOver+"confined: services: all started\nin the subreaper's place: open /etc/confined.json: permission denied, dial tcp 127.0.0.1:1: connect: permission denied\n" {
 		t.Errorf("the init logged %q %v", logged, err)
 	}
 }

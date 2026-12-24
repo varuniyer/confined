@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +26,7 @@ var (
 	systemCallFilterDefault = defaultName("system_call_filter")
 	protectedPathsDefault   = defaultName("protected_paths")
 	privateDevicesDefault   = defaultName("private_devices")
+	metadataBlockDefault    = defaultName("metadata_block")
 )
 
 func defaultName(name string) string {
@@ -103,4 +105,11 @@ func mountDevices(listed []string) error {
 		}
 	}
 	return nil
+}
+
+// These addresses give a machine's credentials to whoever asks: the instance metadata service of the clouds over
+// IPv4 and, on AWS and Google Cloud, over IPv6, and the credential endpoints of Amazon ECS and EKS.
+var metadataAddresses = []netip.Addr{
+	netip.MustParseAddr("169.254.169.254"), netip.MustParseAddr("169.254.170.2"), netip.MustParseAddr("169.254.170.23"),
+	netip.MustParseAddr("fd00:ec2::254"), netip.MustParseAddr("fd00:ec2::23"), netip.MustParseAddr("fd20:ce::254"),
 }

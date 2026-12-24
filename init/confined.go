@@ -318,15 +318,9 @@ var attachedFilter *packetfilter.Filter
 
 // allowRestrictedAddresses makes the service's cgroup and allows it each restricted address that lists
 // the service. It precedes every start, because a cgroup that was removed and made anew has another ID.
-func allowRestrictedAddresses(name, cgroup string) error {
+func allowRestrictedAddresses(name, cgroup string, addresses []netip.Addr) error {
 	if attachedFilter == nil {
 		return nil
-	}
-	var addresses []netip.Addr
-	for _, restriction := range loaded.PacketFilter.RestrictedAddresses {
-		if slices.Contains(restriction.Services, name) {
-			addresses = append(addresses, restriction.Address)
-		}
 	}
 	if len(addresses) == 0 {
 		return nil
@@ -339,6 +333,47 @@ func allowRestrictedAddresses(name, cgroup string) error {
 		return err
 	}
 	return attachedFilter.Allow(name, id, addresses)
+}
+
+// allowedAddresses returns the restricted addresses of the packet_filter table that list the service.
+func allowedAddresses(name string) []netip.Addr {
+	var addresses []netip.Addr
+	if loaded.PacketFilter != nil {
+		for _, restriction := range loaded.PacketFilter.RestrictedAddresses {
+			if slices.Contains(restriction.Services, name) {
+				addresses = append(addresses, restriction.Address)
+			}
+		}
+	}
+	return addresses
+}
+
+// inUserNamespace reports whether the init runs inside a user namespace. The kernel gives the first one the
+// inode number 0xeffffffd, whatever numbers another one maps.
+func inUserNamespace() bool {
+	namespace, err := os.Readlink("/proc/self/ns/user")
+	return err == nil && namespace != "user:[4026531837]"
+}
+
+// blockMetadata makes the cgroup and drops its packets to each metadata address outside allowed. Inside a
+// user namespace, whose kernel refuses the program, it leaves the block to the machine around it.
+func blockMetadata(cgroup string, allowed []netip.Addr) (bool, error) {
+	if inUserNamespace() {
+		return false, nil
+	}
+	var blocked []netip.Addr
+	for _, address := range metadataAddresses {
+		if !slices.Contains(allowed, address) {
+			blocked = append(blocked, address)
+		}
+	}
+	if err := os.MkdirAll(cgroup, 0o755); err != nil {
+		return false, err
+	}
+	if err := packetfilter.Deny(cgroup, blocked); err != nil {
+		return false, fmt.Errorf("metadata block: %w", err)
+	}
+	return true, nil
 }
 
 // cgroupRoot is the cgroup above each service's. A run without PID 1 takes it from its argument.
@@ -464,8 +499,6 @@ var kernelSettings = []kernelSetting{
 // kernel's build left out, and one that the kernel keeps from an init inside a user namespace, which
 // the machine around a container sets.
 func writeKernelSettings(settings []kernelSetting) error {
-	// The first user namespace maps every number to itself in one extent.
-	userNamespaceMap, _ := os.ReadFile("/proc/self/uid_map")
 	skippedSettingCount := 0
 	for _, setting := range settings {
 		var err error
@@ -486,7 +519,7 @@ func writeKernelSettings(settings []kernelSetting) error {
 		case err == nil:
 		case os.IsNotExist(err) && dependsOnBuild:
 			logLine("kernel settings", fmt.Sprintf("passed over %s, which is absent, as in a kernel without %s", setting.name, buildOption))
-		case len(userNamespaceMap) > 0 && !slices.Equal(strings.Fields(string(userNamespaceMap)), []string{"0", "0", "4294967295"}) && (errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EROFS)):
+		case inUserNamespace() && (errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EROFS)):
 			skippedSettingCount++
 		default:
 			return fmt.Errorf("writing %s to %s: %w", setting.value, setting.name, err)
@@ -535,6 +568,9 @@ func enableControllers(cgroup string, processes []string) error {
 // The init runs as user 0. A launch image of another user comes from a test or a run of the binary by
 // hand, and it lacks the privilege to make a mount namespace and to change its groups and capabilities.
 var privileged = os.Geteuid() == 0
+
+// The processes of every run_command step run in the cgroup of this name, where cgroup2 is mounted.
+const stepCgroupName = "steps"
 
 // A helper's cgroup carries its service's name and one of these endings, the limiter's with its table's index.
 const limiterCgroupEnding, proxyCgroupEnding = "-limiter-", "-proxy"
@@ -678,6 +714,9 @@ func (settings configuration) refusal() error {
 	for index, configuredService := range settings.Services {
 		if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`).MatchString(configuredService.Name) {
 			return fmt.Errorf("service %d: a name starts with a letter or a digit and goes on with letters, digits, '.', '_', and '-', unlike %q", index, configuredService.Name)
+		}
+		if configuredService.Name == stepCgroupName {
+			return fmt.Errorf("service %d: the name %s is the cgroup of the steps", index, configuredService.Name)
 		}
 		if names[configuredService.Name] {
 			return fmt.Errorf("service %d: the name %s belongs to an earlier service", index, configuredService.Name)
@@ -1033,8 +1072,19 @@ func perform(index int, configuredStep step) error {
 		}
 		return mount(device, configuredStep.Partition.filesystem)
 	case len(configuredStep.RunCommand) > 0:
+		var cgroup *string
+		if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err == nil && !configuredStep.disabled(metadataBlockDefault) {
+			path := serviceCgroup(stepCgroupName)
+			blocked, err := blockMetadata(path, nil)
+			if err != nil {
+				return err
+			}
+			if blocked {
+				cgroup = &path
+			}
+		}
 		// A step stays outside every Landlock domain.
-		command, files := throughLaunch(resolvedCommand(configuredStep.RunCommand), nil, launchSettings{Capabilities: configuredStep.Capabilities, OutsideDomains: true, defaultSettings: configuredStep.defaultSettings}, nil, nil)
+		command, files := throughLaunch(resolvedCommand(configuredStep.RunCommand), nil, launchSettings{Capabilities: configuredStep.Capabilities, OutsideDomains: true, defaultSettings: configuredStep.defaultSettings}, nil, cgroup)
 		pid, done, err := start(configuredStep.RunCommand[0], command, nil, files, nil, nil, false, false)
 		if err != nil {
 			return err
@@ -1589,7 +1639,16 @@ func startHelper(name string, command []string, settings launchSettings, network
 	var began time.Time
 	startVerified := func() (chan syscall.WaitStatus, error) {
 		began = time.Now()
-		pid, done, err := start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", swapLimit: "0", "pids.max": "256"}, true, false)
+		var pid int
+		var done chan syscall.WaitStatus
+		var err error
+		// A helper in a private network namespace reaches only the addresses of that namespace.
+		if networkNamespace == nil {
+			_, err = blockMetadata(cgroup, nil)
+		}
+		if err == nil {
+			pid, done, err = start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", swapLimit: "0", "pids.max": "256"}, true, false)
+		}
 		if err == nil {
 			if err = verify(pid, service{Name: name, userAndGroup: settings.userAndGroup, confinement: settings.confinement}, cgroup, networkNamespace); err != nil {
 				<-done
@@ -1860,8 +1919,12 @@ func supervise(configuredService service, started chan<- error) {
 					arguments = append(arguments, strings.Split(strings.TrimSuffix(string(content), "\n"), "\n")...)
 				}
 			}
+			allowed := allowedAddresses(configuredService.Name)
 			if err == nil {
-				err = allowRestrictedAddresses(configuredService.Name, cgroup)
+				err = allowRestrictedAddresses(configuredService.Name, cgroup, allowed)
+			}
+			if err == nil && configuredService.PrivateNetworkNamespace == nil && !configuredService.disabled(metadataBlockDefault) {
+				_, err = blockMetadata(cgroup, allowed)
 			}
 			if err == nil {
 				pid, done, err = start(configuredService.Name, arguments, configuredService.Environment, files, &cgroup, limits, configuredService.Restart, configuredService.UnlimitedLog)
@@ -2032,6 +2095,9 @@ func main() {
 			logLine("failed", "hiding other processes in /proc: "+err.Error())
 			stop(syscall.LINUX_REBOOT_CMD_RESTART)
 		}
+	}
+	if len(loaded.Services) > 0 && inUserNamespace() {
+		logLine("metadata block", "passed over, because the kernel keeps BPF programs from a user namespace")
 	}
 	// The filter attaches before the first service, so no service takes a packet ahead of it.
 	if loaded.PacketFilter != nil {

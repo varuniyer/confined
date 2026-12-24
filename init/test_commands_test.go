@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -203,6 +204,13 @@ func init() {
 		},
 		"write-defaults-report": func(arguments []string) { write(arguments[0], defaultsReport()) },
 		"make-test-devices":     func([]string) { makeTestDevices() },
+		"connect": func(arguments []string) {
+			connection, err := net.DialTimeout("tcp4", arguments[0], time.Second)
+			if err == nil {
+				connection.Close()
+			}
+			fmt.Println("connected", err == nil)
+		},
 		// The sleep holds the output of its caller open after the caller ends.
 		"leave-sleep": func([]string) {
 			command := exec.Command("/usr/bin/sleep", "300")

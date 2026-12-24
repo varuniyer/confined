@@ -28,6 +28,12 @@ The process's `/dev` holds `null`, `zero`, `full`, `random`, `urandom`, `tty`, a
 
 A mount that a process makes in its mount namespace ends with the process. The [subreaper](privilege-drop.md), and a process whose list names `CAP_SYS_ADMIN`, therefore keep the mount namespace of the init, with its `/proc`, `/sys`, and `/dev`: the latter could unmount them, and it mounts filesystems for the machine. A step that mounts a filesystem lists the capability.
 
+## The metadata block
+
+Each service, helper, and `run_command` step in the machine's network drops the packets that it sends to the instance metadata and credential addresses: `169.254.169.254`, `169.254.170.2`, `169.254.170.23`, `fd00:ec2::254`, `fd00:ec2::23`, and `fd20:ce::254`. [The program](packet-filter.md#denied-addresses-of-a-cgroup) passes DNS. A service that a `restricted_addresses` entry of the packet filter lists reaches that entry's address.
+
+PID 1 attaches the program before each start to the cgroup of each service and helper in the machine's network, unless the service disables the block. The `run_command` steps run in the cgroup `steps`, which has the program too, where cgroup2 is mounted at `/sys/fs/cgroup`. Inside a user namespace, where the kernel keeps BPF programs from loading, PID 1 logs before its first service that it passed the block over.
+
 ## Going without a default
 
 `disabled_defaults`, a list of a service or a `run_command` step, names the defaults that it goes without:
@@ -35,6 +41,7 @@ A mount that a process makes in its mount namespace ends with the process. The [
 - `system_call_filter` turns the default filter off.
 - `protected_paths` keeps `/proc` and `/sys` as the init sees them.
 - `private_devices` keeps the init's `/dev`.
+- `metadata_block` lets the process reach the metadata addresses.
 
 A step that writes kernel settings, and a service that sets the clock through a device, state what they need:
 

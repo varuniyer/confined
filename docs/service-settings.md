@@ -4,7 +4,7 @@ Each table of the configuration's `services` list holds the settings of one serv
 
 ## The command and its runs
 
-- `name` names the service in the log and its cgroup, `/sys/fs/cgroup/<name>`. It holds letters, digits, and, after its first character, `.`, `_`, and `-`, and each service has a name of its own, which also differs from the cgroup name of every helper: `<name>-limiter-<index>` for each `limited_listen` table of a service and `<name>-proxy` for its outbound proxy.
+- `name` names the service in the log and its cgroup, `/sys/fs/cgroup/<name>`. It holds letters, digits, and, after its first character, `.`, `_`, and `-`, and each service has a name of its own, which also differs from the cgroup name of every helper: `<name>-limiter-<index>` for each `limited_listen` table of a service and `<name>-proxy` for its outbound proxy. The init keeps the name `steps` for the cgroup of the `run_command` steps.
 - `command` holds the program and its arguments as a list of one entry or more. The init looks a program name without a slash up in `/usr/sbin` and `/usr/bin`.
 - `arguments_file` holds the absolute path of a file whose lines the init appends to `command`, each as one argument, such as a value that a step learns at boot. The init reads the file before each start, and a start fails where it cannot read it. Whoever can write the file chooses those arguments, so keep it where the service and other services cannot write.
 - `environment` lists the `NAME=value` entries that the service starts with (see [How the init starts](init-start.md)).
