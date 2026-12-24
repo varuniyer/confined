@@ -39,4 +39,5 @@ You need Go, and Podman to run the init as PID 1 of a container.
 - [An init that drops its privileges](docs/privilege-drop.md) covers the `drop_privileges` table and the subreaper.
 - [The generator](docs/generator.md) covers what the generator derives and its hand-written confinements.
 - [Builds](docs/builds.md) covers the Go release, the modules, the checks, and the committed system call lists.
+- [CI on CodeCommit](docs/ci.md) covers the stack that checks each push and builds the next CI image from it.
 - [Repository layout](docs/layout.md) names what each directory holds.

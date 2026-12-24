@@ -1,0 +1,459 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  CI for the confined repository on CodeCommit. A push to main starts a throwaway Graviton instance of the CI
+  image, which runs go run ./check, and then a second one, which builds, signs, and promotes the next image.
+
+Parameters:
+  Repository:
+    Type: String
+    Default: confined
+  InstanceType:
+    Type: String
+    Default: m9g.xlarge
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: The default VPC, whose default subnets the instances start in.
+
+Resources:
+  LogBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      LifecycleConfiguration:
+        Rules:
+          - {Id: expire-runs, Status: Enabled, ExpirationInDays: 30}
+
+  # builder.tar holds the newest CI image's tree, and latest names its version under the key's signature. The build of
+  # bootc-sealed-VM reads both by the bucket's name. The current version of each object never expires.
+  ReleaseBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub confined-ci-releases-${AWS::AccountId}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration:
+        Rules:
+          - {Id: expire-replaced, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 7}}
+  ReleaseBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ReleaseBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub ${ReleaseBucket.Arn}/*
+            Condition:
+              ArnNotEquals: {aws:PrincipalArn: !GetAtt BuildRole.Arn}
+
+  # The key signs each release's manifest. Its policy lets only the build role sign.
+  SigningKey:
+    Type: AWS::KMS::Key
+    Properties:
+      KeySpec: ECC_NIST_P256
+      KeyUsage: SIGN_VERIFY
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'}
+            Action: kms:*
+            Resource: '*'
+          - Effect: Deny
+            Principal: '*'
+            Action: kms:Sign
+            Resource: '*'
+            Condition:
+              ArnNotEquals: {aws:PrincipalArn: !GetAtt BuildRole.Arn}
+
+  # The check runs the commit's code and the modules that go get -u fetches, so this role reads the one
+  # repository and writes the check's records alone.
+  CheckRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: 'sts:AssumeRole'}
+      Policies:
+        - PolicyName: check
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [codecommit:GetDifferences, codecommit:GetBlob]
+                Resource: !Sub arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Repository}
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub ${LogBucket.Arn}/runs/*/check/*
+  CheckProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: {Roles: [!Ref CheckRole]}
+
+  # The boot test runs an image that no run has passed with, so this role writes its records alone.
+  BootRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: 'sts:AssumeRole'}
+      Policies:
+        - PolicyName: boot
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub ${LogBucket.Arn}/runs/*/boot/*
+  BootProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: {Roles: [!Ref BootRole]}
+
+  # The build compiles the commit's source and runs none of it. The first image's bootstrap also takes this role.
+  BuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: confined-ci-build
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: 'sts:AssumeRole'}
+      Policies:
+        - PolicyName: build
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [codecommit:GetDifferences, codecommit:GetBlob]
+                Resource: !Sub arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Repository}
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub ${LogBucket.Arn}/runs/*/build/*
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub ${LogBucket.Arn}/runs/*/boot/passed
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: [!Sub '${ReleaseBucket.Arn}/builder.tar', !Sub '${ReleaseBucket.Arn}/latest']
+              - Effect: Allow
+                Action: [ec2:DescribeVolumes, ec2:DescribeSnapshots, ec2:DescribeImages, ec2:RegisterImage]
+                Resource: '*'
+              - Effect: Allow
+                Action: ec2:CreateSnapshot
+                Resource:
+                  - !Sub arn:aws:ec2:${AWS::Region}::snapshot/*
+                  - !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
+              - Effect: Allow
+                Action: ec2:CreateTags
+                Resource: '*'
+                Condition:
+                  StringEquals: {ec2:CreateAction: [RunInstances, CreateSnapshot, RegisterImage]}
+              - Effect: Allow
+                Action: [ec2:DeregisterImage, ec2:DeleteSnapshot, ec2:TerminateInstances]
+                Resource: '*'
+                Condition:
+                  StringEquals: {aws:ResourceTag/Name: confined-ci}
+              - Effect: Allow
+                Action: ec2:RunInstances
+                Resource: '*'
+                Condition:
+                  ArnEquals:
+                    ec2:LaunchTemplate: !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${BootTemplate}
+              - Effect: Deny
+                Action: ec2:RunInstances
+                Resource: !Sub arn:aws:ec2:${AWS::Region}::image/*
+                Condition:
+                  StringNotEquals: {ec2:Owner: !Ref 'AWS::AccountId'}
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt BootRole.Arn
+              - Effect: Allow
+                Action: ssm:PutParameter
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/confined-ci/*
+  BuildKeyPolicy:
+    Type: AWS::IAM::RolePolicy
+    Properties:
+      RoleName: !Ref BuildRole
+      PolicyName: sign
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [kms:Sign, kms:GetPublicKey]
+            Resource: !GetAtt SigningKey.Arn
+  BuildProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: {InstanceProfileName: confined-ci-build, Roles: [!Ref BuildRole]}
+
+  # The group is in the default VPC and admits nothing.
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Outbound web traffic from the CI instances of confined
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0}
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+
+  # Each template's volumes are the image's root, the scratch volume that ci formats, and for a build the volume
+  # that receives the next image.
+  CheckTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        InstanceType: !Ref InstanceType
+        SecurityGroupIds: [!GetAtt SecurityGroup.GroupId]
+        IamInstanceProfile: {Arn: !GetAtt CheckProfile.Arn}
+        InstanceInitiatedShutdownBehavior: terminate
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1, InstanceMetadataTags: enabled}
+        BlockDeviceMappings:
+          - {DeviceName: /dev/sdf, Ebs: {VolumeSize: 40, VolumeType: gp3, DeleteOnTermination: true}}
+  BootTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        InstanceType: !Ref InstanceType
+        SecurityGroupIds: [!GetAtt SecurityGroup.GroupId]
+        IamInstanceProfile: {Arn: !GetAtt BootProfile.Arn}
+        InstanceInitiatedShutdownBehavior: terminate
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1, InstanceMetadataTags: enabled}
+        BlockDeviceMappings:
+          - {DeviceName: /dev/sdf, Ebs: {VolumeSize: 40, VolumeType: gp3, DeleteOnTermination: true}}
+  BuildTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        InstanceType: !Ref InstanceType
+        SecurityGroupIds: [!GetAtt SecurityGroup.GroupId]
+        IamInstanceProfile: {Arn: !GetAtt BuildProfile.Arn}
+        InstanceInitiatedShutdownBehavior: terminate
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1, InstanceMetadataTags: enabled}
+        BlockDeviceMappings:
+          - {DeviceName: /dev/sdf, Ebs: {VolumeSize: 40, VolumeType: gp3, DeleteOnTermination: true}}
+          - {DeviceName: /dev/sdg, Ebs: {VolumeSize: 8, VolumeType: gp3, DeleteOnTermination: true}}
+
+  StateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: states.amazonaws.com}, Action: 'sts:AssumeRole'}
+      Policies:
+        - PolicyName: run-instance
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ec2:RunInstances
+                Resource: '*'
+                Condition:
+                  ArnEquals:
+                    ec2:LaunchTemplate:
+                      - !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${CheckTemplate}
+                      - !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${BuildTemplate}
+              - Effect: Deny
+                Action: ec2:RunInstances
+                Resource: !Sub arn:aws:ec2:${AWS::Region}::image/*
+                Condition:
+                  StringNotEquals: {ec2:Owner: !Ref 'AWS::AccountId'}
+              - Effect: Allow
+                Action: ec2:CreateTags
+                Resource: '*'
+                Condition:
+                  StringEquals: {ec2:CreateAction: RunInstances}
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: [!GetAtt CheckRole.Arn, !GetAtt BuildRole.Arn]
+              - Effect: Allow
+                Action: ec2:DescribeInstances
+                Resource: '*'
+              - Effect: Allow
+                Action: ec2:TerminateInstances
+                Resource: !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals: {ec2:ResourceTag/Name: confined-ci}
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub ${LogBucket.Arn}/runs/*
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/confined-ci/*
+
+  # An execution runs the check phase on the current image, or on the previous one when the current image's
+  # instance records no start, and then the build phase on the image that started. Each instance is
+  # terminated after 110 waits of a minute, and a phase succeeds only when it recorded a pass.
+  StateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      RoleArn: !GetAtt StateMachineRole.Arn
+      Definition:
+        StartAt: ReadImage
+        States:
+          ReadImage:
+            Type: Task
+            Resource: arn:aws:states:::aws-sdk:ssm:getParameter
+            Parameters: {Name: /confined-ci/image}
+            ResultSelector: {id.$: $.Parameter.Value}
+            ResultPath: $.current
+            Next: ReadPreviousImage
+          ReadPreviousImage:
+            Type: Task
+            Resource: arn:aws:states:::aws-sdk:ssm:getParameter
+            Parameters: {Name: /confined-ci/previous-image}
+            ResultSelector: {id.$: $.Parameter.Value}
+            ResultPath: $.previous
+            Next: PrepareCheck
+          PrepareCheck:
+            Type: Pass
+            Parameters: {phase: check, template: !Ref CheckTemplate, image.$: $.current.id, waits: 0}
+            ResultPath: $.run
+            Next: RunInstance
+          PrepareFallback:
+            Type: Pass
+            Parameters: {phase: check, template: !Ref CheckTemplate, image.$: $.previous.id, waits: 0}
+            ResultPath: $.run
+            Next: RunInstance
+          PrepareBuild:
+            Type: Pass
+            Parameters: {phase: build, template: !Ref BuildTemplate, image.$: $.run.image, waits: 0}
+            ResultPath: $.run
+            Next: RunInstance
+          RunInstance:
+            Type: Task
+            Resource: arn:aws:states:::aws-sdk:ec2:runInstances
+            Parameters:
+              LaunchTemplate:
+                LaunchTemplateId.$: $.run.template
+                Version: $Latest
+              ImageId.$: $.run.image
+              MinCount: 1
+              MaxCount: 1
+              TagSpecifications:
+                - ResourceType: instance
+                  Tags:
+                    - {Key: Name, Value: confined-ci}
+                    - {Key: Run, Value.$: $$.Execution.Name}
+                    - {Key: Commit, Value.$: $.detail.commitId}
+                    - {Key: Phase, Value.$: $.run.phase}
+                    - {Key: Bucket, Value: !Ref LogBucket}
+                    - {Key: ReleaseBucket, Value: !Ref ReleaseBucket}
+                    - {Key: KeyId, Value: !Ref SigningKey}
+                    - {Key: BootTemplate, Value: !Ref BootTemplate}
+            ResultPath: $.ignored
+            Next: Wait
+          Wait:
+            Type: Wait
+            Seconds: 60
+            Next: FindInstance
+          # The retries outlast the instance's own limit, so a passing EC2 failure delays the termination and does not skip it.
+          FindInstance:
+            Type: Task
+            Resource: arn:aws:states:::aws-sdk:ec2:describeInstances
+            Parameters:
+              Filters:
+                - {Name: 'tag:Run', Values.$: States.Array($$.Execution.Name)}
+                - {Name: 'tag:Phase', Values.$: States.Array($.run.phase)}
+                - {Name: instance-state-name, Values: [pending, running, stopping, stopped]}
+            ResultSelector: {ids.$: '$.Reservations[*].Instances[*].InstanceId'}
+            ResultPath: $.found
+            Retry:
+              - {ErrorEquals: [States.ALL], IntervalSeconds: 10, BackoffRate: 2, MaxDelaySeconds: 300, MaxAttempts: 100}
+            Next: CheckInstance
+          CheckInstance:
+            Type: Choice
+            Choices:
+              - {Variable: '$.found.ids[0]', IsPresent: false, Next: ReadStart}
+              - {Variable: $.run.waits, NumericGreaterThanEquals: 109, Next: TerminateInstance}
+            Default: CountWait
+          CountWait:
+            Type: Pass
+            Parameters: {phase.$: $.run.phase, template.$: $.run.template, image.$: $.run.image, waits.$: 'States.MathAdd($.run.waits, 1)'}
+            ResultPath: $.run
+            Next: Wait
+          TerminateInstance:
+            Type: Task
+            Resource: arn:aws:states:::aws-sdk:ec2:terminateInstances
+            Parameters: {InstanceIds.$: $.found.ids}
+            ResultPath: $.ignored
+            Retry:
+              - {ErrorEquals: [States.ALL], IntervalSeconds: 10, BackoffRate: 2, MaxDelaySeconds: 300, MaxAttempts: 100}
+            Next: ReadStart
+          ReadStart:
+            Type: Task
+            Resource: arn:aws:states:::aws-sdk:s3:headObject
+            Parameters:
+              Bucket: !Ref LogBucket
+              Key.$: States.Format('runs/{}/{}/booted', $$.Execution.Name, $.run.phase)
+            ResultPath: $.ignored
+            Catch:
+              - {ErrorEquals: [States.ALL], ResultPath: $.ignored, Next: ChooseFallback}
+            Next: ReadVerdict
+          ChooseFallback:
+            Type: Choice
+            Choices:
+              - And:
+                  - {Variable: $.run.phase, StringEquals: check}
+                  - {Not: {Variable: $.run.image, StringEqualsPath: $.previous.id}}
+                Next: PrepareFallback
+            Default: RunFailed
+          ReadVerdict:
+            Type: Task
+            Resource: arn:aws:states:::aws-sdk:s3:headObject
+            Parameters:
+              Bucket: !Ref LogBucket
+              Key.$: States.Format('runs/{}/{}/passed', $$.Execution.Name, $.run.phase)
+            ResultPath: $.ignored
+            Catch:
+              - {ErrorEquals: [States.ALL], Next: RunFailed}
+            Next: ChoosePhase
+          ChoosePhase:
+            Type: Choice
+            Choices:
+              - {Variable: $.run.phase, StringEquals: check, Next: PrepareBuild}
+            Default: RunPassed
+          RunPassed:
+            Type: Succeed
+          RunFailed:
+            Type: Fail
+            Error: RunFailed
+
+  PushRuleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: events.amazonaws.com}, Action: 'sts:AssumeRole'}
+      Policies:
+        - PolicyName: start-run
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - {Effect: Allow, Action: 'states:StartExecution', Resource: !Ref StateMachine}
+  PushRule:
+    Type: AWS::Events::Rule
+    Properties:
+      EventPattern:
+        source: [aws.codecommit]
+        detail-type: [CodeCommit Repository State Change]
+        resources: [!Sub 'arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Repository}']
+        detail:
+          event: [referenceCreated, referenceUpdated]
+          referenceType: [branch]
+          referenceName: [main]
+      Targets:
+        - {Id: run, Arn: !Ref StateMachine, RoleArn: !GetAtt PushRuleRole.Arn}
+
+Outputs:
+  LogBucket:
+    Value: !Ref LogBucket
+  ReleaseBucket:
+    Value: !Ref ReleaseBucket
+  SigningKey:
+    Value: !Ref SigningKey
+  StateMachine:
+    Value: !Ref StateMachine
