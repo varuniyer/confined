@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -15,6 +16,10 @@ type ec2Items struct {
 	SnapshotID string   `xml:"snapshotId"`
 	Statuses   []string `xml:"snapshotSet>item>status"`
 	ImageID    string   `xml:"imageId"`
+	Images     []struct {
+		ImageID    string `xml:"imageId"`
+		SnapshotID string `xml:"blockDeviceMapping>item>ebs>snapshotId"`
+	} `xml:"imagesSet>item"`
 }
 
 // makeImage registers an AMI of the running root with the programs of source, under the name, and returns the
@@ -85,4 +90,65 @@ func makeImage(caller awsCaller, name, goRoot, source string) (string, error) {
 		"BlockDeviceMapping.1.Ebs.SnapshotId", snapshot.SnapshotID, "BlockDeviceMapping.1.Ebs.VolumeType", "gp3",
 		"TagSpecification.1.ResourceType", "image", "TagSpecification.1.Tag.1.Key", "Name", "TagSpecification.1.Tag.1.Value", imageName)
 	return image.ImageID, err
+}
+
+// promote makes the image the one that the next run starts, keeps previous as the previous image, and removes
+// every other CI image.
+func promote(caller awsCaller, image, previous string) error {
+	for name, value := range map[string]string{"/confined-ci/previous-image": previous, "/confined-ci/image": image} {
+		if err := caller.call("ssm", "AmazonSSM.PutParameter", map[string]any{"Name": name, "Value": value, "Type": "String", "Overwrite": true}, nil); err != nil {
+			return err
+		}
+	}
+	var found ec2Items
+	if err := caller.ec2Query(&found, "DescribeImages", "Owner.1", "self", "Filter.1.Name", "tag:Name", "Filter.1.Value.1", imageName); err != nil {
+		return err
+	}
+	for _, old := range found.Images {
+		if old.ImageID == image || old.ImageID == previous {
+			continue
+		}
+		if err := caller.ec2Query(nil, "DeregisterImage", "ImageId", old.ImageID); err != nil {
+			return err
+		}
+		if err := caller.ec2Query(nil, "DeleteSnapshot", "SnapshotId", old.SnapshotID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// build makes the next CI image from the commit, whose source it only compiles, and promotes it.
+func build(current runTags, source, goRoot string) error {
+	image, err := makeImage(current.caller, imageName+"-"+current.runID, goRoot, source)
+	if err != nil {
+		return err
+	}
+	previous, err := metadata("ami-id")
+	if err != nil {
+		return err
+	}
+	return promote(current.caller, image, previous)
+}
+
+// bootstrap makes the first CI image from the checkout, as docs/ci.md describes under "The first image".
+func bootstrap(source string) error {
+	// The container starts with an empty /var.
+	if err := makeWorkDirectories(); err != nil {
+		return err
+	}
+	goRoot, err := newestGo()
+	if err != nil {
+		return err
+	}
+	var caller awsCaller
+	if caller.region, err = metadata("placement/region"); err != nil {
+		return err
+	}
+	image, err := makeImage(caller, imageName+"-bootstrap-"+strconv.FormatInt(time.Now().Unix(), 10), goRoot, source)
+	if err != nil {
+		return err
+	}
+	fmt.Println("ci: the bootstrap registered", image)
+	return promote(caller, image, image)
 }

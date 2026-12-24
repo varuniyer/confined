@@ -154,7 +154,7 @@ func (caller awsCaller) call(service, target string, parameters, result any) err
 	request.Header.Set("x-amz-target", target)
 	sign(request, keys, service, caller.region, hashed(payload), time.Now())
 	answer, err := content(request)
-	if err != nil {
+	if err != nil || result == nil {
 		return err
 	}
 	return json.Unmarshal(answer, result)
@@ -192,7 +192,7 @@ func (caller awsCaller) ec2Query(result any, action string, parameters ...string
 	request.Header.Set("content-type", "application/x-www-form-urlencoded")
 	sign(request, keys, "ec2", caller.region, hashed([]byte(payload)), time.Now())
 	answer, err := content(request)
-	if err != nil {
+	if err != nil || result == nil {
 		return err
 	}
 	return xml.Unmarshal(answer, result)

@@ -1,5 +1,5 @@
-// Command ci is confined's CI. On the CI image, whose PID 1 is confined, ci run does the work that the
-// instance's Phase tag names.
+// Command ci is confined's CI. On the CI image, ci run does the work that the instance's Phase tag names, and ci
+// bootstrap makes the first image in a container of bootc-sealed-VM's source-builder image.
 package main
 
 import (
@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -80,13 +81,17 @@ func prepare() error {
 	if err := syscall.Mount(scratch, "/var", "ext4", 0, ""); err != nil {
 		return fmt.Errorf("the mount of /var failed: %w", err)
 	}
+	return errors.Join(makeWorkDirectories(), os.Setenv("PATH", "/usr/local/go/bin:"+systemPath), os.Setenv("CGO_ENABLED", "0"))
+}
+
+// Commands write to HOME and TMPDIR, and the root filesystem stays as the image made it.
+func makeWorkDirectories() error {
 	for _, directory := range []string{work, temporary} {
 		if err := os.MkdirAll(directory, 0o755); err != nil {
 			return err
 		}
 	}
-	return errors.Join(os.Chmod(temporary, 0o777|os.ModeSticky), os.Setenv("HOME", work), os.Setenv("TMPDIR", temporary),
-		os.Setenv("PATH", "/usr/local/go/bin:"+systemPath), os.Setenv("CGO_ENABLED", "0"))
+	return errors.Join(os.Chmod(temporary, 0o777|os.ModeSticky), os.Setenv("HOME", work), os.Setenv("TMPDIR", temporary))
 }
 
 // newestGo has the image's go command fetch go.dev's newest release as a module, which it verifies against Go's
@@ -191,7 +196,7 @@ func perform(current runTags) error {
 	if !regexp.MustCompile(`\A[0-9a-f]{40}\z`).MatchString(commit) {
 		return fmt.Errorf("the Commit tag holds %q", commit)
 	}
-	fmt.Println("ci: the check phase runs commit", commit)
+	fmt.Println("ci: the", current.phase, "phase runs commit", commit)
 	source := work + "/source"
 	if err := os.Mkdir(source, 0o755); err != nil {
 		return err
@@ -203,10 +208,13 @@ func perform(current runTags) error {
 	if err != nil {
 		return err
 	}
-	if current.phase != "check" {
-		return fmt.Errorf("the Phase tag holds %q", current.phase)
+	switch current.phase {
+	case "check":
+		return check(source, goRoot)
+	case "build":
+		return build(current, source, goRoot)
 	}
-	return check(source, goRoot)
+	return fmt.Errorf("the Phase tag holds %q", current.phase)
 }
 
 // runPhase does the work of the instance's Phase tag, records its log and, on success, its pass, and powers the
@@ -264,9 +272,14 @@ func runPhase() error {
 }
 
 func main() {
-	err := errors.New("usage: ci run")
-	if len(os.Args) == 2 && os.Args[1] == "run" {
+	var err error
+	switch {
+	case len(os.Args) == 2 && os.Args[1] == "run":
 		err = runPhase()
+	case len(os.Args) == 3 && os.Args[1] == "bootstrap" && runtime.GOARCH == "arm64":
+		err = bootstrap(os.Args[2])
+	default:
+		err = errors.New("usage: ci run | bootstrap <checkout>, on arm64")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ci:", err)
