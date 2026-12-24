@@ -11,3 +11,7 @@ The run formats the blank volume of 40 GiB and mounts it at `/var`. The image's 
 ## The kernel
 
 `buildKernel` of [`ci/kernel.go`](../ci/kernel.go) compiles the image's kernel from kernel.org's signed source.
+
+## The image's disk
+
+`makeImage` of [`ci/build.go`](../ci/build.go) writes the image to a blank volume of 8 GiB that the instance holds as `/dev/sdg`, and it registers the volume's snapshot as an AMI. The disk has an EFI system partition, which holds the kernel as `EFI/BOOT/BOOTAA64.EFI`, and a root partition. The root filesystem is the running root with confined's commands and `ci`. `makeImage` compiles them from a checkout with `GOPROXY=off`. It installs `ci/confined.json` as `/etc/confined.json`.

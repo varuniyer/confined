@@ -143,3 +143,9 @@ func TestRefusal(t *testing.T) {
 		}
 	}
 }
+
+func TestInitAcceptsTheConfigurationOfTheCIImage(t *testing.T) {
+	if err := load("../ci/confined.json"); err != nil {
+		t.Error(err)
+	}
+}

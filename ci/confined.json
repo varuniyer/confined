@@ -1,0 +1,29 @@
+{
+  "steps": [
+    {"mount": {"source": "proc", "target": "/proc", "filesystem": "proc"}},
+    {"mount": {"source": "sysfs", "target": "/sys", "filesystem": "sysfs"}},
+    {"mount": {"source": "devpts", "target": "/dev/pts", "filesystem": "devpts", "mount_options": "ptmxmode=666"}},
+    {"mount": {"source": "tmpfs", "target": "/dev/shm", "filesystem": "tmpfs", "mount_flags": ["nosuid", "nodev"]}},
+    {"mount": {"source": "cgroup2", "target": "/sys/fs/cgroup", "filesystem": "cgroup2"}},
+    {"mount": {"source": "tmpfs", "target": "/run", "filesystem": "tmpfs", "mount_flags": ["nosuid", "nodev"], "mount_options": "mode=755"}},
+    {"mount": {"source": "tmpfs", "target": "/tmp", "filesystem": "tmpfs", "mount_flags": ["nodev"]}}
+  ],
+  "services": [
+    {"name": "dhcp-client", "command": ["/usr/lib/confined/dhcp-client", "auto"], "restart": true, "capabilities": ["CAP_NET_ADMIN", "CAP_NET_RAW"]},
+    {
+      "name": "ci",
+      "command": ["/usr/lib/confined/ci", "run"],
+      "unlimited_log": true,
+      "outside_domains": true,
+      "capabilities": [
+        "CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_DAC_READ_SEARCH", "CAP_FOWNER", "CAP_FSETID", "CAP_KILL", "CAP_SETGID", "CAP_SETUID",
+        "CAP_SETPCAP", "CAP_LINUX_IMMUTABLE", "CAP_NET_BIND_SERVICE", "CAP_NET_BROADCAST", "CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_IPC_LOCK",
+        "CAP_IPC_OWNER", "CAP_SYS_MODULE", "CAP_SYS_RAWIO", "CAP_SYS_CHROOT", "CAP_SYS_PTRACE", "CAP_SYS_PACCT", "CAP_SYS_ADMIN",
+        "CAP_SYS_BOOT", "CAP_SYS_NICE", "CAP_SYS_RESOURCE", "CAP_SYS_TIME", "CAP_SYS_TTY_CONFIG", "CAP_MKNOD", "CAP_LEASE",
+        "CAP_AUDIT_WRITE", "CAP_AUDIT_CONTROL", "CAP_SETFCAP", "CAP_MAC_OVERRIDE", "CAP_MAC_ADMIN", "CAP_SYSLOG", "CAP_WAKE_ALARM",
+        "CAP_BLOCK_SUSPEND", "CAP_AUDIT_READ", "CAP_PERFMON", "CAP_BPF", "CAP_CHECKPOINT_RESTORE"
+      ],
+      "disabled_defaults": ["system_call_filter", "protected_paths", "private_devices", "metadata_block"]
+    }
+  ]
+}

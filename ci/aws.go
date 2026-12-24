@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -170,6 +172,30 @@ func (caller awsCaller) put(bucket, key string, uploaded []byte) error {
 	sign(request, keys, "s3", caller.region, hashed(uploaded), time.Now())
 	_, err = content(request)
 	return err
+}
+
+// The request names version 2016-11-15 of the API, and result takes the XML of the answer.
+func (caller awsCaller) ec2Query(result any, action string, parameters ...string) error {
+	form := url.Values{"Action": {action}, "Version": {"2016-11-15"}}
+	for i := 0; i < len(parameters); i += 2 {
+		form.Set(parameters[i], parameters[i+1])
+	}
+	keys, err := roleCredentials()
+	if err != nil {
+		return err
+	}
+	payload := form.Encode()
+	request, err := http.NewRequest(http.MethodPost, endpoint("ec2", caller.region)+"/", strings.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("content-type", "application/x-www-form-urlencoded")
+	sign(request, keys, "ec2", caller.region, hashed([]byte(payload)), time.Now())
+	answer, err := content(request)
+	if err != nil {
+		return err
+	}
+	return xml.Unmarshal(answer, result)
 }
 
 // checkout writes the files of the commit under directory, from CodeCommit's API.
