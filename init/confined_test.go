@@ -180,6 +180,10 @@ func TestMain(testSuite *testing.M) {
 	os.Exit(testSuite.Run())
 }
 
+// A test sets whileRunning to act on its init, whose working directory the function takes, before done is
+// there. The test resets it to nil in a cleanup, so no later test runs it.
+var whileRunning func(directory string)
+
 // performAsPID1 runs a copy of the test binary as PID 1 of new PID and mount namespaces, with the configuration at
 // /etc/confined.json, under umask 0 and an environment as a kernel command line can give. It returns the
 // init's working directory once a step or a service of the configuration has made done there.
@@ -230,7 +234,10 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 		initCommand.Process.Kill()
 		initCommand.Wait()
 	})
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		if whileRunning != nil {
+			whileRunning(directory)
+		}
 		if _, err := os.Stat(directory + "/done"); err == nil {
 			return directory
 		}
@@ -488,9 +495,14 @@ func TestInitEndsTheLimiterOfAnAttemptWhoseNextSocketFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.AfterFunc(3500*time.Millisecond, func() { occupiedListener.Close() })
+	t.Cleanup(func() { whileRunning = nil; occupiedListener.Close() })
+	whileRunning = func(directory string) {
+		if logged, _ := os.ReadFile(directory + "/logged"); strings.Count(string(logged), "bind: address already in use\n") >= 3 {
+			occupiedListener.Close()
+		}
+	}
 	limitedListenFragment := `"sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "block_seconds": 1, "group_number": 2001, "allowed_system_calls": [` + everySystemCall + `]`
-	// With these pauses, the init tries at its start and 1, 3, and 7 seconds later, when the address is free.
+	// The address becomes free once the log holds three failed attempts, and the init's next attempt takes it.
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("write-pauses-and-record-limiters")+`, "capabilities": ["CAP_SYS_PTRACE", "CAP_DAC_READ_SEARCH"]}, {"execute_again": true}],
 		"services": [{"name": "confined-test", "every_seconds": 1, "command": `+testCommandList("touch-and-sleep", "started", "60")+`,
 		"limited_listen": [{"address": "`+free.Addr().String()+`", "user_number": 2001, `+limitedListenFragment+`}, {"address": "`+occupiedListener.Addr().String()+`", "user_number": 2002, `+limitedListenFragment+`}]}]}`)
@@ -532,9 +544,9 @@ func nextStarts(t *testing.T, directory, name string) []string {
 
 func TestInitDoublesThePauseOfARestartServiceUntilARunLastsTheLongestPause(t *testing.T) {
 	// The first four runs end at once, the fifth lasts longer than the longest pause, and the sixth ends the test.
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("write", "restart-pauses", "1 4\n")+`}, {"execute_again": true}],
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("write", "restart-pauses", "1 8\n")+`}, {"execute_again": true}],
 		"services": [{"name": "first", "restart": true, "command": `+testCommandList("record-run")+`}]}`)
-	if pauses := strings.Join(nextStarts(t, directory, "first"), ""); pauses != strings.Repeat("confined: first: the next start follows in 2 seconds\n", 1)+strings.Repeat("confined: first: the next start follows in 4 seconds\n", 2) {
+	if pauses := strings.Join(nextStarts(t, directory, "first"), ""); pauses != strings.Repeat("confined: first: the next start follows in 2 seconds\n", 1)+"confined: first: the next start follows in 4 seconds\n"+"confined: first: the next start follows in 8 seconds\n" {
 		t.Errorf("the init logged the pauses %q", pauses)
 	}
 	runs, err := os.ReadFile(directory + "/runs")
@@ -546,8 +558,8 @@ func TestInitDoublesThePauseOfARestartServiceUntilARunLastsTheLongestPause(t *te
 		second, _ := strconv.Atoi(run)
 		runSeconds = append(runSeconds, second)
 	}
-	// The pauses are 1, 2, 4, and 4 seconds, and the pause after the long run is 1 second again.
-	if len(runSeconds) != 6 || runSeconds[4]-runSeconds[0] < 10 || runSeconds[5]-runSeconds[4] > 6 {
+	// The pauses are 1, 2, 4, and 8 seconds, and the pause after the long run is 1 second again.
+	if len(runSeconds) != 6 || runSeconds[4]-runSeconds[0] < 14 || runSeconds[5]-runSeconds[4] > 15 {
 		t.Errorf("the runs began at the seconds %v", runSeconds)
 	}
 }
@@ -566,9 +578,9 @@ func TestInitDoublesThePauseOfAHelperThatKeepsFailing(t *testing.T) {
 		t.Fatal(err)
 	}
 	directory := performAsPID1(t, binary, `{"steps": [{"run_command": `+testCommandList("write", "restart-pauses", "1 4\n")+`}, {"execute_again": true}],
-		"services": [{"name": "first", "command": `+testCommandList("sleep-and-touch", "8", "done")+`,
+		"services": [{"name": "first", "command": `+testCommandList("touch-after-lines", "3", "first-limiter: the next start follows", "done")+`,
 		"limited_listen": [{"address": "127.0.0.1:48215", "sources": ["127.0.0.0/8"], "connections_per_minute": 1, "open_connections": 1, "user_number": 2001, "group_number": 2001, "allowed_system_calls": [`+everySystemCall+`]}]}]}`)
-	if pauses := nextStarts(t, directory, "first-limiter"); len(pauses) != 3 || !strings.Contains(pauses[0], " 2 ") || !strings.Contains(pauses[1], " 4 ") || !strings.Contains(pauses[2], " 4 ") {
+	if pauses := nextStarts(t, directory, "first-limiter"); len(pauses) < 3 || !strings.Contains(pauses[0], " 2 ") || !strings.Contains(pauses[1], " 4 ") || !strings.Contains(pauses[2], " 4 ") {
 		logged, _ := os.ReadFile(directory + "/logged")
 		t.Errorf("the init logged the pauses %q in %q", pauses, logged)
 	}

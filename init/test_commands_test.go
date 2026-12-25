@@ -177,6 +177,13 @@ func init() {
 			write(arguments[1], target+"\n")
 			time.Sleep(seconds(arguments[2]))
 		},
+		// The command makes its last argument's file once the init's log holds the count of lines with the text.
+		"touch-after-lines": func(arguments []string) {
+			count, err := strconv.Atoi(arguments[0])
+			must(err)
+			await(func() bool { return strings.Count(string(read("logged")), arguments[1]) >= count })
+			touch(arguments[2])
+		},
 		"sleep-and-touch": func(arguments []string) {
 			time.Sleep(seconds(arguments[0]))
 			touch(arguments[1])
@@ -253,7 +260,7 @@ func init() {
 			testCommands["append"]([]string{"runs", strconv.FormatInt(time.Now().Unix(), 10) + "\n"})
 			switch strings.Count(string(read("runs")), "\n") {
 			case 5:
-				time.Sleep(4500 * time.Millisecond)
+				time.Sleep(8500 * time.Millisecond)
 			case 6:
 				touch("done")
 				time.Sleep(time.Minute)
