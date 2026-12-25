@@ -90,21 +90,21 @@ Resources:
               - Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub ${LogBucket.Arn}/runs/*/boot/passed
-              # The image's tree is the builder of bootc-sealed-VM, which the build pulls under its key's signature.
+              # The image's tree is the builder of sealed-Go-Linux, which the build pulls under its key's signature.
               - Effect: Allow
                 Action: ssm:GetParameter
-                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bootc-build/builder-digest
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sealed-go-linux-build/builder-digest
               - Effect: Allow
                 Action: ecr:GetAuthorizationToken
                 Resource: '*'
               - Effect: Allow
                 Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
-                Resource: !Sub arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/bootc-builder
+                Resource: !Sub arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/sealed-go-linux-builder
               - Effect: Allow
                 Action: kms:GetPublicKey
                 Resource: !Sub arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*
                 Condition:
-                  ForAnyValue:StringEquals: {kms:ResourceAliases: alias/bootc-builder}
+                  ForAnyValue:StringEquals: {kms:ResourceAliases: alias/sealed-go-linux-builder}
               - Effect: Allow
                 Action: [ec2:DescribeVolumes, ec2:DescribeSnapshots, ec2:DescribeImages, ec2:RegisterImage]
                 Resource: '*'

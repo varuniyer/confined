@@ -194,7 +194,7 @@ func TestPullBuilderExportsOnlyAVerifiedImage(t *testing.T) {
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
-			exported := strings.Contains(string(printed), "crane export registry.example/bootc-builder@sha256:0123")
+			exported := strings.Contains(string(printed), "crane export registry.example/sealed-go-linux-builder@sha256:0123")
 			if (err == nil) == refused || exported == refused {
 				t.Errorf("returned %v after %s", err, printed)
 			}

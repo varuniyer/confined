@@ -13,11 +13,11 @@ import (
 // pullBuilder writes the files of the recorded builder to tree once cosign verifies the signature on its digest.
 func (caller awsCaller) pullBuilder(goRoot, tree, work string) error {
 	var recorded struct{ Parameter struct{ Value string } }
-	if err := caller.call("ssm", "AmazonSSM.GetParameter", map[string]any{"Name": "/bootc-build/builder-digest"}, &recorded); err != nil {
+	if err := caller.call("ssm", "AmazonSSM.GetParameter", map[string]any{"Name": "/sealed-go-linux-build/builder-digest"}, &recorded); err != nil {
 		return err
 	}
 	var public struct{ PublicKey []byte }
-	if err := caller.call("kms", "TrentService.GetPublicKey", map[string]any{"KeyId": "alias/bootc-builder"}, &public); err != nil {
+	if err := caller.call("kms", "TrentService.GetPublicKey", map[string]any{"KeyId": "alias/sealed-go-linux-builder"}, &public); err != nil {
 		return err
 	}
 	var authorization struct {
@@ -62,7 +62,7 @@ func (caller awsCaller) pullBuilder(goRoot, tree, work string) error {
 	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: public.PublicKey}), 0o644); err != nil {
 		return err
 	}
-	image := registry + "/bootc-builder@" + recorded.Parameter.Value
+	image := registry + "/sealed-go-linux-builder@" + recorded.Parameter.Value
 	environment := []string{"DOCKER_CONFIG=" + directory}
 	// The signature has no transparency log entry.
 	if err := run(directory, environment, directory+"/cosign", "verify", "--key", keyFile, "--insecure-ignore-tlog=true", image); err != nil {

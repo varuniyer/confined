@@ -1,5 +1,5 @@
 // Command ci is confined's CI. On the CI image, ci run does the work that the instance's Phase tag names, and ci
-// bootstrap makes the first image in a container of bootc-sealed-VM's source-builder image.
+// bootstrap makes the first image in a container of sealed-Go-Linux's source-builder image.
 package main
 
 import (
