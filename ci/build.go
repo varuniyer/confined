@@ -24,7 +24,7 @@ type ec2Items struct {
 	} `xml:"imagesSet>item"`
 }
 
-// makeImage registers an AMI of the running root with the programs of source, under the name, and returns the
+// makeImage registers an AMI of the signed builder with the programs of source, under the name, and returns the
 // AMI's ID. The AMI's snapshot is complete before the registration.
 func makeImage(caller awsCaller, name, goRoot, source string) (string, error) {
 	kernelWork := work + "/kernel"
@@ -35,19 +35,17 @@ func makeImage(caller awsCaller, name, goRoot, source string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// The root filesystem holds the tree alone, because every other filesystem is a mount.
 	tree := work + "/tree"
-	if err := run("", nil, "cp", "-a", "--one-file-system", "/", tree); err != nil {
+	if err := os.Mkdir(tree, 0o755); err != nil {
+		return "", err
+	}
+	if err := caller.pullBuilder(goRoot, tree, work); err != nil {
 		return "", err
 	}
 	for _, directory := range []string{"dev", "etc", "proc", "run", "sys", "tmp", "usr/local", "var"} {
 		if err := os.MkdirAll(filepath.Join(tree, directory), 0o755); err != nil {
 			return "", err
 		}
-	}
-	// mke2fs makes its own lost+found.
-	if err := os.RemoveAll(tree + "/lost+found"); err != nil {
-		return "", err
 	}
 	if err := installPrograms(goRoot, source, tree); err != nil {
 		return "", err
@@ -146,25 +144,13 @@ func promote(caller awsCaller, image, previous string) error {
 	return nil
 }
 
-// build makes the next CI image from the commit, whose source it only compiles, boots it, publishes its tree as
-// the builder, and promotes it.
-func build(current runTags, commit, source, goRoot string) error {
+// build makes the next CI image from the commit, whose source it only compiles, boots it, and promotes it.
+func build(current runTags, source, goRoot string) error {
 	image, err := makeImage(current.caller, imageName+"-"+current.runID, goRoot, source)
 	if err != nil {
 		return err
 	}
 	if err := bootTest(current, image); err != nil {
-		return err
-	}
-	keyID, err := tag("KeyId")
-	if err != nil {
-		return err
-	}
-	releaseBucket, err := tag("ReleaseBucket")
-	if err != nil {
-		return err
-	}
-	if err := current.caller.publishBuilder(releaseBucket, keyID, commit, work+"/tree", work, uint64(time.Now().Unix())); err != nil {
 		return err
 	}
 	previous, err := metadata("ami-id")

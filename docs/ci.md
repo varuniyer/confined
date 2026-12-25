@@ -16,36 +16,34 @@ The run formats the blank volume of 40 GiB and mounts it at `/var`. The image's 
 
 ## The image's disk
 
-`makeImage` of [`ci/build.go`](../ci/build.go) writes the image to a blank volume of 8 GiB that the instance holds as `/dev/sdg`, and it registers the volume's snapshot as an AMI. The disk has an EFI system partition, which holds the kernel as `EFI/BOOT/BOOTAA64.EFI`, and a root partition. The root filesystem is the running root with confined's commands and `ci`. `makeImage` compiles them from a checkout with `GOPROXY=off`. It installs `ci/confined.json` as `/etc/confined.json`.
+`makeImage` of [`ci/build.go`](../ci/build.go) writes the image to a blank volume of 8 GiB that the instance holds as `/dev/sdg`, and it registers the volume's snapshot as an AMI. The disk has an EFI system partition, which holds the kernel as `EFI/BOOT/BOOTAA64.EFI`, and a root partition. The root filesystem is the [builder of bootc-sealed-VM](#signed-and-unsigned-inputs) with confined's commands and `ci`. `makeImage` compiles them from a checkout with `GOPROXY=off`. It installs `ci/confined.json` as `/etc/confined.json`.
 
 ## The build phase
 
-The build phase takes a run whose `Phase` tag is `build`, and it powers off as the check phase does. It makes [an image](#the-images-disk) from the commit and starts an instance of it, which records a pass once `ci` runs under its confined. It then publishes the image's tree, without its Go and resolver link, as `builder.tar` in the release bucket and replaces the bucket's `latest`. The build of [bootc-sealed-VM](https://github.com/varuniyer/bootc-sealed-VM) starts its stages from that archive. It records the new AMI in `/confined-ci/image` and the previous one in `/confined-ci/previous-image`, and it removes every older CI image. The instance's `BootTemplate`, `KeyId`, and `ReleaseBucket` tags name the launch template of the boot test, the KMS key, and the release bucket.
-
-`latest` holds the base64 ECDSA signature of the KMS key, a newline, and the signed manifest: `release`, `commit`, the archive's S3 `version`, and `builder` with the archive's `size` and the SHA-256 of each 4 MiB in `chunk_sha256`.
+The build phase takes a run whose `Phase` tag is `build`, and it powers off as the check phase does. It makes [an image](#the-images-disk) from the commit and starts an instance of it, which records a pass once `ci` runs under its confined. It records the new AMI in `/confined-ci/image` and the previous one in `/confined-ci/previous-image`, and it removes every older CI image. The instance's `BootTemplate` tag names the launch template of the boot test.
 
 When the current image's instance records no start, the execution runs the check on the previous image and builds from that one. Each instance powers off after 100 minutes, and the execution terminates it after 110.
 
 ## What the check can reach
 
-The check runs the commit's tests and the modules that `go get -u` and `govulncheck@latest` fetch, as root with every capability. It can take every credential of its instance. That instance's role reads this repository and writes `runs/*/check/*` in the log bucket. The signing key's policy denies `kms:Sign` to every principal but the build role, and the build runs on another instance after the check's has ended. The build reads nothing that the check wrote. The boundary is therefore EC2's isolation of two instances and IAM.
+The check runs the commit's tests and the modules that `go get -u` and `govulncheck@latest` fetch, as root with every capability. It can take every credential of its instance. That instance's role reads this repository and writes `runs/*/check/*` in the log bucket. The builder key's policy, which bootc-sealed-VM sets, denies `kms:Sign` to the check role, and bootc-sealed-VM grants the push to the builder's repository to its publisher. The build reads nothing that the check wrote. The boundary is therefore EC2's isolation of two instances and IAM.
 
 The boundary leaves these:
 
-- The check states its own verdict, so code that runs in it can record a pass. The build then signs the commit's build, which holds no code of those modules.
+- The check states its own verdict, so code that runs in it can record a pass. The build then makes the image from the commit, which holds no code of those modules.
 - The check role can write the check records of another execution that runs at the same time.
-- A push to `main` controls the next image's PID 1 and `ci`, which run with the build role in the run after it. Push access to the repository is access to the signing key.
+- A push to `main` controls the next image's PID 1 and `ci`, which run with the build role in the run after it.
 
 ## Signed and unsigned inputs
 
 - [The kernel](#the-kernel) comes from a signed tar. confined and `ci` are compiled from the commit, which CodeCommit and IAM protect.
-- The rest of the tree is the root that `build-toolchain` of bootc-sealed-VM builds from upstream's signed sources. Each image copies it from the one before it, so it stays at the versions of the bootstrap. A new bootstrap updates it.
+- The rest of the tree is the builder that [bootc-sealed-VM](https://github.com/varuniyer/bootc-sealed-VM) builds from upstream's signed sources and publishes to the ECR repository `bootc-builder`. Each build takes the digest that the parameter `/bootc-build/builder-digest` records, and `cosign verify` must accept its signature under the KMS key `alias/bootc-builder` before `crane export` writes its files. `go install` takes cosign and crane at their newest releases, which Go verifies against its checksum database.
 - The check updates the modules with `go get -u` and runs `govulncheck@latest`, which Go verifies against its checksum database.
 - The AMI holds an empty set of UEFI Secure Boot keys, so the firmware starts the kernel unverified.
 
 ## The first image
 
-Make the first image on an arm64 instance that has podman, at least 8 vCPUs, the instance profile `confined-ci-build`, an instance metadata hop limit of 2, an empty 8 GiB volume at `/dev/sdg`, and a root volume of 60 GiB. From a checkout of bootc-sealed-VM, with a checkout of this repository at `/root/confined`:
+Deploy bootc-sealed-VM and publish its first builder before the first image, which holds that builder. Make the first image on an arm64 instance that has podman, at least 8 vCPUs, the instance profile `confined-ci-build`, an instance metadata hop limit of 2, an empty 8 GiB volume at `/dev/sdg`, and a root volume of 60 GiB. From a checkout of bootc-sealed-VM, with a checkout of this repository at `/root/confined`:
 ```
 sudo podman build -t localhost/go-release --target go-release .
 sudo podman build -t localhost/source-builder --target source-builder .

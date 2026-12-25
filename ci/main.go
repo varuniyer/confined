@@ -94,6 +94,9 @@ func makeWorkDirectories() error {
 	return errors.Join(os.Chmod(temporary, 0o777|os.ModeSticky), os.Setenv("HOME", work), os.Setenv("TMPDIR", temporary))
 }
 
+// A distribution's go can default to leaving module checksums unverified, so these have each download verified.
+var verifiedModules = []string{"GOPROXY=https://proxy.golang.org", "GOSUMDB=sum.golang.org"}
+
 // newestGo has the image's go command fetch go.dev's newest release as a module, which it verifies against Go's
 // checksum database, and returns a copy of its tree that user nobody can read.
 func newestGo() (string, error) {
@@ -111,9 +114,8 @@ func newestGo() (string, error) {
 	}
 	fmt.Println("ci: go.dev names the release", version)
 	prepared := exec.Command("go", "env", "GOROOT")
-	// A distribution's go can default to leaving module checksums unverified.
 	prepared.Dir, prepared.Stderr = work, os.Stderr
-	prepared.Env = append(os.Environ(), "GOTOOLCHAIN="+version, "GOPROXY=https://proxy.golang.org", "GOSUMDB=sum.golang.org")
+	prepared.Env = append(append(os.Environ(), "GOTOOLCHAIN="+version), verifiedModules...)
 	goRootOutput, err := prepared.Output()
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", strings.Join(prepared.Args, " "), err)
@@ -216,7 +218,7 @@ func perform(current runTags) error {
 	case "check":
 		return check(source, goRoot)
 	case "build":
-		return build(current, commit, source, goRoot)
+		return build(current, source, goRoot)
 	}
 	return fmt.Errorf("the Phase tag holds %q", current.phase)
 }

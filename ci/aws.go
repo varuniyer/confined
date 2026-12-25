@@ -25,7 +25,13 @@ import (
 var (
 	metadataService = "http://169.254.169.254"
 	// endpoint is the address of an AWS service in a region.
-	endpoint = func(service, region string) string { return "https://" + service + "." + region + ".amazonaws.com" }
+	endpoint = func(service, region string) string {
+		// ECR's API answers under another host name than its signing name.
+		if service == "ecr" {
+			service = "api.ecr"
+		}
+		return "https://" + service + "." + region + ".amazonaws.com"
+	}
 )
 
 type statusError struct {
@@ -214,40 +220,6 @@ func (caller awsCaller) ec2Query(result any, action string, parameters ...string
 		return err
 	}
 	return xml.Unmarshal(answer, result)
-}
-
-// putFile uploads the file to a bucket that keeps versions and returns the new version's ID.
-func (caller awsCaller) putFile(bucket, key, file string, size int64) (string, error) {
-	opened, err := os.Open(file)
-	if err != nil {
-		return "", err
-	}
-	defer opened.Close()
-	sum := sha256.New()
-	_, err = io.Copy(sum, opened)
-	if err == nil {
-		_, err = opened.Seek(0, io.SeekStart)
-	}
-	if err != nil {
-		return "", err
-	}
-	request, err := caller.object(http.MethodPut, bucket, key, opened, size, hex.EncodeToString(sum.Sum(nil)))
-	if err != nil {
-		return "", err
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return "", err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("the upload of %s to %s failed: %s", key, bucket, response.Status)
-	}
-	version := response.Header.Get("x-amz-version-id")
-	if version == "" {
-		return "", errors.New("the bucket " + bucket + " keeps no versions")
-	}
-	return version, nil
 }
 
 // exists reports whether the bucket holds the object. A role without s3:ListBucket gets 403 for an absent one.

@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   CI for the confined repository on CodeCommit. A push to main starts a throwaway Graviton instance of the CI
-  image, which runs go run ./check, and then a second one, which builds, signs, and promotes the next image.
+  image, which runs go run ./check, and then a second one, which builds and promotes the next image.
 
 Parameters:
   Repository:
@@ -22,51 +22,6 @@ Resources:
       LifecycleConfiguration:
         Rules:
           - {Id: expire-runs, Status: Enabled, ExpirationInDays: 30}
-
-  # builder.tar holds the newest CI image's tree, and latest names its version under the key's signature. The build of
-  # bootc-sealed-VM reads both by the bucket's name. The current version of each object never expires.
-  ReleaseBucket:
-    Type: AWS::S3::Bucket
-    Properties:
-      BucketName: !Sub confined-ci-releases-${AWS::AccountId}
-      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
-      VersioningConfiguration: {Status: Enabled}
-      LifecycleConfiguration:
-        Rules:
-          - {Id: expire-replaced, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 7}}
-  ReleaseBucketPolicy:
-    Type: AWS::S3::BucketPolicy
-    Properties:
-      Bucket: !Ref ReleaseBucket
-      PolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Deny
-            Principal: '*'
-            Action: s3:PutObject
-            Resource: !Sub ${ReleaseBucket.Arn}/*
-            Condition:
-              ArnNotEquals: {aws:PrincipalArn: !GetAtt BuildRole.Arn}
-
-  # The key signs each release's manifest. Its policy lets only the build role sign.
-  SigningKey:
-    Type: AWS::KMS::Key
-    Properties:
-      KeySpec: ECC_NIST_P256
-      KeyUsage: SIGN_VERIFY
-      KeyPolicy:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Principal: {AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'}
-            Action: kms:*
-            Resource: '*'
-          - Effect: Deny
-            Principal: '*'
-            Action: kms:Sign
-            Resource: '*'
-            Condition:
-              ArnNotEquals: {aws:PrincipalArn: !GetAtt BuildRole.Arn}
 
   # The check runs the commit's code and the modules that go get -u fetches, so this role reads the one
   # repository and writes the check's records alone.
@@ -135,9 +90,21 @@ Resources:
               - Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub ${LogBucket.Arn}/runs/*/boot/passed
+              # The image's tree is the builder of bootc-sealed-VM, which the build pulls under its key's signature.
               - Effect: Allow
-                Action: s3:PutObject
-                Resource: [!Sub '${ReleaseBucket.Arn}/builder.tar', !Sub '${ReleaseBucket.Arn}/latest']
+                Action: ssm:GetParameter
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bootc-build/builder-digest
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource: !Sub arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/bootc-builder
+              - Effect: Allow
+                Action: kms:GetPublicKey
+                Resource: !Sub arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*
+                Condition:
+                  ForAnyValue:StringEquals: {kms:ResourceAliases: alias/bootc-builder}
               - Effect: Allow
                 Action: [ec2:DescribeVolumes, ec2:DescribeSnapshots, ec2:DescribeImages, ec2:RegisterImage]
                 Resource: '*'
@@ -173,17 +140,6 @@ Resources:
               - Effect: Allow
                 Action: ssm:PutParameter
                 Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/confined-ci/*
-  BuildKeyPolicy:
-    Type: AWS::IAM::RolePolicy
-    Properties:
-      RoleName: !Ref BuildRole
-      PolicyName: sign
-      PolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Action: [kms:Sign, kms:GetPublicKey]
-            Resource: !GetAtt SigningKey.Arn
   BuildProfile:
     Type: AWS::IAM::InstanceProfile
     Properties: {InstanceProfileName: confined-ci-build, Roles: [!Ref BuildRole]}
@@ -340,8 +296,6 @@ Resources:
                     - {Key: Commit, Value.$: $.detail.commitId}
                     - {Key: Phase, Value.$: $.run.phase}
                     - {Key: Bucket, Value: !Ref LogBucket}
-                    - {Key: ReleaseBucket, Value: !Ref ReleaseBucket}
-                    - {Key: KeyId, Value: !Ref SigningKey}
                     - {Key: BootTemplate, Value: !Ref BootTemplate}
             ResultPath: $.ignored
             Next: Wait
@@ -451,9 +405,5 @@ Resources:
 Outputs:
   LogBucket:
     Value: !Ref LogBucket
-  ReleaseBucket:
-    Value: !Ref ReleaseBucket
-  SigningKey:
-    Value: !Ref SigningKey
   StateMachine:
     Value: !Ref StateMachine

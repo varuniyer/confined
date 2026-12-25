@@ -1,17 +1,9 @@
 package main
 
 import (
-	"archive/tar"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/x509"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -154,76 +146,58 @@ func TestCheckStatusRefusesRevokedAndExpiredKeys(t *testing.T) {
 	}
 }
 
-func TestLatestObjectTakesOnlyTheKeysSignature(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	public, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signed := []byte(`{"release":1}`)
-	digest := sha256.Sum256(signed)
-	signature, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if object, err := latestObject(public, signature, digest, signed); err != nil || !strings.HasSuffix(string(object), "\n{\"release\":1}") {
-		t.Errorf("latestObject returned %q %v", object, err)
-	}
-	if _, err := latestObject(public, signature, sha256.Sum256([]byte(`{"release":2}`)), []byte(`{"release":2}`)); err == nil {
-		t.Error("latestObject took a signature of another manifest")
-	}
-}
+// The fake go installs a fake cosign, whose verification fails while the file refuse exists, and a fake crane.
+// Each records its command line.
+func TestPullBuilderExportsOnlyAVerifiedImage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch target := request.Header.Get("x-amz-target"); {
+		case strings.HasSuffix(target, ".GetParameter"):
+			writer.Write([]byte(`{"Parameter": {"Value": "sha256:0123"}}`))
+		case strings.HasSuffix(target, ".GetPublicKey"):
+			writer.Write([]byte(`{"PublicKey": "a2V5"}`))
+		case strings.HasSuffix(target, ".GetAuthorizationToken"):
+			writer.Write([]byte(`{"authorizationData": [{"authorizationToken": "QVdTOnBhc3N3b3Jk", "proxyEndpoint": "https://registry.example"}]}`))
+		case strings.HasSuffix(request.URL.Path, "/iam/security-credentials/"):
+			writer.Write([]byte("role"))
+		case strings.HasSuffix(request.URL.Path, "/role"):
+			writer.Write([]byte(`{"AccessKeyId": "a", "SecretAccessKey": "s", "Token": "t"}`))
+		}
+	}))
+	defer server.Close()
+	savedMetadata, savedEndpoint := metadataService, endpoint
+	defer func() { metadataService, endpoint = savedMetadata, savedEndpoint }()
+	metadataService, endpoint = server.URL, func(string, string) string { return server.URL }
 
-func TestArchiveAndDescribeTheTree(t *testing.T) {
-	tree, file := t.TempDir(), filepath.Join(t.TempDir(), "builder.tar")
-	if err := os.Mkdir(tree+"/usr", 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(tree+"/usr/program", make([]byte, chunkSize), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("usr/program", tree+"/link"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(tree+"/usr/program", tree+"/usr/second"); err != nil {
-		t.Fatal(err)
-	}
-	for _, left := range []string{"/usr/local/go", "/etc"} {
-		if err := os.MkdirAll(tree+left, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Symlink("/run/resolv.conf", tree+"/etc/resolv.conf"); err != nil {
-		t.Fatal(err)
-	}
-	if err := archive(tree, file); err != nil {
-		t.Fatal(err)
-	}
-	opened, err := os.Open(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer opened.Close()
-	listed := ""
-	for reader := tar.NewReader(opened); ; {
-		header, err := reader.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		listed += header.Name + " " + header.Linkname + ";"
-	}
-	if listed != "etc/ ;link usr/program;usr/ ;usr/local/ ;usr/program ;usr/second usr/program;" {
-		t.Errorf("the archive holds %q", listed)
-	}
-	described, err := describe(file)
-	information, statErr := os.Stat(file)
-	if err != nil || statErr != nil || described.Size != information.Size() || len(described.Chunks) != 2 {
-		t.Errorf("describe returned %+v %v for a file of %v", described.Size, err, information.Size())
+	for name, refused := range map[string]bool{"verified": false, "refused": true} {
+		t.Run(name, func(t *testing.T) {
+			goRoot, tree, work := t.TempDir(), t.TempDir(), t.TempDir()
+			log, refuse := work+"/log", work+"/refuse"
+			fake := "#!/bin/sh\necho \"${0##*/} $*\" >> " + log + "\n" +
+				"case \"${0##*/} $1\" in\n'cosign verify') [ ! -e " + refuse + " ] ;;\n'crane export') tar -c -f \"$3\" -T /dev/null ;;\nesac\n"
+			if err := os.Mkdir(goRoot+"/bin", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(goRoot+"/fake", []byte(fake), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			install := "#!/bin/sh\nname=${2%@*}\ncp " + goRoot + "/fake \"$GOBIN/${name##*/}\"\n"
+			if err := os.WriteFile(goRoot+"/bin/go", []byte(install), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if refused {
+				if err := os.WriteFile(refuse, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := awsCaller{}.pullBuilder(goRoot, tree, work)
+			printed, readErr := os.ReadFile(log)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			exported := strings.Contains(string(printed), "crane export registry.example/bootc-builder@sha256:0123")
+			if (err == nil) == refused || exported == refused {
+				t.Errorf("returned %v after %s", err, printed)
+			}
+		})
 	}
 }
