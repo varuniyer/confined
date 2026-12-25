@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // committedLists is the directory of the committed system call lists, from the root.
@@ -66,6 +67,9 @@ func unprivilegedChecks(work string) error {
 		moduleCheck("."),
 		moduleCheck("init"),
 		moduleCheck("generator"),
+		{"fuzz FuzzAnswerLease", func(log io.Writer) error {
+			return run(log, repository+"/init", nil, "go", "test", "-run", "^$", "-fuzz", "^FuzzAnswerLease$", "-fuzztime", "60s", "./dhcp-client")
+		}},
 		{"standard_library_check", func(log io.Writer) error { return standardLibraryCheck(log, repository) }},
 		{"system_call_lists", func(log io.Writer) error {
 			return systemCallLists(log, repository, filepath.Join(work, "bin"), filepath.Join(work, "lists"), true)
@@ -170,7 +174,7 @@ func writeSystemCallLists() error {
 func initTestBinary(log io.Writer, work, directory string) error {
 	commands := work + "/commands/"
 	for _, arguments := range [][]string{{"build", "-o", commands, "./..."}, {"test", "-c", "-o", commands + "init.test", "."},
-		{"test", "-c", "-o", commands + "packet-filter.test", "./packet-filter"}} {
+		{"test", "-c", "-o", commands + "packet-filter.test", "./packet-filter"}, {"test", "-c", "-o", commands + "dhcp-client.test", "./dhcp-client"}} {
 		if err := run(log, directory, nil, "go", arguments...); err != nil {
 			return err
 		}
@@ -178,15 +182,21 @@ func initTestBinary(log io.Writer, work, directory string) error {
 	return nil
 }
 
-// rootTests runs the tests that skip in the unprivileged checks. The init's tests that make a PID namespace take user
-// 0 and the commands beside the test binary, and the packet filter's take CAP_BPF, as does the one of access to a
-// restricted address. A skip fails the check.
+// rootTests runs the tests that skip in the unprivileged checks, and a skip fails the check. The init's PID namespace
+// tests take user 0 and the commands beside the test binary. The packet filter's and restricted address's take CAP_BPF.
+// The DHCP client's netlink test changes its network namespace's addresses and routes, so it takes a new one.
 func rootTests(work string) error {
 	var printed strings.Builder
 	log := io.MultiWriter(os.Stdout, &printed)
-	for _, test := range []string{"init.test", "packet-filter.test"} {
+	for _, test := range []string{"init.test", "packet-filter.test", "dhcp-client.test"} {
 		// Fedora mounts /tmp with nosuid, and a test executes a set-group-ID binary from TMPDIR.
-		if err := run(log, work+"/repository/init", []string{"TMPDIR=" + filepath.Join(work, temporaryName)}, work+"/commands/"+test, "-test.v"); err != nil {
+		command := preparedCommand(work+"/repository/init", []string{"TMPDIR=" + filepath.Join(work, temporaryName)}, work+"/commands/"+test, "-test.v")
+		command.Stdout, command.Stderr = log, log
+		if test == "dhcp-client.test" {
+			command.Env = append(command.Env, "NETWORK_NAMESPACE_TEST=1")
+			command.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET}
+		}
+		if err := runPrepared(command); err != nil {
 			return err
 		}
 	}
