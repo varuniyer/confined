@@ -3,13 +3,18 @@
 package main
 
 import (
+	"bytes"
 	"confined/init/log-copier"
 	"confined/init/loopback"
 	"confined/init/packet-filter"
+	"debug/elf"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/netip"
@@ -885,15 +890,26 @@ func (settings configuration) refusal() error {
 
 // load reads the configuration of the file into loaded and returns why the init refuses it.
 func load(configurationFile string) error {
-	file, err := os.Open(configurationFile)
+	content, err := os.ReadFile(configurationFile)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	// A misspelled key would otherwise start its service without the confinement the key names.
-	decoder := json.NewDecoder(file)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&loaded); err != nil {
+	// A null would leave its setting absent, which lifts the confinement that the setting names.
+	for tokens := jsontext.NewDecoder(bytes.NewReader(content)); ; {
+		token, err := tokens.ReadToken()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if token.Kind() == 'n' {
+			return fmt.Errorf("%s: null stands where a value belongs", tokens.StackPointer())
+		}
+	}
+	// A misspelled or repeated key would otherwise start its service without the confinement the key names.
+	// The decoder refuses a repeated key and matches each name in its exact case.
+	if err := jsonv2.Unmarshal(content, &loaded, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return err
 	}
 	return loaded.refusal()
@@ -1180,11 +1196,12 @@ func perform(index int, configuredStep step) error {
 // which the generator reads for the launch image's own setns call.
 type architectureNumbers struct {
 	architecture, clone, clone3, unshare, setns, ioctl, socket, execve, write, exitGroup, personality uint32
+	listen, mmap, mprotect, pkeyMprotect, shmat                                                       uint32
 }
 
 var systemCallNumbers = map[string]architectureNumbers{
-	"arm64": {personality: 92, architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94},
-	"amd64": {personality: 135, architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231},
+	"arm64": {personality: 92, architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94, listen: 201, mmap: 222, mprotect: 226, pkeyMprotect: 288, shmat: 196},
+	"amd64": {personality: 135, architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231, listen: 50, mmap: 9, mprotect: 10, pkeyMprotect: 329, shmat: 30},
 }
 
 // A socketKind is a name of the allowed_sockets setting. Without socketType, every type and protocol of the
@@ -1208,10 +1225,28 @@ func installsFilter(lists confinement, byDefault bool) bool {
 	return lists.AllowedSystemCalls != nil || lists.AllowedSockets != nil || byDefault
 }
 
+// refusesListen reports whether the lists permit no TCP port to bind and permit a TCP socket. Landlock passes
+// a listen on an unbound socket, which gives the socket a port of the kernel's choice.
+func refusesListen(lists confinement) bool {
+	return lists.BindTCPPorts != nil && len(*lists.BindTCPPorts) == 0 && (lists.AllowedSockets == nil ||
+		slices.Contains(*lists.AllowedSockets, "tcp4") || slices.Contains(*lists.AllowedSockets, "tcp6"))
+}
+
+// staticallyLinked reports whether the file is an ELF program without an interpreter, which the kernel maps
+// whole, so it asks for no executable mapping of its own. Any other file, a script included, reports false.
+func staticallyLinked(path string) bool {
+	program, err := elf.Open(path)
+	if err != nil {
+		return false
+	}
+	defer program.Close()
+	return !slices.ContainsFunc(program.Progs, func(segment *elf.Prog) bool { return segment.Type == elf.PT_INTERP })
+}
+
 // systemCallFilter returns the seccomp program of an allowed_system_calls list and an allowed_sockets list, each
 // nil without its setting. Fixed and socket rules come ahead of the list, so they hold for a call that the list
 // names. Without the list, byDefault adds the default filter of a process with the capabilities.
-func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectureNumbers, capabilityBits uint64, byDefault bool) []syscall.SockFilter {
+func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectureNumbers, capabilityBits uint64, byDefault, refuseListen, refuseExecutableMappings bool) []syscall.SockFilter {
 	// The return value 0x00050000 is SECCOMP_RET_ERRNO, which fails the call with the error in its low bits.
 	const loadWord, jumpEqual, returnValue, failWith = 0x20, 0x15, 0x06, 0x00050000
 	allow := syscall.SockFilter{Code: returnValue, K: 0x7fff0000} // SECCOMP_RET_ALLOW
@@ -1231,6 +1266,23 @@ func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectur
 		{Code: jumpEqual, Jt: 1, K: callNumbers.architecture},
 		{Code: returnValue, K: 0x80000000}, // SECCOMP_RET_KILL_PROCESS
 		loadNumber,
+	}
+	if refuseListen {
+		filter = append(filter, rule(callNumbers.listen, refuse)...)
+	}
+	if refuseExecutableMappings {
+		// Memory-deny-write-execute passes a file mapped twice, writable and then executable, as a memfd can be.
+		// The third argument of mmap, mprotect, and pkey_mprotect holds PROT_EXEC, and that of shmat SHM_EXEC.
+		for _, mapping := range []struct{ number, flag uint32 }{{callNumbers.mmap, syscall.PROT_EXEC},
+			{callNumbers.mprotect, syscall.PROT_EXEC}, {callNumbers.pkeyMprotect, syscall.PROT_EXEC}, {callNumbers.shmat, 0x8000}} {
+			filter = append(filter, rule(mapping.number, syscall.SockFilter{Code: loadWord, K: 32},
+				syscall.SockFilter{Code: 0x45, Jf: 1, K: mapping.flag}, refuse, loadNumber)...)
+		}
+	}
+	// AF_ALG (38) reaches the kernel's cryptography, and AF_VSOCK (40) reaches the host of a virtual machine.
+	if byDefault && sockets == nil {
+		filter = append(filter, rule(callNumbers.socket, syscall.SockFilter{Code: loadWord, K: 16}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 38},
+			syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 40}, refuse, loadNumber)...)
 	}
 	// socket takes its family, its type with flags above the low four bits, and its protocol. A match allows the call.
 	var socketRule []syscall.SockFilter
@@ -1280,11 +1332,6 @@ func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectur
 				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x20008}, allow,
 				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0xffffffff}, allow,
 				refuse)...)
-			if sockets == nil {
-				// AF_ALG (38) reaches the kernel's cryptography, and AF_VSOCK (40) reaches the host of a virtual machine.
-				filter = append(filter, rule(callNumbers.socket, syscall.SockFilter{Code: loadWord, K: 16}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 38},
-					syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 40}, refuse, loadNumber)...)
-			}
 		}
 		filter = append(filter, socketRule...)
 		return append(filter, allow)
@@ -1382,6 +1429,8 @@ func launch(settings launchSettings, command []string) error {
 			return fmt.Errorf("the minimal root: %w", err)
 		}
 	}
+	// The command is read here, ahead of the user change and the Landlock domain, which can keep it from reading.
+	refuseExecutableMappings := !settings.disabled(executableMappingBlockDefault) && staticallyLinked(command[0])
 	// The groups of the process that started the init would otherwise reach each service and helper.
 	if groups, err := syscall.Getgroups(); privileged && (err != nil || len(groups) > 0) {
 		if err := syscall.Setgroups(nil); err != nil {
@@ -1523,8 +1572,9 @@ func launch(settings launchSettings, command []string) error {
 		return fmt.Errorf("no system call numbers for %s", runtime.GOARCH)
 	}
 	byDefault := !settings.disabled(systemCallFilterDefault)
-	if installsFilter(settings.confinement, byDefault) {
-		filter := systemCallFilter(settings.AllowedSystemCalls, settings.AllowedSockets, callNumbers, capabilityBits, byDefault)
+	refuseListen := !settings.OutsideDomains && refusesListen(settings.confinement)
+	if installsFilter(settings.confinement, byDefault) || refuseListen || refuseExecutableMappings {
+		filter := systemCallFilter(settings.AllowedSystemCalls, settings.AllowedSockets, callNumbers, capabilityBits, byDefault, refuseListen, refuseExecutableMappings)
 		// The prctl call is PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
 			return errno

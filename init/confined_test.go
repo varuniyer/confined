@@ -78,6 +78,15 @@ func TestMain(testSuite *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// The test binary under this argument listens on a TCP socket that it has not bound.
+	if len(os.Args) > 1 && os.Args[1] == "listen-unbound" {
+		socket, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+		if err == nil {
+			err = syscall.Listen(socket, 1)
+		}
+		fmt.Println(err)
+		os.Exit(0)
+	}
 	// The test binary under this argument tries each way to memory that is writable and executable.
 	if len(os.Args) > 2 && os.Args[1] == "executable-memory" {
 		os.WriteFile(os.Args[2], []byte(executableMemory()), 0o644)
@@ -604,6 +613,32 @@ func TestInitDoublesThePauseOfAHelperThatKeepsFailing(t *testing.T) {
 	}
 }
 
+// The empty list of ports to bind refuses a listen on an unbound socket, which would take a port of the kernel's choice.
+func TestLaunchRefusesListenUnderAnEmptyListOfPortsToBind(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("dropping capabilities takes user 0")
+	}
+	// A port list takes net.mptcp.enabled=0, which the test writes in a network namespace of this thread
+	// alone. The launches inherit it, and the thread ends with the test, which leaves it locked.
+	runtime.LockOSThread()
+	if err := syscall.Unshare(syscall.CLONE_NEWNET); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("/proc/sys/net/mptcp/enabled", []byte("0"), 0); err != nil {
+		t.Fatal(err)
+	}
+	for settings, expected := range map[string]string{
+		`{"bind_tcp_ports": []}`:      "operation not permitted\n",
+		`{"bind_tcp_ports": [48321]}`: "<nil>\n",
+	} {
+		launched := exec.Command(os.Args[0], "launch", settings, os.Args[0], "listen-unbound")
+		launched.Stderr = os.Stderr
+		if answer, err := launched.Output(); err != nil || string(answer) != expected {
+			t.Errorf("a launch with %s read %q %v", settings, answer, err)
+		}
+	}
+}
+
 // executableMemory returns one line for each of three requests, with the kernel's answer to it.
 func executableMemory() string {
 	_, mapped := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE|syscall.PROT_EXEC, syscall.MAP_PRIVATE|syscall.MAP_ANON)
@@ -629,12 +664,15 @@ func TestTheKernelRefusesWritableAndExecutableMemoryUnderTheInit(t *testing.T) {
 	}
 	// The step, the service of user 0, and the service through the launch image each inherit PID 1's flag.
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["`+os.Args[0]+`", "executable-memory", "step"]}], "services": [
-		{"name": "first", "wait": true, "command": ["`+os.Args[0]+`", "executable-memory", "first"]},
-		{"name": "second", "wait": true, "command": ["`+os.Args[0]+`", "executable-memory", "/tmp/confined-test-executable-memory"], "user_number": 1001, "group_number": 1001},
+		{"name": "first", "wait": true, "disabled_defaults": ["executable_mapping_block"], "command": ["`+os.Args[0]+`", "executable-memory", "first"]},
+		{"name": "second", "wait": true, "disabled_defaults": ["executable_mapping_block"], "command": ["`+os.Args[0]+`", "executable-memory", "/tmp/confined-test-executable-memory"], "user_number": 1001, "group_number": 1001},
 		{"name": "third", "wait": true, "command": `+testCommandList("move-and-touch", "/tmp/confined-test-executable-memory", "second", "done")+`}]}`)
-	for _, file := range []string{"step", "first", "second"} {
+	// The step runs under the block of executable mappings, and both services go without it.
+	const denied = "a writable and executable mapping: permission denied\nexecute permission on a writable mapping: permission denied\nan executable mapping of a written memory file: <nil>\n"
+	const blocked = "a writable and executable mapping: operation not permitted\nexecute permission on a writable mapping: operation not permitted\nan executable mapping of a written memory file: operation not permitted\n"
+	for file, expected := range map[string]string{"step": blocked, "first": denied, "second": denied} {
 		answers, err := os.ReadFile(directory + "/" + file)
-		if expected := "a writable and executable mapping: permission denied\nexecute permission on a writable mapping: permission denied\nan executable mapping of a written memory file: <nil>\n"; err != nil || string(answers) != expected {
+		if err != nil || string(answers) != expected {
 			t.Errorf("the %s read %q %v", file, answers, err)
 		}
 	}
@@ -700,7 +738,7 @@ func TestInitOnOneProcessorWaitsForEveryChildAndLogsWhileAFrozenCgroupHoldsALaun
 func TestInitFailsAStartWhoseOwnedDirectoryIsASymbolicLink(t *testing.T) {
 	// The first service plants the link in a directory that every user writes, the second names the link, and the third reads the directory that the link names.
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("make-owned-directories")+`}], "services": [
-		{"name": "first", "command": ["`+os.Args[0]+`", "print-end", "/bin/ln", "-s", "/tmp/confined-test-owned/link-target", "/tmp/confined-test-owned/open/link"], "user_number": 1001, "group_number": 1001, "wait": true},
+		{"name": "first", "disabled_defaults": ["executable_mapping_block"], "command": ["`+os.Args[0]+`", "print-end", "/bin/ln", "-s", "/tmp/confined-test-owned/link-target", "/tmp/confined-test-owned/open/link"], "user_number": 1001, "group_number": 1001, "wait": true},
 		{"name": "second", "command": ["/bin/true"], "user_number": 1002, "group_number": 1002, "owned_directories": ["/tmp/confined-test-owned/open/link"]},
 		{"name": "third", "command": `+testCommandList("record-link-target")+`, "wait": true}]}`)
 	logged, err := os.ReadFile(directory + "/logged")
@@ -784,9 +822,9 @@ func TestKernelEndsAServiceThatFillsMoreMemoryThanItsMemoryMax(t *testing.T) {
 }
 
 func TestEveryProcessInheritsTheDescriptorLimitAndACoreLimitOf0(t *testing.T) {
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("record-descriptor-and-core-limits", "step")+`}], "services": [
-		{"name": "first", "wait": true, "command": `+testCommandList("record-descriptor-and-core-limits", "first")+`},
-		{"name": "second", "wait": true, "command": `+testCommandList("record-descriptor-and-core-limits", "/tmp/confined-test-limits")+`, "user_number": 1001, "group_number": 1001},
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"disabled_defaults": ["executable_mapping_block"], "run_command": `+testCommandList("record-descriptor-and-core-limits", "step")+`}], "services": [
+		{"name": "first", "disabled_defaults": ["executable_mapping_block"], "wait": true, "command": `+testCommandList("record-descriptor-and-core-limits", "first")+`},
+		{"name": "second", "disabled_defaults": ["executable_mapping_block"], "wait": true, "command": `+testCommandList("record-descriptor-and-core-limits", "/tmp/confined-test-limits")+`, "user_number": 1001, "group_number": 1001},
 		{"name": "crashing", "command": `+testCommandList("crash")+`},
 		{"name": "last", "wait": true, "command": `+testCommandList("record-files")+`}]}`)
 	for _, file := range []string{"step", "first", "second"} {
@@ -896,9 +934,9 @@ func TestLaunchedProcessSignalsAndReachesAbstractSocketsInItsOwnDomainAlone(t *t
 	// The service without a setting runs as user 0 in a domain, and the kernel still refuses
 	// it. The last service names its program without a slash.
 	directory := performAsPID1(t, os.Args[0], `{"services": [
-		{"name": "other", "command": `+testCommandList("record-process-number-and-sleep")+`},
-		{"name": "filtered", "wait": true, "command": ["`+os.Args[0]+`", "signals-and-abstract-sockets", "filtered", "`+suffix+`"], "allowed_system_calls": [`+everySystemCall+`]},
-		{"name": "without-a-setting", "wait": true, "command": ["`+os.Args[0]+`", "signals-and-abstract-sockets", "without-a-setting", "`+suffix+`"]},
+		{"name": "other", "disabled_defaults": ["executable_mapping_block"], "command": `+testCommandList("record-process-number-and-sleep")+`},
+		{"name": "filtered", "disabled_defaults": ["executable_mapping_block"], "wait": true, "command": ["`+os.Args[0]+`", "signals-and-abstract-sockets", "filtered", "`+suffix+`"], "allowed_system_calls": [`+everySystemCall+`]},
+		{"name": "without-a-setting", "disabled_defaults": ["executable_mapping_block"], "wait": true, "command": ["`+os.Args[0]+`", "signals-and-abstract-sockets", "without-a-setting", "`+suffix+`"]},
 		{"name": "outside", "wait": true, "command": ["readlink", "/proc/1/ns/mnt"], "outside_domains": true, "capabilities": ["CAP_SYS_PTRACE"]},
 		{"name": "last", "wait": true, "command": ["touch", "done"]}]}`)
 	for service, noNewPrivileges := range map[string]string{"filtered": "1", "without-a-setting": "0"} {
@@ -912,7 +950,7 @@ func TestLaunchedProcessSignalsAndReachesAbstractSocketsInItsOwnDomainAlone(t *t
 
 func TestFilterRefusesNamespaceAndTerminalInputCallsThatItsListNames(t *testing.T) {
 	directory := performAsPID1(t, os.Args[0], `{"services": [
-		{"name": "filtered", "wait": true, "command": ["`+os.Args[0]+`", "namespace-and-terminal-calls", "filtered"], "allowed_system_calls": [`+everySystemCall+`]},
+		{"name": "filtered", "disabled_defaults": ["executable_mapping_block"], "wait": true, "command": ["`+os.Args[0]+`", "namespace-and-terminal-calls", "filtered"], "allowed_system_calls": [`+everySystemCall+`]},
 		{"name": "last", "wait": true, "command": ["/bin/touch", "done"]}]}`)
 	expected := "unshare with CLONE_NEWNET: operation not permitted\nunshare with CLONE_FS: <nil>\nsetns: operation not permitted\nclone3: function not implemented\n" +
 		"ioctl with TIOCSTI: operation not permitted\nioctl with TCGETS: inappropriate ioctl for device\na child process: <nil>\n"

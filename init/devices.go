@@ -28,6 +28,8 @@ var (
 	protectedPathsDefault   = defaultName("protected_paths")
 	privateDevicesDefault   = defaultName("private_devices")
 	metadataBlockDefault    = defaultName("metadata_block")
+
+	executableMappingBlockDefault = defaultName("executable_mapping_block")
 )
 
 func defaultName(name string) string {

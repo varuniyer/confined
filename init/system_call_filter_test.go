@@ -88,12 +88,64 @@ func TestSystemCallFilter(t *testing.T) {
 			{"a listed ioctl with TIOCSTI and bits above the low word", list, callNumbers.ioctl, []uint64{0, 0x100005412}, notPermitted},
 			{"an unlisted ioctl with TCGETS", []int{0}, callNumbers.ioctl, []uint64{0, 0x5401}, notPermitted},
 		} {
-			if result := filterResult(t, systemCallFilter(&call.list, nil, systemCallNumbers[name], 0, true), callNumbers.architecture, call.systemCallNumber, call.arguments...); result != call.expected {
+			if result := filterResult(t, systemCallFilter(&call.list, nil, systemCallNumbers[name], 0, true, false, false), callNumbers.architecture, call.systemCallNumber, call.arguments...); result != call.expected {
 				t.Errorf("%s: %s gave %#x in place of %#x", name, call.description, result, call.expected)
 			}
 		}
-		if result := filterResult(t, systemCallFilter(&list, nil, systemCallNumbers[name], 0, true), callNumbers.other, callNumbers.listed); result != 0x80000000 {
+		if result := filterResult(t, systemCallFilter(&list, nil, systemCallNumbers[name], 0, true, false, false), callNumbers.other, callNumbers.listed); result != 0x80000000 {
 			t.Errorf("%s: a listed call of the other architecture gave %#x", name, result)
+		}
+	}
+}
+
+// The flags 1, 2, and 4 are PROT_READ, PROT_WRITE, and PROT_EXEC, and 0x8000 is SHM_EXEC.
+func TestSystemCallFilterRefusesListenAndExecutableMappings(t *testing.T) {
+	const allowed, notPermitted = 0x7fff0000, 0x00050001
+	callNumbers := systemCallNumbers[runtime.GOARCH]
+	list := []int{int(callNumbers.listen), int(callNumbers.mmap), int(callNumbers.mprotect), int(callNumbers.pkeyMprotect), int(callNumbers.shmat), int(callNumbers.socket)}
+	for _, call := range []struct {
+		description                            string
+		systemCallNumber                       uint32
+		arguments                              []uint64
+		refuseListen, refuseExecutableMappings bool
+		expected                               uint32
+	}{
+		{"listen", callNumbers.listen, []uint64{3, 1}, false, false, allowed},
+		{"listen where it is refused", callNumbers.listen, []uint64{3, 1}, true, false, notPermitted},
+		{"an executable mmap", callNumbers.mmap, []uint64{0, 4096, 5}, false, false, allowed},
+		{"an executable mmap where it is refused", callNumbers.mmap, []uint64{0, 4096, 5}, false, true, notPermitted},
+		{"a writable mmap where executable ones are refused", callNumbers.mmap, []uint64{0, 4096, 3}, false, true, allowed},
+		{"an executable mprotect where it is refused", callNumbers.mprotect, []uint64{0, 4096, 5}, false, true, notPermitted},
+		{"an executable pkey_mprotect where it is refused", callNumbers.pkeyMprotect, []uint64{0, 4096, 4}, false, true, notPermitted},
+		{"an executable shmat where it is refused", callNumbers.shmat, []uint64{0, 0, 0x8000}, false, true, notPermitted},
+		{"a shmat where executable ones are refused", callNumbers.shmat, []uint64{0, 0, 0}, false, true, allowed},
+		{"an AF_ALG socket of a listed socket call", callNumbers.socket, []uint64{38, 5}, false, false, notPermitted},
+		{"an AF_VSOCK socket of a listed socket call", callNumbers.socket, []uint64{40, 1}, false, false, notPermitted},
+		{"a Unix socket of a listed socket call", callNumbers.socket, []uint64{syscall.AF_UNIX, 1}, false, false, allowed},
+	} {
+		for _, listed := range []*[]int{&list, nil} {
+			filter := systemCallFilter(listed, nil, callNumbers, 0, true, call.refuseListen, call.refuseExecutableMappings)
+			if result := filterResult(t, filter, callNumbers.architecture, call.systemCallNumber, call.arguments...); result != call.expected {
+				t.Errorf("%s with the list %v gave %#x in place of %#x", call.description, listed != nil, result, call.expected)
+			}
+		}
+	}
+}
+
+func TestListenIsRefusedWhereNoTCPPortIsBound(t *testing.T) {
+	none, one := []int{}, []int{80}
+	for _, lists := range []struct {
+		confinement confinement
+		expected    bool
+	}{
+		{confinement{}, false},
+		{confinement{BindTCPPorts: &none}, true},
+		{confinement{BindTCPPorts: &one}, false},
+		{confinement{BindTCPPorts: &none, AllowedSockets: &[]string{"unix"}}, false},
+		{confinement{BindTCPPorts: &none, AllowedSockets: &[]string{"unix", "tcp6"}}, true},
+	} {
+		if refused := refusesListen(lists.confinement); refused != lists.expected {
+			t.Errorf("refusesListen(%+v) is %v", lists.confinement, refused)
 		}
 	}
 }
@@ -126,7 +178,7 @@ func TestSystemCallFilterChecksTheSocketThatACallAsksFor(t *testing.T) {
 		{"a Unix stream under an empty list", list, []string{}, syscall.AF_UNIX, syscall.SOCK_STREAM, 0, notPermitted},
 		{"a Unix stream without socket in the call list", []int{0}, sockets, syscall.AF_UNIX, syscall.SOCK_STREAM, 0, notPermitted},
 	} {
-		filter := systemCallFilter(&call.list, &call.sockets, callNumbers, 0, true)
+		filter := systemCallFilter(&call.list, &call.sockets, callNumbers, 0, true, false, false)
 		if result := filterResult(t, filter, callNumbers.architecture, callNumbers.socket, call.family, call.socketType, call.protocol); result != call.expected {
 			t.Errorf("%s gave %#x in place of %#x", call.description, result, call.expected)
 		}
@@ -137,7 +189,7 @@ func TestSystemCallFilterChecksTheSocketThatACallAsksFor(t *testing.T) {
 func TestSystemCallFilterWithoutACallList(t *testing.T) {
 	const allowed, notPermitted = 0x7fff0000, 0x00050001
 	callNumbers := systemCallNumbers[runtime.GOARCH]
-	filter := systemCallFilter(nil, &[]string{"unix"}, callNumbers, 0, true)
+	filter := systemCallFilter(nil, &[]string{"unix"}, callNumbers, 0, true, false, false)
 	for _, call := range []struct {
 		description string
 		number      uint32
@@ -198,7 +250,7 @@ func TestDefaultSystemCallFilter(t *testing.T) {
 		{"a socket to a virtual machine's host", nil, callNumbers.socket, []uint64{40, syscall.SOCK_STREAM}, notPermitted},
 		{"a call past the newest known one", nil, highestSystemCall + 1, nil, notImplemented},
 	} {
-		filter := systemCallFilter(nil, nil, callNumbers, listedCapabilities(&call.capabilities), true)
+		filter := systemCallFilter(nil, nil, callNumbers, listedCapabilities(&call.capabilities), true, false, false)
 		if result := filterResult(t, filter, callNumbers.architecture, call.number, call.arguments...); result != call.expected {
 			t.Errorf("%s gave %#x in place of %#x", call.description, result, call.expected)
 		}

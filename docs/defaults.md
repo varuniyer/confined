@@ -12,9 +12,13 @@ A process without an `allowed_system_calls` list runs under a default filter, wh
 
 - [`init/default-filter.go`](../init/default-filter.go) lists the calls that it refuses, each with the capability that permits it, if any does.
 - It refuses `personality` with a value other than 0, `PER_LINUX32`, `UNAME26`, the two combined, and the query 0xffffffff.
-- It refuses `socket` of the family `AF_ALG` or `AF_VSOCK`, unless an `allowed_sockets` list names the sockets.
+- It refuses `socket` of the family `AF_ALG` or `AF_VSOCK`, unless an `allowed_sockets` list names the sockets. The filter of an `allowed_system_calls` list keeps this refusal.
 
 It answers "Function not implemented" for a call whose number is past 471, `rseq_slice_yield`.
+
+## Executable mappings
+
+A statically linked command also goes without new executable memory: `mmap`, `mprotect`, and `pkey_mprotect` with `PROT_EXEC`, and `shmat` with `SHM_EXEC`, fail with "Operation not permitted". [Memory-deny-write-execute](init-start.md) passes a file mapped twice, writable and then executable, such as a memory file of `memfd_create`, and this default closes that route. The kernel maps a static program whole, so the program itself asks for no such mapping. The programs that it executes inherit the refusal, so a static command that runs a dynamically linked program, whose loader maps libraries, disables the default. A dynamically linked command and a script go without this default.
 
 ## Protected paths
 
@@ -42,6 +46,7 @@ PID 1 attaches the program before each start to the cgroup of each service and h
 - `protected_paths` keeps `/proc` and `/sys` as the init sees them.
 - `private_devices` keeps the init's `/dev`.
 - `metadata_block` lets the process reach the metadata addresses.
+- `executable_mapping_block` lets a statically linked command make executable mappings.
 
 A step that writes kernel settings, and a service that sets the clock through a device, state what they need:
 

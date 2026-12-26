@@ -89,3 +89,11 @@ func TestConfigurationWarnsOfServicesThatShareAFileButNotAConfinement(t *testing
 		t.Errorf("want one warning of reader and writer, got %q", warnings)
 	}
 }
+
+// Printing would keep the last of two repeated keys, so the init could not see that the file holds both.
+func TestConfigurationRefusesARepeatedKey(t *testing.T) {
+	g, path := write(t, `{"services": [{"name": "repeated", "command": ["/usr/libexec/repeated"], "read_paths": [], "read_paths": ["/"]}]}`)
+	if _, _, err := g.configuration(path); err == nil || !strings.Contains(err.Error(), `duplicate object member name "read_paths"`) {
+		t.Errorf("want a refusal of the repeated key, got %v", err)
+	}
+}

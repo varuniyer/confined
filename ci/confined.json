@@ -23,7 +23,7 @@
         "CAP_AUDIT_WRITE", "CAP_AUDIT_CONTROL", "CAP_SETFCAP", "CAP_MAC_OVERRIDE", "CAP_MAC_ADMIN", "CAP_SYSLOG", "CAP_WAKE_ALARM",
         "CAP_BLOCK_SUSPEND", "CAP_AUDIT_READ", "CAP_PERFMON", "CAP_BPF", "CAP_CHECKPOINT_RESTORE"
       ],
-      "disabled_defaults": ["system_call_filter", "protected_paths", "private_devices", "metadata_block"]
+      "disabled_defaults": ["system_call_filter", "protected_paths", "private_devices", "metadata_block", "executable_mapping_block"]
     }
   ]
 }

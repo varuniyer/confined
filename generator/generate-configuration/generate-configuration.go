@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"maps"
 	"os"
@@ -158,18 +159,18 @@ func (g generator) generate(service map[string]json.RawMessage) error {
 }
 
 // configuration returns the configuration in the file with every generate table replaced. It passes every other
-// member on as it is, for the init to accept or refuse. It warns of services that need files of their own.
+// member on as it is, for the init to accept or refuse, and fails on a repeated key, which printing would drop. It warns of services that need files of their own.
 func (g generator) configuration(path string) ([]byte, []string, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err
 	}
 	var members map[string]json.RawMessage
-	if err := json.Unmarshal(content, &members); err != nil {
+	if err := jsonv2.Unmarshal(content, &members); err != nil {
 		return nil, nil, err
 	}
 	var services []map[string]json.RawMessage
-	if err := json.Unmarshal(members["services"], &services); err != nil {
+	if err := jsonv2.Unmarshal(members["services"], &services); err != nil {
 		return nil, nil, fmt.Errorf("services: %w", err)
 	}
 	for _, service := range services {

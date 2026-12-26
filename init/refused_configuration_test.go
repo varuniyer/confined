@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -20,7 +21,7 @@ func TestRefusal(t *testing.T) {
 		`{"services": [{"name": "a", "command": ["make"], "image_root": {"directory": "/srv/a"}, "disabled_defaults": ["private_devices"]}]}`:                              "a: an image_root always holds its own /proc, /sys, and /dev",
 		`{"services": [{"name": "a", "command": ["make"], "image_root": {"directory": "srv/a"}}]}`:                                                                         `a: image_root: the path "srv/a" is other than`,
 		`{"services": [{"name": "steps", "command": ["/bin/true"]}]}`:                                                                                                      "service 0: the name steps is the cgroup of the steps",
-		`{"services": [{"name": "a", "command": ["/bin/true"], "disabled_defaults": ["seccomp"]}]}`:                                                                        `a: disabled_defaults takes system_call_filter, protected_paths, private_devices, metadata_block, unlike "seccomp"`,
+		`{"services": [{"name": "a", "command": ["/bin/true"], "disabled_defaults": ["seccomp"]}]}`:                                                                        `a: disabled_defaults takes system_call_filter, protected_paths, private_devices, metadata_block, executable_mapping_block, unlike "seccomp"`,
 		`{"steps": [{"execute_again": true}, {"timeout_seconds": 5}]}`:                                                                                                     "step 1 sets the actions [], and a step sets exactly one",
 		`{"services": [{"name": "a", "command": ["/bin/true"], "listen": ["tcp:80", "udp:53"]}]}`:                                                                          "",
 		`{"services": [{"name": "a", "command": ["/bin/true"], "listen": ["80"]}]}`:                                                                                        `a: the listen entry "80" is other than tcp:<port> or udp:<port>`,
@@ -147,5 +148,28 @@ func TestRefusal(t *testing.T) {
 func TestInitAcceptsTheConfigurationOfTheCIImage(t *testing.T) {
 	if err := load("../ci/confined.json"); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestLoadRefusesWhatWouldLiftAConfinement(t *testing.T) {
+	t.Cleanup(func() { loaded = configuration{} })
+	service := `"name": "a", "command": ["/bin/true"]`
+	for text, reason := range map[string]string{
+		`{"services": [{` + service + `, "read_paths": []}]}`:                      "",
+		`{"services": [{` + service + `, "read_paths": [], "read_paths": ["/"]}]}`: `duplicate object member name "read_paths"`,
+		`{"services": [{` + service + `, "read_paths": [], "Read_Paths": ["/"]}]}`: `unknown object member name "Read_Paths"`,
+		`{"services": [{` + service + `, "read_paths": null}]}`:                    "/services/0/read_paths: null stands where a value belongs",
+		`{"services": [{` + service + `, "allowed_system_calls": null}]}`:          "null stands where a value belongs",
+		`{"services": [{` + service + `}]} {"services": []}`:                       "after top-level value",
+	} {
+		file := t.TempDir() + "/confined.json"
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		loaded = configuration{}
+		err := load(file)
+		if reason == "" && err != nil || reason != "" && (err == nil || !strings.Contains(err.Error(), reason)) {
+			t.Errorf("the init answered %s with %v", text, err)
+		}
 	}
 }
