@@ -97,3 +97,10 @@ func TestABranchThatTheStartArgumentsSkipStaysOutOfTheFilter(t *testing.T) {
 		})
 	}
 }
+
+func TestFilterLeavesOutTheNewFunctionOfAPoolThatNothingTakesFrom(t *testing.T) {
+	const syncFileRange, getppid = 84, 173
+	if allowed := allowedSystemCalls(t, buildCommands(t), "arm64", "./testdata/pools"); slices.Contains(allowed, syncFileRange) || !slices.Contains(allowed, getppid) {
+		t.Fatalf("the filter holds %d or lacks %d: %v", syncFileRange, getppid, allowed)
+	}
+}

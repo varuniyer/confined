@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 
+	"confined/generator/packagepools"
 	"confined/generator/systemcallnames"
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/callgraph/rta"
@@ -111,14 +112,15 @@ func analyze(pattern string) (string, string, []string, error) {
 	}
 	found := &analysis{program: program, graph: vta.CallGraph(candidates, first.CallGraph), unresolved: map[string]bool{},
 		callsRequiring: map[string][]string{}}
-	chains, err := reach(found.graph, roots)
+	functions := ssautil.AllFunctions(program)
+	chains, err := reach(found.graph, roots, packagepools.NewFunctions(functions))
 	if err != nil {
 		return "", "", nil, err
 	}
 
 	found.chains = chains
 
-	systemCallNames, stores := systemcallnames.ByNumber(program), systemcallnames.Stores(ssautil.AllFunctions(program))
+	systemCallNames, stores := systemcallnames.ByNumber(program), systemcallnames.Stores(functions)
 
 	// files maps each path to whether the program reads it and whether it writes it.
 	files := map[string][2]bool{}

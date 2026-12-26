@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"confined/generator/packagepools"
 	"confined/generator/systemcallnames"
 	"golang.org/x/tools/go/callgraph/rta"
 	"golang.org/x/tools/go/packages"
@@ -87,7 +88,32 @@ func main() {
 
 	systemCalls, requests, unresolved := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var lines []string
+	// Emptying the New function of an untaken pool can leave another pool untaken, so the analysis repeats.
+	newFunctions := packagepools.NewFunctions(functions)
 	reachable := rta.Analyze(roots, false).Reachable
+	for emptied := true; emptied; {
+		taken := map[ssa.Value]bool{}
+		for function := range reachable {
+			for _, block := range function.Blocks {
+				for _, instruction := range block.Instrs {
+					if call, isCall := instruction.(ssa.CallInstruction); isCall {
+						if callee := call.Common().StaticCallee(); callee != nil && callee.String() == packagepools.Get {
+							taken[call.Common().Args[0]] = true
+						}
+					}
+				}
+			}
+		}
+		emptied = false
+		for function, pool := range newFunctions {
+			if !taken[pool] && function.Blocks != nil {
+				function.Blocks, emptied = nil, true
+			}
+		}
+		if emptied {
+			reachable = rta.Analyze(roots, false).Reachable
+		}
+	}
 	for function := range reachable {
 		for _, block := range function.Blocks {
 			for _, instruction := range block.Instrs {
