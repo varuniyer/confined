@@ -33,6 +33,7 @@ syscall SYS_DUP3
 syscall SYS_EPOLL_CREATE1
 syscall SYS_EPOLL_CTL
 syscall SYS_EPOLL_PWAIT
+syscall SYS_EPOLL_WAIT
 syscall SYS_EVENTFD2
 syscall SYS_EXECVE
 syscall SYS_EXIT
