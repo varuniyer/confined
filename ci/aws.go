@@ -26,10 +26,6 @@ var (
 	metadataService = "http://169.254.169.254"
 	// endpoint is the address of an AWS service in a region.
 	endpoint = func(service, region string) string {
-		// ECR's API answers under another host name than its signing name.
-		if service == "ecr" {
-			service = "api.ecr"
-		}
 		return "https://" + service + "." + region + ".amazonaws.com"
 	}
 )

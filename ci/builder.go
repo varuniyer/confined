@@ -1,75 +1,98 @@
 package main
 
 import (
-	"encoding/base64"
-	"encoding/pem"
+	"crypto/ecdsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
-	"os/exec"
-	"strings"
+	"regexp"
 )
 
-// pullBuilder writes the files of the recorded builder to tree once cosign verifies the signature on its digest.
-func (caller awsCaller) pullBuilder(goRoot, tree, work string) error {
-	var recorded struct{ Parameter struct{ Value string } }
-	if err := caller.call("ssm", "AmazonSSM.GetParameter", map[string]any{"Name": "/sealed-go-linux-build/builder-digest"}, &recorded); err != nil {
-		return err
-	}
-	var public struct{ PublicKey []byte }
-	if err := caller.call("kms", "TrentService.GetPublicKey", map[string]any{"KeyId": "alias/sealed-go-linux-builder"}, &public); err != nil {
-		return err
-	}
-	var authorization struct {
-		AuthorizationData []struct{ AuthorizationToken, ProxyEndpoint string }
-	}
-	if err := caller.call("ecr", "AmazonEC2ContainerRegistry_V20150921.GetAuthorizationToken", map[string]any{}, &authorization); err != nil {
-		return err
-	}
-	if len(authorization.AuthorizationData) != 1 {
-		return errors.New("ECR gave no authorization")
-	}
-	// The token is the base64 of the user AWS, a colon, and the password.
-	token, err := base64.StdEncoding.DecodeString(authorization.AuthorizationData[0].AuthorizationToken)
-	if err != nil {
-		return err
-	}
-	user, password, found := strings.Cut(string(token), ":")
-	if !found {
-		return errors.New("ECR's authorization token holds no password")
-	}
-	registry := strings.TrimPrefix(authorization.AuthorizationData[0].ProxyEndpoint, "https://")
+// builderName is the name under which signed-go-build publishes the builder of sealed-Go-Linux.
+const builderName = "source-builder"
 
-	directory, err := os.MkdirTemp(work, "builder")
+// pullBuilder writes the files of the latest builder to tree. The builder key's signature covers a statement of
+// signed-go-build, and the statement holds the SHA-256 of the builder's EROFS image.
+func (caller awsCaller) pullBuilder(tree, work string) error {
+	answer, err := metadata("identity-credentials/ec2/info")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(directory)
-	for _, program := range []string{"github.com/sigstore/cosign/v3/cmd/cosign@latest", "github.com/google/go-containerregistry/cmd/crane@latest"} {
-		if err := run(directory, append([]string{"GOBIN=" + directory, "CGO_ENABLED=0", "GOTOOLCHAIN=local"}, verifiedModules...),
-			goRoot+"/bin/go", "install", program); err != nil {
-			return err
-		}
-	}
-	// crane reads the password from standard input and stores the login in DOCKER_CONFIG, where cosign reads it.
-	login := exec.Command(directory+"/crane", "auth", "login", registry, "--username", user, "--password-stdin")
-	login.Env = append(os.Environ(), "DOCKER_CONFIG="+directory)
-	login.Stdin, login.Stdout, login.Stderr = strings.NewReader(password), os.Stdout, os.Stderr
-	if err := login.Run(); err != nil {
-		return fmt.Errorf("crane cannot sign in to %s: %w", registry, err)
-	}
-	keyFile, archive := directory+"/builder.pub", directory+"/builder.tar"
-	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: public.PublicKey}), 0o644); err != nil {
+	var identity struct{ AccountId string }
+	if err := json.Unmarshal([]byte(answer), &identity); err != nil {
 		return err
 	}
-	image := registry + "/sealed-go-linux-builder@" + recorded.Parameter.Value
-	environment := []string{"DOCKER_CONFIG=" + directory}
-	// The signature has no transparency log entry.
-	if err := run(directory, environment, directory+"/cosign", "verify", "--key", keyFile, "--insecure-ignore-tlog=true", image); err != nil {
+	object := func(key string) (*http.Request, error) {
+		return caller.object(http.MethodGet, "sealed-go-linux-builder-"+identity.AccountId, builderName+"/"+key, nil, 0, hashed(nil))
+	}
+
+	request, err := object("latest")
+	if err != nil {
 		return err
 	}
-	if err := run(directory, environment, directory+"/crane", "export", image, archive); err != nil {
+	body, err := content(request)
+	if err != nil {
 		return err
 	}
-	return run("", nil, "tar", "-x", "-f", archive, "-C", tree)
+	var latest struct{ Statement, Signature []byte }
+	if err := json.Unmarshal(body, &latest); err != nil {
+		return err
+	}
+	var builderKey struct{ PublicKey []byte }
+	if err := caller.call("kms", "TrentService.GetPublicKey", map[string]any{"KeyId": "alias/sealed-go-linux-builder"}, &builderKey); err != nil {
+		return err
+	}
+	parsed, err := x509.ParsePKIXPublicKey(builderKey.PublicKey)
+	if err != nil {
+		return err
+	}
+	public, ok := parsed.(*ecdsa.PublicKey)
+	if !ok {
+		return errors.New("the builder key is no ECDSA key")
+	}
+	statementSum := sha256.Sum256(latest.Statement)
+	if !ecdsa.VerifyASN1(public, statementSum[:], latest.Signature) {
+		return errors.New("the signature of the builder's statement failed verification")
+	}
+	var statement struct{ Name, SHA256 string }
+	if err := json.Unmarshal(latest.Statement, &statement); err != nil {
+		return err
+	}
+	// The key also signs statements of other names, and the digest goes into the image's address.
+	if statement.Name != builderName || !regexp.MustCompile(`\A[0-9a-f]{64}\z`).MatchString(statement.SHA256) {
+		return fmt.Errorf("the builder's statement names %q with the digest %q", statement.Name, statement.SHA256)
+	}
+
+	// The image streams to the scratch volume, because it can exceed the instance's memory.
+	if request, err = object(statement.SHA256); err != nil {
+		return err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET %s: %s", request.URL, response.Status)
+	}
+	image, err := os.CreateTemp(work, "builder-*.erofs")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(image.Name())
+	defer image.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(image, sum), response.Body); err != nil {
+		return err
+	}
+	if hex.EncodeToString(sum.Sum(nil)) != statement.SHA256 {
+		return errors.New("the builder's image differs from its signed digest")
+	}
+	return run("", nil, "fsck.erofs", "--extract="+tree, "--overwrite", "--preserve", image.Name())
 }

@@ -26,7 +26,7 @@ When the current image's instance records no start, the execution runs the check
 
 ## What the check can reach
 
-The check runs the commit's tests and the modules that `go get -u` and `govulncheck@latest` fetch, as root with every capability. It can take every credential of its instance. That instance's role reads this repository and writes `runs/*/check/*` in the log bucket. The builder key's policy, which sealed-Go-Linux sets, denies `kms:Sign` to the check role, and sealed-Go-Linux grants the push to the builder's repository to its publisher. The build reads nothing that the check wrote. The boundary is therefore EC2's isolation of two instances and IAM.
+The check runs the commit's tests and the modules that `go get -u` and `govulncheck@latest` fetch, as root with every capability. It can take every credential of its instance. That instance's role reads this repository and writes `runs/*/check/*` in the log bucket. The builder key's policy, which sealed-Go-Linux sets, denies `kms:Sign` to the check role, and sealed-Go-Linux grants writes to the `sealed-go-linux-builder-<ACCOUNT_ID>` bucket to its publisher. The build reads nothing that the check wrote. The boundary is therefore EC2's isolation of two instances and IAM.
 
 The boundary leaves these:
 
@@ -37,7 +37,7 @@ The boundary leaves these:
 ## Signed and unsigned inputs
 
 - [The kernel](#the-kernel) comes from a signed tar. confined and `ci` are compiled from the commit, which CodeCommit and IAM protect.
-- The rest of the tree is the builder that [sealed-Go-Linux](https://github.com/varuniyer/sealed-Go-Linux) builds from upstream's signed sources and publishes to the ECR repository `sealed-go-linux-builder`. Each build takes the digest that the parameter `/sealed-go-linux-build/builder-digest` records, and `cosign verify` must accept its signature under the KMS key `alias/sealed-go-linux-builder` before `crane export` writes its files. `go install` takes cosign and crane at their newest releases, which Go verifies against its checksum database.
+- The rest of the tree is the builder that [sealed-Go-Linux](https://github.com/varuniyer/sealed-Go-Linux) builds from upstream's signed sources. Its publisher writes the builder as an EROFS image to the `sealed-go-linux-builder-<ACCOUNT_ID>` bucket with signed-go-build. Each build reads the latest statement there, whose signature must verify under the KMS key `alias/sealed-go-linux-builder`. The image must have the SHA-256 that the statement holds, and the builder's `fsck.erofs` in the CI image unpacks it.
 - The check updates the modules with `go get -u` and runs `govulncheck@latest`, which Go verifies against its checksum database.
 - The AMI holds an empty set of UEFI Secure Boot keys, so the firmware starts the kernel unverified.
 

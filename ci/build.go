@@ -39,7 +39,7 @@ func makeImage(caller awsCaller, name, goRoot, source string) (string, error) {
 	if err := os.Mkdir(tree, 0o755); err != nil {
 		return "", err
 	}
-	if err := caller.pullBuilder(goRoot, tree, work); err != nil {
+	if err := caller.pullBuilder(tree, work); err != nil {
 		return "", err
 	}
 	for _, directory := range []string{"dev", "etc", "proc", "run", "sys", "tmp", "usr/local", "var"} {
