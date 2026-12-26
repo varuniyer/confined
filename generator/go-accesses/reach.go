@@ -169,12 +169,17 @@ func reach(graph *callgraph.Graph, roots []*ssa.Function) (map[*ssa.Function]*ta
 	return chains, nil
 }
 
-// chain names the functions through which main or init reaches a function.
-func chain(reached *target) string {
+// callChain names the functions through which main or init reaches a function, ending with that function.
+func callChain(reached *target) []string {
 	var names []string
 	for ; reached != nil; reached = reached.caller {
 		names = append(names, reached.function.String())
 	}
 	slices.Reverse(names)
-	return ", reached through " + strings.Join(names, " > ")
+	return names
+}
+
+// chain states the calls through which main or init reaches a function.
+func chain(reached *target) string {
+	return ", reached through " + strings.Join(callChain(reached), " > ")
 }

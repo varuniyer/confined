@@ -1,10 +1,11 @@
 // The go-accesses command derives the files, ioctl requests, and capabilities that a Go program uses
 // beyond its runtime's, and prints them as SELinux rules in CIL and as confined.json settings.
-// It prints only the unresolved accesses when a value is computed as it runs or a system call is unclassified.
+// With -explain it prints the calls that require each permission. If an access is unresolved, it fails.
 package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"go/constant"
 	"go/token"
@@ -33,20 +34,41 @@ var capabilityOf = map[string]string{"SYS_ADJTIMEX": "sys_time", "SYS_SETTIMEOFD
 type element []ssa.Value
 
 // An analysis holds the program's call graph, a shortest chain of calls from main or init to each function
-// that the program can reach, and the accesses whose values it failed to derive.
+// that the program can reach, the accesses whose values it failed to derive, and calls that require each permission.
 type analysis struct {
-	program    *ssa.Program
-	graph      *callgraph.Graph
-	unresolved map[string]bool
-	chains     map[*ssa.Function]*target
+	program        *ssa.Program
+	graph          *callgraph.Graph
+	unresolved     map[string]bool
+	chains         map[*ssa.Function]*target
+	callsRequiring map[string][]string
+}
+
+// A resolution is one combination of values that arguments take, beside the functions that passed them on,
+// from the one that holds the values to the one that makes the system call.
+type resolution struct {
+	values           []string
+	passingFunctions []*ssa.Function
+}
+
+// require records the calls through which the program needs a permission, and keeps the shortest of them.
+func (a *analysis) require(permission string, passingFunctions []*ssa.Function) {
+	calls := callChain(a.chains[passingFunctions[0]])
+	for _, function := range passingFunctions[1:] {
+		calls = append(calls, function.String())
+	}
+	if kept, found := a.callsRequiring[permission]; !found || len(calls) < len(kept) || len(calls) == len(kept) && slices.Compare(calls, kept) < 0 {
+		a.callsRequiring[permission] = calls
+	}
 }
 
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: go-accesses <main package pattern>")
+	explain := flag.Bool("explain", false, "print the calls that require each permission in place of the rules")
+	flag.Parse()
+	if flag.NArg() != 1 {
+		fmt.Fprintln(os.Stderr, "usage: go-accesses [-explain] <main package pattern>")
 		os.Exit(2)
 	}
-	rules, unresolved, err := analyze(os.Args[1])
+	rules, explanation, unresolved, err := analyze(flag.Arg(0))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "go-accesses:", err)
 		os.Exit(1)
@@ -57,23 +79,28 @@ func main() {
 		}
 		os.Exit(1)
 	}
+	if *explain {
+		fmt.Print(explanation)
+		return
+	}
 	fmt.Print(rules)
 }
 
-// analyze returns the rules of the main package that the pattern names, or else its unresolved accesses.
-func analyze(pattern string) (string, []string, error) {
+// analyze returns the rules of the main package that the pattern names and the explanation of their permissions, or
+// else its unresolved accesses.
+func analyze(pattern string) (string, string, []string, error) {
 	loaded, err := packages.Load(&packages.Config{Mode: packages.LoadAllSyntax}, pattern)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 	if packages.PrintErrors(loaded) > 0 {
-		return "", nil, fmt.Errorf("the package failed to load")
+		return "", "", nil, fmt.Errorf("the package failed to load")
 	}
 	program, initial := ssautil.AllPackages(loaded, ssa.InstantiateGenerics)
 	program.Build()
 	mains := ssautil.MainPackages(initial)
 	if len(mains) != 1 {
-		return "", nil, fmt.Errorf("the pattern names %d main packages", len(mains))
+		return "", "", nil, fmt.Errorf("the pattern names %d main packages", len(mains))
 	}
 	roots := []*ssa.Function{mains[0].Func("main"), mains[0].Func("init")}
 	// RTA finds what may be reachable, and VTA narrows the calls through interfaces and function values.
@@ -82,10 +109,11 @@ func analyze(pattern string) (string, []string, error) {
 	for function := range first.Reachable {
 		candidates[function] = true
 	}
-	found := &analysis{program: program, graph: vta.CallGraph(candidates, first.CallGraph), unresolved: map[string]bool{}}
+	found := &analysis{program: program, graph: vta.CallGraph(candidates, first.CallGraph), unresolved: map[string]bool{},
+		callsRequiring: map[string][]string{}}
 	chains, err := reach(found.graph, roots)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 
 	found.chains = chains
@@ -121,13 +149,20 @@ func analyze(pattern string) (string, []string, error) {
 					switch function.Name() {
 					case "BytePtrFromString":
 					case "openat":
-						for _, values := range found.resolve([]element{{arguments[0]}, {function.Params[2]}}) {
-							flags, _ := strconv.ParseInt(values[1], 10, 64)
-							access := files[values[0]]
+						for _, resolved := range found.resolve(function, []element{{arguments[0]}, {function.Params[2]}}) {
+							opened := resolved.values[0]
+							flags, _ := strconv.ParseInt(resolved.values[1], 10, 64)
+							access := files[opened]
 							mode := int(flags) & (syscall.O_WRONLY | syscall.O_RDWR)
-							access[0] = access[0] || mode != syscall.O_WRONLY
-							access[1] = access[1] || mode != syscall.O_RDONLY
-							files[values[0]] = access
+							if mode != syscall.O_WRONLY {
+								access[0] = true
+								found.require("read "+opened, resolved.passingFunctions)
+							}
+							if mode != syscall.O_RDONLY {
+								access[1] = true
+								found.require("write "+opened, resolved.passingFunctions)
+							}
+							files[opened] = access
 						}
 					default:
 						found.unresolved["path access by "+function.String()+chain(chains[function])] = true
@@ -159,33 +194,36 @@ func analyze(pattern string) (string, []string, error) {
 				switch {
 				case name == "SYS_IOCTL":
 					classified = true
-					for _, values := range found.resolve([]element{{arguments[2]}}) {
-						request, _ := strconv.ParseInt(values[0], 10, 64)
+					for _, resolved := range found.resolve(function, []element{{arguments[2]}}) {
+						request, _ := strconv.ParseInt(resolved.values[0], 10, 64)
 						requests[request] = true
+						found.require("ioctl "+ioctlCommand(request), resolved.passingFunctions)
 					}
 				case name == "SYS_FCNTL":
 					classified = true
 					// These commands, which read and set a descriptor's own flags, are allowed as they are.
 					ruleFree := map[int64]bool{syscall.F_GETFD: true, syscall.F_SETFD: true, syscall.F_GETFL: true, syscall.F_SETFL: true}
-					for _, values := range found.resolve([]element{{arguments[2]}}) {
-						command, _ := strconv.ParseInt(values[0], 10, 64)
+					for _, resolved := range found.resolve(function, []element{{arguments[2]}}) {
+						command, _ := strconv.ParseInt(resolved.values[0], 10, 64)
 						classified = classified && ruleFree[command]
 					}
 				// A program's own limits, those of process 0, name only the program. Raising a hard limit takes
 				// CAP_SYS_RESOURCE, which the derived settings leave out, so such a call fails as the program runs.
 				case name == "SYS_PRLIMIT64":
 					classified = true
-					for _, values := range found.resolve([]element{{arguments[1]}}) {
-						classified = classified && values[0] == "0"
+					for _, resolved := range found.resolve(function, []element{{arguments[1]}}) {
+						classified = classified && resolved.values[0] == "0"
 					}
 				case name == "SYS_PIPE2":
 					classified, pipes = true, true
+					found.require("pipe", []*ssa.Function{function})
 				// The openat functions' paths are read above.
 				case name == "SYS_OPENAT":
 					classified = function.Name() == "openat"
 				case capabilityOf[name] != "":
 					classified = true
 					capabilities[capabilityOf[name]] = true
+					found.require("capability "+capabilityOf[name], []*ssa.Function{function})
 				}
 				if !classified {
 					found.unresolved["system call "+name+" in "+function.String()+chain(chains[function])] = true
@@ -199,21 +237,30 @@ func analyze(pattern string) (string, []string, error) {
 			unresolved = append(unresolved, access)
 		}
 		slices.Sort(unresolved)
-		return "", unresolved, nil
+		return "", "", unresolved, nil
 	}
-	return render(filepath.Base(mains[0].Pkg.Path()), files, requests, capabilities, pipes), nil, nil
+	var permissions []string
+	for permission := range found.callsRequiring {
+		permissions = append(permissions, permission)
+	}
+	slices.Sort(permissions)
+	var explanation strings.Builder
+	for _, permission := range permissions {
+		fmt.Fprintf(&explanation, "%s\n\t%s\n", permission, strings.Join(found.callsRequiring[permission], " > "))
+	}
+	return render(filepath.Base(mains[0].Pkg.Path()), files, requests, capabilities, pipes), explanation.String(), nil, nil
 }
 
 // stateLimit and partLimit bound the states of one resolution and the parts of one argument, which a
 // string built in a loop grows endlessly. A resolution that passes either counts as unresolved.
 const stateLimit, partLimit = 10_000, 16
 
-// resolve returns every combination of values that the arguments take, following parameters to the
-// arguments of each caller together, so that the arguments of one call stay paired.
-func (a *analysis) resolve(arguments []element) [][]string {
-	visited, found := map[string]bool{}, map[string][]string{}
-	var visit func([]element)
-	visit = func(arguments []element) {
+// resolve returns every combination of values that the arguments take in the function, following parameters to
+// the arguments of each caller together, so that the arguments of one call stay paired.
+func (a *analysis) resolve(function *ssa.Function, arguments []element) []resolution {
+	visited, found := map[string]bool{}, map[string]resolution{}
+	var visit func([]element, []*ssa.Function)
+	visit = func(arguments []element, passingFunctions []*ssa.Function) {
 		var key strings.Builder
 		for _, argument := range arguments {
 			if len(argument) > partLimit {
@@ -233,18 +280,18 @@ func (a *analysis) resolve(arguments []element) [][]string {
 			return
 		}
 		visited[key.String()] = true
-		a.step(arguments, visit, found)
+		a.step(arguments, passingFunctions, visit, found)
 	}
-	visit(arguments)
-	var all [][]string
-	for _, values := range found {
-		all = append(all, values)
+	visit(arguments, []*ssa.Function{function})
+	var all []resolution
+	for _, resolved := range found {
+		all = append(all, resolved)
 	}
 	return all
 }
 
 // step replaces one computed part of the arguments with what it is computed from, or records the values.
-func (a *analysis) step(arguments []element, visit func([]element), found map[string][]string) {
+func (a *analysis) step(arguments []element, passingFunctions []*ssa.Function, visit func([]element, []*ssa.Function), found map[string]resolution) {
 	var parameter *ssa.Parameter
 	for index, argument := range arguments {
 		for position, part := range argument {
@@ -258,14 +305,14 @@ func (a *analysis) step(arguments []element, visit func([]element), found map[st
 			case *ssa.Parameter:
 				parameter = value
 			case *ssa.Convert:
-				visit(replace(value.X))
+				visit(replace(value.X), passingFunctions)
 				return
 			case *ssa.ChangeType:
-				visit(replace(value.X))
+				visit(replace(value.X), passingFunctions)
 				return
 			case *ssa.BinOp:
 				if value.Op == token.ADD || value.Op == token.OR {
-					visit(replace(value.X, value.Y))
+					visit(replace(value.X, value.Y), passingFunctions)
 					return
 				}
 				a.recordUnresolved(part)
@@ -278,7 +325,7 @@ func (a *analysis) step(arguments []element, visit func([]element), found map[st
 						a.recordUnresolved(free)
 					}
 					for _, value := range stores {
-						visit(replace(value))
+						visit(replace(value), passingFunctions)
 					}
 					return
 				}
@@ -286,7 +333,7 @@ func (a *analysis) step(arguments []element, visit func([]element), found map[st
 				return
 			case *ssa.Phi:
 				for _, edge := range value.Edges {
-					visit(replace(edge))
+					visit(replace(edge), passingFunctions)
 				}
 				return
 			default:
@@ -313,7 +360,10 @@ func (a *analysis) step(arguments []element, visit func([]element), found map[st
 			}
 			values = append(values, strconv.FormatInt(combined, 10))
 		}
-		found[strings.Join(values, "\x00")] = values
+		key := strings.Join(values, "\x00")
+		if kept, known := found[key]; !known || len(passingFunctions) < len(kept.passingFunctions) {
+			found[key] = resolution{values, passingFunctions}
+		}
 		return
 	}
 	function := parameter.Parent()
@@ -341,7 +391,7 @@ func (a *analysis) step(arguments []element, visit func([]element), found map[st
 				}
 			}
 		}
-		visit(replaced)
+		visit(replaced, append([]*ssa.Function{edge.Caller.Func}, passingFunctions...))
 	}
 }
 
@@ -355,6 +405,9 @@ func (a *analysis) recordUnresolved(value ssa.Value) {
 	}
 	a.unresolved[where] = true
 }
+
+// An ioctl command is the low 16 bits of its request.
+func ioctlCommand(request int64) string { return fmt.Sprintf("%#04x", request&0xffff) }
 
 func typeName(name string) string {
 	return strings.Map(func(character rune) rune {
@@ -376,10 +429,9 @@ func render(command string, files map[string][2]bool, requests map[int64]bool, c
 		paths = append(paths, path)
 	}
 	slices.Sort(paths)
-	// An ioctl command is the low 16 bits of its request.
 	var commands []string
 	for request := range requests {
-		commands = append(commands, fmt.Sprintf("%#04x", request&0xffff))
+		commands = append(commands, ioctlCommand(request))
 	}
 	slices.Sort(commands)
 	landlock := map[string][]string{}

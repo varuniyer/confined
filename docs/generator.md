@@ -67,6 +67,8 @@ The init refuses a configuration with a `generate` table, so it takes the printe
 
 It prints SELinux rules in CIL and, in a comment, the program's `confined.json` settings. The CIL holds the program's rules alone, without a base policy, and the settings leave out `command` and `allowed_system_calls`. SELinux checks the label of the file that a symbolic link points to, so a rule for a link's path takes that file's label.
 
+`go-accesses -explain .` prints in place of the rules each path, ioctl command, capability, and pipe that they allow, and under each one the functions whose calls require it, from `main` or `init` on. Where several chains of calls require one permission, it prints one of the shortest that it found.
+
 The analysis follows each path and request back through parameters to constants. It follows a function value to the call that passed it, and it skips a branch whose condition is a constant. A value that the program computes as it runs makes it fail and print the chain of calls that reaches each.
 
 The analysis reads the number of every system call that the program can make outside the runtime. It fails on a call whose number is absent from its classifications, such as a socket or a rename, on a bodiless function of `golang.org/x/sys/unix`, and on a raw system call function that the program holds as a value.
