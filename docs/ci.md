@@ -43,16 +43,29 @@ The boundary leaves these:
 
 ## The first image
 
-Deploy sealed-Go-Linux and publish its first builder before the first image, which holds that builder. Make the first image on an arm64 instance that has podman, at least 8 vCPUs, the instance profile `confined-ci-build`, an instance metadata hop limit of 2, an empty 8 GiB volume at `/dev/sdg`, and a root volume of 60 GiB. From a checkout of sealed-Go-Linux, with a checkout of this repository at `/root/confined`:
+Deploy sealed-Go-Linux and publish its first builder before the first image, which holds that builder. Make the first image on a throwaway arm64 instance of a Fedora cloud AMI that has git, at least 8 vCPUs, the instance profile `confined-ci-build`, an empty 8 GiB volume at `/dev/sdg`, and a root volume of 60 GiB.
+
+As root, from a checkout of sealed-Go-Linux, with a checkout of this repository at `/root/confined`, get Go and assemble the builder's tree with sealed-Go-Linux's `build-stage`, which compiles the builder's tools:
 ```
-sudo podman build -t localhost/go-release --target go-release .
-sudo podman build -t localhost/source-builder --target source-builder .
-sudo podman volume rm --force confined-ci-var
-sudo podman run --rm --privileged --network=host -v /dev:/dev -v confined-ci-var:/var -v /root/confined:/checkout \
-  --mount type=image,source=localhost/go-release,destination=/mnt/go-release -w /checkout \
-  -e HOME=/var -e PATH=/mnt/go-release/go/bin:/usr/local/bin:/usr/sbin:/usr/bin -e CGO_ENABLED=0 -e GOTOOLCHAIN=local \
-  localhost/source-builder go run ./ci bootstrap /checkout
+bash instance/fetch-go.sh
+/go/bin/go -C /root/confined/init build -o /usr/local/bin/confined-init .
+/go/bin/go -C build-stage build -o /usr/local/bin/build-stage .
+systemd-run --scope -p Delegate=yes -p 'IPAddressDeny=169.254.169.254 fd00:ec2::254' build-stage -work /var/lib/build -output /:/var/lib/builder source-builder
 ```
+Then run the bootstrap in that tree, where it finds the tools:
+```
+cd /var/lib/builder
+mkdir -p proc sys dev checkout mnt/go etc
+touch etc/resolv.conf
+mount -t proc proc proc
+mount --rbind /sys sys
+mount --rbind /dev dev
+mount --bind /root/confined checkout
+mount --bind /go mnt/go
+mount --bind /etc/resolv.conf etc/resolv.conf
+chroot . /usr/bin/env -i HOME=/var PATH=/mnt/go/bin:/usr/local/bin:/usr/sbin:/usr/bin CGO_ENABLED=0 GOTOOLCHAIN=local go -C /checkout run ./ci bootstrap /checkout
+```
+Terminate the instance afterward.
 
 ## Deploying
 

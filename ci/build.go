@@ -162,7 +162,7 @@ func build(current runTags, source, goRoot string) error {
 
 // bootstrap makes the first CI image from the checkout, as docs/ci.md describes under "The first image".
 func bootstrap(source string) error {
-	// The container starts with an empty /var.
+	// The builder's tree starts with an empty /var.
 	if err := makeWorkDirectories(); err != nil {
 		return err
 	}
