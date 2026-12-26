@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"go/constant"
-	"go/token"
 	"go/types"
 	"os"
 	"os/exec"
@@ -16,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"confined/generator/systemcallnames"
 	"golang.org/x/tools/go/callgraph/rta"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
@@ -46,27 +46,7 @@ func main() {
 	program, initial := ssautil.AllPackages(loaded, ssa.InstantiateGenerics)
 	program.Build()
 	functions := ssautil.AllFunctions(program)
-	// stores holds every store to a package variable, or to an element of the slice that it holds.
-	stores := map[*ssa.Global][]*ssa.Store{}
-	for function := range functions {
-		for _, block := range function.Blocks {
-			for _, instruction := range block.Instrs {
-				store, isStore := instruction.(*ssa.Store)
-				if !isStore {
-					continue
-				}
-				address := store.Addr
-				if element, isElement := address.(*ssa.IndexAddr); isElement {
-					if elementLoad, isLoad := element.X.(*ssa.UnOp); isLoad && elementLoad.Op == token.MUL {
-						address = elementLoad.X
-					}
-				}
-				if global, isGlobal := address.(*ssa.Global); isGlobal {
-					stores[global] = append(stores[global], store)
-				}
-			}
-		}
-	}
+	stores := systemcallnames.Stores(functions)
 	removeUntakenBranches(functions, stores, flag.Args()[1:])
 	var roots []*ssa.Function
 	for _, mainPackage := range ssautil.MainPackages(initial) {
@@ -86,30 +66,20 @@ func main() {
 		os.Exit(1)
 	}
 
-	// systemCallNames maps the value of each SYS_ constant to the first of its names in sorted order, in whichever
-	// order the packages come, and requestNames maps every other constant of golang.org/x/sys/unix, among
-	// which the ioctl requests are, to its names.
-	systemCallNames, requestNames := map[int64]string{}, map[int64][]string{}
+	// requestNames maps every constant of golang.org/x/sys/unix that names no system call, among which the
+	// ioctl requests are, to its names.
+	systemCallNames, requestNames := systemcallnames.ByNumber(program), map[int64][]string{}
 	for _, staticSingleAssignmentPackage := range program.AllPackages() {
-		path := staticSingleAssignmentPackage.Pkg.Path()
-		if path != "syscall" && path != "golang.org/x/sys/unix" {
+		if staticSingleAssignmentPackage.Pkg.Path() != "golang.org/x/sys/unix" {
 			continue
 		}
 		scope := staticSingleAssignmentPackage.Pkg.Scope()
 		for _, name := range scope.Names() {
 			declared, isConstant := scope.Lookup(name).(*types.Const)
-			if !isConstant || declared.Val().Kind() != constant.Int {
+			if !isConstant || declared.Val().Kind() != constant.Int || strings.HasPrefix(name, "SYS_") {
 				continue
 			}
-			value, exact := constant.Int64Val(declared.Val())
-			if !exact {
-				continue
-			}
-			if strings.HasPrefix(name, "SYS_") {
-				if existingName, named := systemCallNames[value]; !named || name < existingName {
-					systemCallNames[value] = name
-				}
-			} else if path == "golang.org/x/sys/unix" {
+			if value, exact := constant.Int64Val(declared.Val()); exact {
 				requestNames[value] = append(requestNames[value], name)
 			}
 		}
@@ -126,26 +96,12 @@ func main() {
 					continue
 				}
 				callee := call.Common().StaticCallee()
-				if callee == nil || callee.Pkg == nil || len(call.Common().Args) == 0 {
-					continue
-				}
-				switch callee.Pkg.Pkg.Path() {
-				case "syscall", "golang.org/x/sys/unix", "internal/runtime/syscall/linux", "internal/runtime/syscall":
-				default:
+				if callee == nil || len(call.Common().Args) == 0 {
 					continue
 				}
 				arguments := call.Common().Args
-				// Each of these functions takes the system call's number as its first argument.
-				switch callee.Name() {
-				case "Syscall", "Syscall6", "RawSyscall", "RawSyscall6", "SyscallNoError", "RawSyscallNoError", "rawSyscallNoError", "rawVforkSyscall", "AllThreadsSyscall", "AllThreadsSyscall6":
-					number := arguments[0]
-					// A package variable with one store holds that value, as syscall's fcntl64Syscall does.
-					if numberLoad, isLoad := number.(*ssa.UnOp); isLoad && numberLoad.Op == token.MUL {
-						if global, isGlobal := numberLoad.X.(*ssa.Global); isGlobal && len(stores[global]) == 1 && stores[global][0].Addr == global {
-							number = stores[global][0].Val
-						}
-					}
-					systemCallNumber, isConstant := number.(*ssa.Const)
+				if systemcallnames.IsRaw(callee) {
+					systemCallNumber, isConstant := systemcallnames.Number(arguments[0], stores).(*ssa.Const)
 					if !isConstant {
 						unresolved["system call in "+function.String()] = true
 						continue

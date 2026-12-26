@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -45,5 +46,25 @@ func TestAnalyzeFindsEveryPathStoredInACapturedVariable(t *testing.T) {
 	}
 	if !strings.Contains(rules, `"read_paths":["/etc/first","/etc/second"]`) {
 		t.Errorf("the rules lack a path that the program opens:\n%s", rules)
+	}
+}
+
+func TestAnalyzeRefusesEverySystemCallWithoutAClassification(t *testing.T) {
+	t.Setenv("GOOS", "linux")
+	t.Setenv("GOARCH", "arm64")
+	rules, unresolved, err := analyze("./testdata/unclassified")
+	if err != nil || rules != "" {
+		t.Fatalf("the analysis gave the rules %q and the error %v", rules, err)
+	}
+	for _, access := range []string{
+		"system call SYS_RENAMEAT in ",
+		"system call SYS_SOCKET in ",
+		"system call with a computed number in ",
+		"syscall.Syscall held as a value in ",
+		"function without Go source golang.org/x/sys/unix.syscall_prlimit",
+	} {
+		if !slices.ContainsFunc(unresolved, func(found string) bool { return strings.HasPrefix(found, access) }) {
+			t.Errorf("the unresolved accesses lack %q: %v", access, unresolved)
+		}
 	}
 }

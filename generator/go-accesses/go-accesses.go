@@ -1,6 +1,6 @@
 // The go-accesses command derives the files, ioctl requests, and capabilities that a Go program uses
 // beyond its runtime's, and prints them as SELinux rules in CIL and as confined.json settings.
-// It fails and prints only the unresolved accesses when one depends on a value computed as the program runs.
+// It prints only the unresolved accesses when a value is computed as it runs or a system call is unclassified.
 package main
 
 import (
@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 
+	"confined/generator/systemcallnames"
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/callgraph/rta"
 	"golang.org/x/tools/go/callgraph/vta"
@@ -24,8 +25,8 @@ import (
 	"golang.org/x/tools/go/ssa/ssautil"
 )
 
-// capabilityOf names the capability that each function of package syscall needs.
-var capabilityOf = map[string]string{"Adjtimex": "sys_time", "Settimeofday": "sys_time"}
+// capabilityOf names the capability that each system call needs.
+var capabilityOf = map[string]string{"SYS_ADJTIMEX": "sys_time", "SYS_SETTIMEOFDAY": "sys_time"}
 
 // An element is one argument of a system call, as the parts that are joined to make it: strings are
 // concatenated and integers are combined with a bitwise or.
@@ -89,17 +90,11 @@ func analyze(pattern string) (string, []string, error) {
 
 	found.chains = chains
 
-	// The number is that of the architecture the program builds for. It stays nil for a program that leaves
-	// package syscall out, which makes zero ioctls.
-	var ioctl *int64
-	if library := program.ImportedPackage("syscall"); library != nil {
-		number := library.Const("SYS_IOCTL").Value.Int64()
-		ioctl = &number
-	}
+	systemCallNames, stores := systemcallnames.ByNumber(program), systemcallnames.Stores(ssautil.AllFunctions(program))
 
 	// files maps each path to whether the program reads it and whether it writes it.
 	files := map[string][2]bool{}
-	requests, capabilities := map[int64]bool{}, map[string]bool{}
+	requests, capabilities, pipes := map[int64]bool{}, map[string]bool{}, false
 	for function := range chains {
 		// The runtime's own accesses are the same in every Go program, so one fixed policy covers them.
 		if function.Pkg != nil && (function.Pkg.Pkg.Path() == "runtime" || strings.HasPrefix(function.Pkg.Pkg.Path(), "internal/runtime/")) {
@@ -108,47 +103,92 @@ func analyze(pattern string) (string, []string, error) {
 		for _, block := range reachableBlocks(function) {
 			for _, instruction := range block.Instrs {
 				call, isCall := instruction.(ssa.CallInstruction)
-				if !isCall {
-					continue
+				var callee *ssa.Function
+				if isCall {
+					callee = call.Common().StaticCallee()
 				}
-				callee := call.Common().StaticCallee()
+				// A raw system call function that the program holds as a value takes numbers that only the calls of other functions reveal.
+				for _, operand := range instruction.Operands(nil) {
+					if held, is := (*operand).(*ssa.Function); is && systemcallnames.IsRaw(held) && (!isCall || operand != &call.Common().Value) {
+						found.unresolved[held.String()+" held as a value in "+function.String()+chain(chains[function])] = true
+					}
+				}
 				if callee == nil || callee.Pkg == nil {
 					continue
 				}
 				path, arguments := callee.Pkg.Pkg.Path(), call.Common().Args
-				if path != "syscall" && path != "golang.org/x/sys/unix" {
-					continue
-				}
-				switch name := callee.Name(); {
-				case name == "BytePtrFromString" || name == "ByteSliceFromString":
+				if (path == "syscall" || path == "golang.org/x/sys/unix") && (callee.Name() == "BytePtrFromString" || callee.Name() == "ByteSliceFromString") {
 					switch function.Name() {
 					case "BytePtrFromString":
-						continue
 					case "openat":
+						for _, values := range found.resolve([]element{{arguments[0]}, {function.Params[2]}}) {
+							flags, _ := strconv.ParseInt(values[1], 10, 64)
+							access := files[values[0]]
+							mode := int(flags) & (syscall.O_WRONLY | syscall.O_RDWR)
+							access[0] = access[0] || mode != syscall.O_WRONLY
+							access[1] = access[1] || mode != syscall.O_RDONLY
+							files[values[0]] = access
+						}
 					default:
 						found.unresolved["path access by "+function.String()+chain(chains[function])] = true
-						continue
 					}
-					for _, values := range found.resolve([]element{{arguments[0]}, {function.Params[2]}}) {
-						flags, _ := strconv.ParseInt(values[1], 10, 64)
-						access := files[values[0]]
-						mode := int(flags) & (syscall.O_WRONLY | syscall.O_RDWR)
-						access[0] = access[0] || mode != syscall.O_WRONLY
-						access[1] = access[1] || mode != syscall.O_RDONLY
-						files[values[0]] = access
+					continue
+				}
+				// The analysis cannot read a function that links to one outside its package, as unix.Prlimit's does.
+				// The bodiless functions of package syscall are the runtime's.
+				if path == "golang.org/x/sys/unix" && len(callee.Blocks) == 0 && !systemcallnames.IsRaw(callee) {
+					found.unresolved["function without Go source "+callee.String()+chain(chains[function])] = true
+				}
+				// A raw system call function passes its number on, which is read at each call of it.
+				if !systemcallnames.IsRaw(callee) || systemcallnames.IsRaw(function) {
+					continue
+				}
+				fixed, isConstant := systemcallnames.Number(arguments[0], stores).(*ssa.Const)
+				if !isConstant {
+					found.unresolved["system call with a computed number in "+function.String()+chain(chains[function])] = true
+					continue
+				}
+				name, known := systemCallNames[fixed.Int64()]
+				if !known {
+					name = strconv.FormatInt(fixed.Int64(), 10)
+				}
+				// Each of these calls is allowed, because it reads an ID of the process's parent or acts on an open
+				// descriptor under the permissions that its opening took.
+				classified := map[string]bool{"SYS_CLOSE": true, "SYS_FSTAT": true, "SYS_GETPPID": true, "SYS_PREAD64": true,
+					"SYS_PWRITE64": true, "SYS_READ": true, "SYS_SYNC_FILE_RANGE": true, "SYS_WRITE": true}[name]
+				switch {
+				case name == "SYS_IOCTL":
+					classified = true
+					for _, values := range found.resolve([]element{{arguments[2]}}) {
+						request, _ := strconv.ParseInt(values[0], 10, 64)
+						requests[request] = true
 					}
-				case strings.HasPrefix(name, "Syscall") || strings.HasPrefix(name, "RawSyscall"):
-					number, isConstant := arguments[0].(*ssa.Const)
-					if isConstant && ioctl != nil && number.Int64() == *ioctl {
-						for _, values := range found.resolve([]element{{arguments[2]}}) {
-							request, _ := strconv.ParseInt(values[0], 10, 64)
-							requests[request] = true
-						}
+				case name == "SYS_FCNTL":
+					classified = true
+					// These commands, which read and set a descriptor's own flags, are allowed as they are.
+					ruleFree := map[int64]bool{syscall.F_GETFD: true, syscall.F_SETFD: true, syscall.F_GETFL: true, syscall.F_SETFL: true}
+					for _, values := range found.resolve([]element{{arguments[2]}}) {
+						command, _ := strconv.ParseInt(values[0], 10, 64)
+						classified = classified && ruleFree[command]
 					}
-				case name == "socket" || name == "Socket":
-					found.unresolved["socket in "+function.String()] = true
+				// A program's own limits, those of process 0, name only the program. Raising a hard limit takes
+				// CAP_SYS_RESOURCE, which the derived settings leave out, so such a call fails as the program runs.
+				case name == "SYS_PRLIMIT64":
+					classified = true
+					for _, values := range found.resolve([]element{{arguments[1]}}) {
+						classified = classified && values[0] == "0"
+					}
+				case name == "SYS_PIPE2":
+					classified, pipes = true, true
+				// The openat functions' paths are read above.
+				case name == "SYS_OPENAT":
+					classified = function.Name() == "openat"
 				case capabilityOf[name] != "":
+					classified = true
 					capabilities[capabilityOf[name]] = true
+				}
+				if !classified {
+					found.unresolved["system call "+name+" in "+function.String()+chain(chains[function])] = true
 				}
 			}
 		}
@@ -161,7 +201,7 @@ func analyze(pattern string) (string, []string, error) {
 		slices.Sort(unresolved)
 		return "", unresolved, nil
 	}
-	return render(filepath.Base(mains[0].Pkg.Path()), files, requests, capabilities), nil, nil
+	return render(filepath.Base(mains[0].Pkg.Path()), files, requests, capabilities, pipes), nil, nil
 }
 
 // stateLimit and partLimit bound the states of one resolution and the parts of one argument, which a
@@ -327,7 +367,7 @@ func typeName(name string) string {
 
 func listed(paths []string) []string { return append([]string{}, paths...) }
 
-func render(command string, files map[string][2]bool, requests map[int64]bool, capabilities map[string]bool) string {
+func render(command string, files map[string][2]bool, requests map[int64]bool, capabilities map[string]bool, pipes bool) string {
 	var rules strings.Builder
 	domain := typeName(command)
 	fmt.Fprintf(&rules, "(type %s)\n", domain)
@@ -369,6 +409,10 @@ func render(command string, files map[string][2]bool, requests map[int64]bool, c
 		if controlled {
 			fmt.Fprintf(&rules, "(allowx %s %s (ioctl %s (%s)))\n", domain, object, class, strings.Join(commands, " "))
 		}
+	}
+	// A pipe that the program makes carries the program's own domain.
+	if pipes {
+		fmt.Fprintf(&rules, "(allow %s self (fifo_file (read write getattr)))\n", domain)
 	}
 	var names []string
 	for name := range capabilities {
