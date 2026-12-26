@@ -57,6 +57,8 @@ In the file it reads, a service holds a `generate` table where a derived setting
 
 The init refuses a configuration with a `generate` table, so it takes the printed one.
 
+A process takes its SELinux domain from the label of the file it runs. The command therefore warns where two services run one file and are confined differently, and each of them then needs a file of its own.
+
 ## The accesses of a Go program
 
 `go-accesses` derives what a program uses beyond its runtime: the files it opens, its ioctl requests, and the capabilities of its system calls.

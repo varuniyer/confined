@@ -36,7 +36,7 @@ func write(t *testing.T, configuration string) (generator, string) {
 func TestConfigurationHoldsTheSettingsOfTheRunsThatTheCommandStarts(t *testing.T) {
 	g, path := write(t, `{"steps": [], "services": [{"name": "parent", "command": ["/usr/libexec/parent", "serve"],
 		"generate": {"main_package_directory": "go-system-calls/testdata/two-commands", "settings": ["allowed_system_calls", "capabilities"]}}]}`)
-	encoded, err := g.configuration(path)
+	encoded, _, err := g.configuration(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +69,23 @@ func TestConfigurationRefusesWhatItCannotDerive(t *testing.T) {
 		"go-accesses":               `"generate": {"main_package_directory": "go-accesses/testdata/computed-path", "settings": ["capabilities"]}`,
 	} {
 		g, path := write(t, `{"services": [{"name": "refused", "command": ["/usr/libexec/refused"], `+service+`}]}`)
-		if _, err := g.configuration(path); err == nil || !strings.Contains(err.Error(), reason) {
+		if _, _, err := g.configuration(path); err == nil || !strings.Contains(err.Error(), reason) {
 			t.Errorf("want a refusal that says %q, got %v", reason, err)
 		}
+	}
+}
+
+func TestConfigurationWarnsOfServicesThatShareAFileButNotAConfinement(t *testing.T) {
+	g, path := write(t, `{"services": [
+		{"name": "reader", "command": ["/usr/libexec/shared", "read"], "read_paths": ["/etc"]},
+		{"name": "twin", "command": ["/usr/libexec/shared", "read"], "read_paths": ["/etc"]},
+		{"name": "writer", "command": ["/usr/libexec/shared", "write"], "write_paths": ["/var"]},
+		{"name": "alone", "command": ["/usr/libexec/alone"]}]}`)
+	_, warnings, err := g.configuration(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], `"reader" and "writer"`) || !strings.Contains(warnings[0], "/usr/libexec/shared") {
+		t.Errorf("want one warning of reader and writer, got %q", warnings)
 	}
 }

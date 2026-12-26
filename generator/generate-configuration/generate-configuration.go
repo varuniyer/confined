@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -157,29 +158,58 @@ func (g generator) generate(service map[string]json.RawMessage) error {
 }
 
 // configuration returns the configuration in the file with every generate table replaced. It passes every other
-// member on as it is, for the init to accept or refuse.
-func (g generator) configuration(path string) ([]byte, error) {
+// member on as it is, for the init to accept or refuse. It warns of services that need files of their own.
+func (g generator) configuration(path string) ([]byte, []string, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(content, &members); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var services []map[string]json.RawMessage
 	if err := json.Unmarshal(members["services"], &services); err != nil {
-		return nil, fmt.Errorf("services: %w", err)
+		return nil, nil, fmt.Errorf("services: %w", err)
 	}
 	for _, service := range services {
 		if err := g.generate(service); err != nil {
-			return nil, fmt.Errorf("the service %s: %w", service["name"], err)
+			return nil, nil, fmt.Errorf("the service %s: %w", service["name"], err)
 		}
 	}
 	if members["services"], err = json.Marshal(services); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return json.MarshalIndent(members, "", "  ")
+	// Every setting counts toward a service's confinement apart from those that say how the init runs it, so
+	// a setting that the init gains counts too.
+	var warnings []string
+	first := map[string]int{}
+	confinements := make([]string, len(services))
+	for index, service := range services {
+		var command []string
+		if json.Unmarshal(service["command"], &command) != nil || len(command) == 0 {
+			continue
+		}
+		confinement := maps.Clone(service)
+		for _, setting := range []string{"arguments_file", "command", "environment", "every_seconds", "memory_max",
+			"name", "restart", "unlimited_log", "wait"} {
+			delete(confinement, setting)
+		}
+		encoded, err := json.Marshal(confinement)
+		if err != nil {
+			return nil, nil, err
+		}
+		confinements[index] = string(encoded)
+		sharer, shared := first[command[0]]
+		if !shared {
+			first[command[0]] = index
+		} else if confinements[sharer] != confinements[index] {
+			warnings = append(warnings, fmt.Sprintf("the services %s and %s are confined differently but both run %s, so give each a file of its own",
+				services[sharer]["name"], service["name"], command[0]))
+		}
+	}
+	encoded, err := json.MarshalIndent(members, "", "  ")
+	return encoded, warnings, err
 }
 
 func main() {
@@ -190,7 +220,11 @@ func main() {
 	executable, err := os.Executable()
 	var configuration []byte
 	if err == nil {
-		configuration, err = generator{filepath.Dir(executable), filepath.Dir(os.Args[1])}.configuration(os.Args[1])
+		var warnings []string
+		configuration, warnings, err = generator{filepath.Dir(executable), filepath.Dir(os.Args[1])}.configuration(os.Args[1])
+		for _, warning := range warnings {
+			fmt.Fprintln(os.Stderr, "generate-configuration: warning:", warning)
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "generate-configuration:", err)
