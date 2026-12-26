@@ -271,6 +271,24 @@ func TestPID1IgnoresAnArgumentAndContinuesAfterAnExecuteAgainStep(t *testing.T) 
 	}
 }
 
+func TestWritersClosedOnceNoWriteEndIsOpen(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if _, err := writer.WriteString("unread\n"); err != nil {
+		t.Fatal(err)
+	}
+	if writersClosed(reader) {
+		t.Error("a pipe with an open write end counts as closed")
+	}
+	writer.Close()
+	if !writersClosed(reader) {
+		t.Error("a pipe that holds bytes after its last write end closed counts as open")
+	}
+}
+
 // The execute_again step follows the last line of the step before it at once.
 func TestInitLogsEveryLineOfAStepBeforeAnExecuteAgainStep(t *testing.T) {
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/usr/bin/seq", "1", "20000"]}, {"execute_again": true}, {"run_command": ["/bin/touch", "done"]}]}`)

@@ -922,6 +922,11 @@ const swapLimit = "memory.swap.max"
 
 var swapLimitAbsent sync.Once
 
+type copiedOutput struct {
+	name      string
+	copyEnded chan struct{}
+}
+
 // waitStatusChannels holds, for each child that a caller waits for, the channel that receives its wait status.
 // childrenThatEndInitWhenExited names each child that the subreaper watches. outputs names each pipe that a
 // child writes and a log copier copies to the log. waitStatusChannelsLock guards the three maps.
@@ -929,7 +934,7 @@ var (
 	waitStatusChannelsLock        sync.Mutex
 	waitStatusChannels            = map[int]chan syscall.WaitStatus{}
 	childrenThatEndInitWhenExited = map[int]string{}
-	outputs                       = map[*os.File]string{}
+	outputs                       = map[*os.File]copiedOutput{}
 	logCopiers                    sync.WaitGroup
 	logLock                       sync.Mutex
 	// The standard error that PID 1 inherits stops reaching the console in the real root of an SELinux
@@ -964,9 +969,8 @@ func waitForEveryChild() {
 	}
 }
 
-// The channel that start returns receives the child's wait status once the log copier has logged every line of
-// the child's output. It receives the status a second after the child ended while a process still holds
-// the output's pipe open, and the log copier goes on logging until the init's next image.
+// The channel that start returns receives the child's wait status once the log copier has logged every line of the
+// child's output, or a second after the child ended while the copier still reads, and the copier then goes on.
 func start(name string, command, environment []string, files []*os.File, cgroup *string, limits map[string]string, endsInitWhenExited, unlimitedLog bool, cloneFlags uintptr) (int, chan syscall.WaitStatus, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -1005,7 +1009,7 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		// waitForEveryChild waits for every child by its number, so the descriptor that Start opened for this one goes.
 		child.Process.Release()
 		waitStatusChannels[pid] = ended
-		outputs[reader] = name
+		outputs[reader] = copiedOutput{name, copyEnded}
 		if endsInitWhenExited && loaded.DropPrivileges != nil {
 			childrenThatEndInitWhenExited[pid] = name
 		}
@@ -1037,6 +1041,29 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		done <- status
 	}()
 	return pid, done, nil
+}
+
+// writersClosed reports whether every write end of the pipe is closed, whatever the pipe still holds.
+func writersClosed(pipe *os.File) (closed bool) {
+	connection, err := pipe.SyscallConn()
+	if err != nil {
+		return false
+	}
+	connection.Control(func(descriptor uintptr) {
+		poller, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
+		if err != nil {
+			return
+		}
+		defer syscall.Close(poller)
+		// The kernel reports a hangup whatever events an entry asks for.
+		events := []syscall.EpollEvent{{Fd: int32(descriptor)}}
+		if syscall.EpollCtl(poller, syscall.EPOLL_CTL_ADD, int(descriptor), &events[0]) != nil {
+			return
+		}
+		ready, err := syscall.EpollWait(poller, events, 0)
+		closed = err == nil && ready == 1 && events[0].Events&syscall.EPOLLHUP != 0
+	})
+	return closed
 }
 
 func mount(source string, mountedFilesystem filesystem) error {
@@ -1111,6 +1138,18 @@ func perform(index int, configuredStep step) error {
 			return fmt.Errorf("%v ran past %d seconds", configuredStep.RunCommand, seconds)
 		}
 	case configuredStep.ExecuteAgain:
+		// The exec ends every copier, so it first waits for those whose output no process can still write.
+		var unlogged []chan struct{}
+		waitStatusChannelsLock.Lock()
+		for pipe, copied := range outputs {
+			if writersClosed(pipe) {
+				unlogged = append(unlogged, copied.copyEnded)
+			}
+		}
+		waitStatusChannelsLock.Unlock()
+		for _, copyEnded := range unlogged {
+			<-copyEnded
+		}
 		// A new policy gives PID 1 its own domain only at an exec, so the next step starts in a new image.
 		return syscall.Exec("/proc/self/exe", []string{"execute_again", strconv.Itoa(index + 1)}, os.Environ())
 	}
@@ -2184,13 +2223,13 @@ func main() {
 		}
 		command = append(command, "child:"+strconv.Itoa(pid)+":"+name)
 	}
-	for output, name := range outputs {
+	for output, copied := range outputs {
 		// A duplicate descriptor stays open across the exec, which closes the descriptor of output.
 		descriptor, failure := syscall.Dup(int(output.Fd()))
 		if failure != nil {
 			err = failure
 		}
-		command = append(command, "output:"+strconv.Itoa(descriptor)+":"+name)
+		command = append(command, "output:"+strconv.Itoa(descriptor)+":"+copied.name)
 	}
 	if err == nil && logOutput != os.Stderr {
 		err = syscall.Dup3(int(logOutput.Fd()), 2, 0)
