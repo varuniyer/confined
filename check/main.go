@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -30,12 +29,6 @@ func main() {
 }
 
 func checkAll() error {
-	// The CI image holds these programs' needed commands and lacks dnf.
-	if _, err := exec.LookPath("dnf"); err == nil {
-		if err := dnfInstall("git", "diffutils", "findutils", "util-linux"); err != nil {
-			return err
-		}
-	}
 	work, err := workDirectory(map[string]string{"repository": "."})
 	defer os.RemoveAll(work)
 	if err == nil {
