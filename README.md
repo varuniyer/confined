@@ -10,7 +10,7 @@ confined is an init program that confines the services it starts, and a generato
 
 ## Quickstart
 
-You need Go, and Podman to run the init as PID 1 of a container.
+You need Go and a Linux machine with systemd, and `/etc/subuid` and `/etc/subgid` entries for your user, which `useradd` makes on Fedora.
 
 1. Build the init and its commands:
    ```
@@ -19,12 +19,12 @@ You need Go, and Podman to run the init as PID 1 of a container.
 2. Write a configuration with one service that runs as a user of its own (see [A service's settings](docs/service-settings.md)):
    ```
    cat > build/confined.json <<'EOF'
-   {"services": [{"name": "hello", "command": ["/usr/bin/id"], "user_number": 1001, "group_number": 1001}]}
+   {"services": [{"name": "hello", "command": ["/usr/bin/id"], "user_number": 1001, "group_number": 1001, "wait": true}]}
    EOF
    ```
-3. Run the init as PID 1 with that configuration (see [How the init starts](docs/init-start.md)). It logs the line that `id` prints under the service's user and group numbers, and Ctrl-C stops it. The container holds `CAP_SYS_ADMIN`, with which the init makes the service's interprocess communication namespace:
+3. Run the service once with the init's run mode (see [The run mode](docs/run.md)), as your own user. `systemd-run` delegates a cgroup to the run, and `unshare` makes the user namespace in which the init is user 0. The init logs the line that `id` prints under the service's user and group numbers:
    ```
-   podman run --rm --systemd=always --cap-add=sys_admin -v ./build:/usr/lib/confined:ro,Z -v ./build/confined.json:/etc/confined.json:ro,Z registry.fedoraproject.org/fedora:45 /usr/lib/confined/init
+   systemd-run --user --scope -p Delegate=yes unshare --map-root-user --map-auto sh -c 'exec build/init run build/confined.json "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"'
    ```
 4. Derive the system call filter of a program, here the subreaper's (see [An init that drops its privileges](docs/privilege-drop.md)):
    ```
