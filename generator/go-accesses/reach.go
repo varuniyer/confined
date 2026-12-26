@@ -12,12 +12,15 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// A target is a function beside the functions bound to its parameters and captured variables at a call,
-// and beside the caller that first reached the function with them.
+const poolGet = "(*sync.Pool).Get"
+
+// A target is a function beside the functions bound to its parameters and captured variables at a call, the
+// package pool that a call of Get names, and the caller that first reached the function with them.
 type target struct {
 	function *ssa.Function
 	bindings map[ssa.Value]*target
 	caller   *target
+	pool     *ssa.Global
 }
 
 func (t *target) key() string {
@@ -26,7 +29,7 @@ func (t *target) key() string {
 		bound = append(bound, fmt.Sprintf("%p=%s", value, function.key()))
 	}
 	slices.Sort(bound)
-	return fmt.Sprintf("%p(%s)", t.function, strings.Join(bound, ","))
+	return fmt.Sprintf("%p(%s)%p", t.function, strings.Join(bound, ","), t.pool)
 }
 
 // reachableBlocks returns the blocks that the function can run, following one branch of each constant condition.
@@ -106,6 +109,53 @@ func functionOf(value ssa.Value, caller *target) *target {
 // reach returns each function that the roots can call, mapped to a shortest chain of calls to it.
 // A call of a function value follows the value that this chain passed, and elsewhere the call graph.
 func reach(graph *callgraph.Graph, roots []*ssa.Function) (map[*ssa.Function]*target, error) {
+	// A pool's New function that the program uses nowhere else runs only in a Get of that pool, where the program
+	// uses that package pool for Get, Put, and filling New alone.
+	uses, filled, shared := map[*ssa.Function]int{}, map[*ssa.Function]*ssa.Global{}, map[*ssa.Global]bool{}
+	for function := range graph.Nodes {
+		for _, block := range function.Blocks {
+			for _, instruction := range block.Instrs {
+				for _, operand := range instruction.Operands(nil) {
+					switch value := (*operand).(type) {
+					case *ssa.Function:
+						uses[value]++
+					case *ssa.Global:
+						switch use := instruction.(type) {
+						case ssa.CallInstruction:
+							callee := use.Common().StaticCallee()
+							if callee != nil && (callee.String() == poolGet || callee.String() == "(*sync.Pool).Put") && operand == &use.Common().Args[0] {
+								continue
+							}
+						// A composite literal fills New in a local variable, which one store then copies to the package pool.
+						case *ssa.Store:
+							if load, is := use.Val.(*ssa.UnOp); is && use.Addr == value {
+								if literal, is := load.X.(*ssa.Alloc); is && value.Type().String() == "*sync.Pool" &&
+									!slices.ContainsFunc(*literal.Referrers(), func(referrer ssa.Instruction) bool {
+										field, is := referrer.(*ssa.FieldAddr)
+										if !is {
+											return referrer != load
+										}
+										return slices.ContainsFunc(*field.Referrers(), func(filling ssa.Instruction) bool {
+											store, is := filling.(*ssa.Store)
+											if is {
+												var function *ssa.Function
+												if function, is = store.Val.(*ssa.Function); is {
+													filled[function] = value
+												}
+											}
+											return !is
+										})
+									}) {
+									continue
+								}
+							}
+						}
+						shared[value] = true
+					}
+				}
+			}
+		}
+	}
 	chains, seen := map[*ssa.Function]*target{}, map[string]bool{}
 	var queue []*target
 	add := func(next *target, caller *target) {
@@ -144,6 +194,10 @@ func reach(graph *callgraph.Graph, roots []*ssa.Function) (map[*ssa.Function]*ta
 					called = []*target{bound}
 				} else {
 					for _, function := range sites[call] {
+						pool, only := filled[function]
+						if current.function.String() == poolGet && only && uses[function] == 1 && !shared[pool] && pool != current.pool {
+							continue
+						}
 						called = append(called, &target{function: function})
 					}
 				}
@@ -160,6 +214,9 @@ func reach(graph *callgraph.Graph, roots []*ssa.Function) (map[*ssa.Function]*ta
 						if bound := functionOf(argument, current); bound != nil && index < len(next.function.Params) {
 							entered.bindings[next.function.Params[index]] = bound
 						}
+					}
+					if next.function.String() == poolGet {
+						entered.pool, _ = arguments[0].(*ssa.Global)
 					}
 					add(entered, current)
 				}

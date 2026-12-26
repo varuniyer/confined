@@ -84,3 +84,15 @@ func TestExplanationNamesTheCallsThatPassedEachPath(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyzeLeavesOutTheNewFunctionOfAPoolThatNothingTakesFrom(t *testing.T) {
+	t.Setenv("GOOS", "linux")
+	t.Setenv("GOARCH", "arm64")
+	rules, _, unresolved, err := analyze("./testdata/pools")
+	if err != nil || len(unresolved) > 0 {
+		t.Fatal(err, unresolved)
+	}
+	if !strings.Contains(rules, `"read_paths":["/etc/named","/etc/pointed"]`) {
+		t.Errorf("the rules hold other paths than the two that the program opens:\n%s", rules)
+	}
+}
