@@ -1,5 +1,9 @@
 # confined
 
+<p><img src="docs/logo.svg" alt="The logo shows the Go gopher inside a ring." height="200"></p>
+
+<sub>[Renée French](https://reneefrench.blogspot.com/) designed the Go gopher, and [Takuya Ueda](https://github.com/golang-samples/gopher-vector) vectorized it ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). I added the ring.</sub>
+
 confined is an init program that confines the services it starts, and a generator that derives each service's confinement. The d stands for daemon.
 
 ## Quickstart
