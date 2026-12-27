@@ -81,7 +81,7 @@ func testMaps(t *testing.T) maps {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		for _, descriptor := range []int{state.blocked, state.rate, state.open, state.drops, state.allowed} {
+		for _, descriptor := range []int{state.blocked, state.rate, state.open, state.drops, state.allowed, state.sources} {
 			syscall.Close(descriptor)
 		}
 	})
@@ -96,6 +96,43 @@ func loadedIngress(t *testing.T, rules Rules) int {
 	}
 	t.Cleanup(func() { syscall.Close(program) })
 	return program
+}
+
+func TestIngressVerdictsOfSourceLists(t *testing.T) {
+	skipWithoutBPF(t)
+	// frame sends from 192.0.2.1. Port 80 lists its prefix, port 25 another one, and port 443 no list.
+	rules := Rules{TCPPorts: []int{25, 80, 443}, TCPSources: []TCPSourceList{
+		{Port: 80, Sources: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("192.0.2.0/24")}},
+		{Port: 25, Sources: []netip.Prefix{netip.MustParsePrefix("192.0.2.9/32")}},
+	}}
+	state := testMaps(t)
+	if err := state.listSources(rules.TCPSources); err != nil {
+		t.Fatal(err)
+	}
+	program, err := load(3, ingressProgram(rules, state), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(program)
+	const tcp, syn, ack = 6, 2, 16
+	from := func(last byte) func([]byte) { return func(packet []byte) { packet[29] = last } }
+	for _, check := range []struct {
+		name    string
+		packet  []byte
+		verdict int
+	}{
+		{"a request from within a prefix", frame(tcp, 5000, 80, syn, nil), passPacket},
+		{"a request from outside the port's list", frame(tcp, 5000, 25, syn, nil), dropPacket},
+		{"an acknowledgment from outside the port's list", frame(tcp, 5000, 25, ack, nil), dropPacket},
+		{"a request from a listed address", frame(tcp, 5000, 25, syn, from(9)), passPacket},
+		{"a request to a port without a list", frame(tcp, 5000, 443, syn, nil), passPacket},
+		{"a segment to an ephemeral port", frame(tcp, 80, 40000, ack, nil), passPacket},
+		{"a request to a closed port", frame(tcp, 5000, 8080, syn, nil), dropPacket},
+	} {
+		if verdict := run(t, program, check.packet); verdict != check.verdict {
+			t.Errorf("%s got the verdict %d in place of %d", check.name, verdict, check.verdict)
+		}
+	}
 }
 
 func TestIngressVerdicts(t *testing.T) {
@@ -245,7 +282,7 @@ func TestAttachedProgramsLimitConnectionsAndRestrictAnAddress(t *testing.T) {
 	}
 	syscall.Close(socket)
 	// The limited port listens on a socket of both families, whose IPv4 connections the programs count too.
-	for _, address := range []string{":8025", ":8080", ":8081"} {
+	for _, address := range []string{":8025", ":8080", ":8081", ":8082", ":8083"} {
 		listener, err := net.Listen("tcp", address)
 		if err != nil {
 			t.Fatal(err)
@@ -274,7 +311,10 @@ func TestAttachedProgramsLimitConnectionsAndRestrictAnAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	restricted := netip.MustParseAddr("127.0.0.2")
-	filter, err := Attach(Rules{TCPPorts: []int{8025, 8080}, LowestEphemeralPort: 32768, HighestEphemeralPort: 60999,
+	filter, err := Attach(Rules{TCPPorts: []int{8025, 8080, 8082, 8083}, TCPSources: []TCPSourceList{
+		{Port: 8082, Sources: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}},
+		{Port: 8083, Sources: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}},
+	}, LowestEphemeralPort: 32768, HighestEphemeralPort: 60999,
 		TCPLimits: []TCPLimit{{Port: 8025, OpenConnections: 2}}, BlockSeconds: 2,
 		RestrictedAddresses: []netip.Addr{restricted}}, cgroup, []int{lo.Index})
 	if err != nil {
@@ -285,6 +325,9 @@ func TestAttachedProgramsLimitConnectionsAndRestrictAnAddress(t *testing.T) {
 	}
 	if !connects("127.0.0.1:8080") || connects("127.0.0.1:8081") {
 		t.Error("the listed port refused a connection, or the unlisted port took one")
+	}
+	if !connects("127.0.0.1:8082") || connects("127.0.0.1:8083") {
+		t.Error("a listed source was refused, or an unlisted one connected")
 	}
 	// Five connections one after another stay within a limit of two open ones.
 	for index := range 5 {
@@ -376,7 +419,7 @@ func TestAttachedProgramsLimitConnectionsAndRestrictAnAddress(t *testing.T) {
 	for _, drop := range drops {
 		counted[drop.Reason] = drop.Count > 0
 	}
-	for _, reason := range []int{closedTCPPort, blockedSource, connectionLimit, restrictedAddress} {
+	for _, reason := range []int{closedTCPPort, blockedSource, connectionLimit, restrictedAddress, unlistedSource} {
 		if !counted[reasons[reason]] {
 			t.Errorf("no count of %s in %+v", reasons[reason], drops)
 		}

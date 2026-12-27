@@ -1,5 +1,5 @@
 // Package packetfilter attaches eBPF programs that filter the machine's packets: an inbound port
-// allowlist with per-source limits, and a list of the cgroups that may reach each restricted address.
+// allowlist with per-source limits and source lists, and a list of the cgroups that may reach each restricted address.
 package packetfilter
 
 import (
@@ -21,6 +21,12 @@ type Rate struct {
 	PerSecond, Burst int
 }
 
+// A TCPSourceList lets only the sources within its IPv4 prefixes send segments to a TCP port.
+type TCPSourceList struct {
+	Port    int
+	Sources []netip.Prefix
+}
+
 // Rules: ephemeral ports take UDP datagrams from any source. A source over a connection limit starts none on a limited
 // port for BlockSeconds. Only the cgroups that Allow names send packets to the restricted addresses.
 type Rules struct {
@@ -28,6 +34,7 @@ type Rules struct {
 	LowestEphemeralPort, HighestEphemeralPort int
 	TCPLimits                                 []TCPLimit
 	Rate                                      *Rate
+	TCPSources                                []TCPSourceList
 	BlockSeconds                              int
 	RestrictedAddresses                       []netip.Addr
 }
@@ -54,8 +61,14 @@ func newMaps() (maps, error) {
 		{&state.drops, arrayMap, 4, dropValueSize, len(reasons)},
 		// An allowed key is a cgroup's ID, a restricted address, and four bytes of 0.
 		{&state.allowed, hashMap, 16, 4, 4096},
+		// A source key is a prefix length, a port, and an IPv4 address.
+		{&state.sources, prefixMap, 12, 4, 65536},
 	} {
-		descriptor, err := newMap(table.mapLayout, table.keySize, table.valueSize, table.entryLimit, 0)
+		flags := 0
+		if table.mapLayout == prefixMap {
+			flags = noPreallocation
+		}
+		descriptor, err := newMap(table.mapLayout, table.keySize, table.valueSize, table.entryLimit, flags)
 		if err != nil {
 			return maps{}, fmt.Errorf("creating a map: %w", err)
 		}
@@ -64,11 +77,30 @@ func newMaps() (maps, error) {
 	return state, nil
 }
 
+// listSources puts each prefix of each list into the sources map. The port's 32 bits all count in a match.
+func (state maps) listSources(lists []TCPSourceList) error {
+	for _, list := range lists {
+		for _, prefix := range list.Sources {
+			key := binary.NativeEndian.AppendUint32(nil, uint32(32+prefix.Bits()))
+			key = binary.NativeEndian.AppendUint32(key, uint32(list.Port))
+			address := prefix.Addr().As4()
+			if err := onEntry(updateEntry, state.sources, append(key, address[:]...), make([]byte, 4)); err != nil {
+				return fmt.Errorf("listing the source %s of port %d: %w", prefix, list.Port, err)
+			}
+		}
+	}
+	return nil
+}
+
 // Attach loads the programs and attaches the packet programs to each interface's index and the counting
 // program to the cgroup, which covers the sockets of every cgroup below it.
 func Attach(rules Rules, cgroup string, interfaces []int) (*Filter, error) {
 	state, err := newMaps()
 	if err != nil {
+		return nil, err
+	}
+	// The lists fill before a program reads them.
+	if err := state.listSources(rules.TCPSources); err != nil {
 		return nil, err
 	}
 	filter := &Filter{state: state, allowedByName: map[string]uint64{}}

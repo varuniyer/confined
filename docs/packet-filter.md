@@ -34,6 +34,16 @@ It drops everything else, IPv6 and every IPv4 packet with options included. A se
 
 The filter counts a connection from the moment it is established, and the source that passes its limit is blocked at its next request. A kernel that answers a flood of requests with SYN cookies keeps state for none of them.
 
+## Source lists
+
+`tcp_sources` lists TCP ports, each one of the ports above, with the `sources` that may reach it. A source is an IPv4 prefix, such as `192.0.2.0/24`, or `192.0.2.7/32` for one address:
+
+```
+"tcp_sources": [{"port": 7001, "sources": ["192.0.2.0/24", "198.51.100.7/32"]}]
+```
+
+The filter drops every TCP segment to such a port from another source. A port without an entry takes connection requests from any source. The lists of all ports hold up to 65536 prefixes together. A listed source still counts against the port's limit. The machine's own connections over loopback pass, and a source address is only as trustworthy as the network that carries it.
+
 ## Restricted addresses
 
 [The metadata block](defaults.md#the-metadata-block) covers the instance metadata addresses. `restricted_addresses` lists IPv4 addresses, such as that of a time service, each with the `services` that may send packets to it. The filter drops every packet to the address from a socket of another cgroup, replies to connections that the address opened included, so it fits an address that only answers. It also passes a TCP segment without SYN and payload that comes from no cgroup, as the kernel sends the last ACK of a connection that it holds in its wait state. PID 1 allows a listed service's cgroup before each of its starts, because a cgroup that it removed and made anew, as after a launch that never executed its command, has another ID. Each listed name is a service without a `private_network_namespace`, and an empty list blocks every service from the address. A step's processes run outside every listed cgroup, and the steps run before the filter attaches.

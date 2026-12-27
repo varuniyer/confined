@@ -24,8 +24,9 @@ type DestinationFilter struct {
 	held               map[string]map[string]bool
 }
 
-// socketAddressProgram is BPF_PROG_TYPE_CGROUP_SOCK_ADDR.
-const socketAddressProgram = 18
+// These are BPF_PROG_TYPE_CGROUP_SOCK_ADDR, BPF_MAP_TYPE_LPM_TRIE, and BPF_F_NO_PREALLOC, which the kernel
+// requires of that map.
+const socketAddressProgram, prefixMap, noPreallocation = 18, 11, 1
 
 // A key holds its prefix length, the cgroup's ID, a word of protocol, family, and port, and 16 bytes of address.
 // The prefix length counts the bits after it, of which the 96 ahead of the address always match.
@@ -50,8 +51,7 @@ func AttachDestinations(cgroup string) (*DestinationFilter, error) {
 	if filter.limited, err = newMap(hashMap, 8, 4, 4096, 0); err != nil {
 		return nil, fmt.Errorf("creating a map: %w", err)
 	}
-	// The map is a BPF_MAP_TYPE_LPM_TRIE, 11, for which the kernel requires BPF_F_NO_PREALLOC, 1.
-	if filter.permitted, err = newMap(11, destinationKeySize, 4, 1<<16, 1); err != nil {
+	if filter.permitted, err = newMap(prefixMap, destinationKeySize, 4, 1<<16, noPreallocation); err != nil {
 		return nil, fmt.Errorf("creating a map: %w", err)
 	}
 	directory, err := syscall.Open(cgroup, syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)

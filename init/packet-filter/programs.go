@@ -30,6 +30,7 @@ var reasons = []string{
 	"connection requests past the limit of open connections",
 	"connection requests past the rate limit",
 	"packets to a restricted address",
+	"TCP segments from a source outside the port's list",
 }
 
 const (
@@ -43,16 +44,17 @@ const (
 	connectionLimit
 	rateLimit
 	restrictedAddress
+	unlistedSource
 )
 
 // The inbound program reads a packet's port before it drops for one of these reasons.
-var portReasons = []int{closedTCPPort, closedUDPPort, blockedSource, connectionLimit, rateLimit}
+var portReasons = []int{closedTCPPort, closedUDPPort, blockedSource, connectionLimit, rateLimit, unlistedSource}
 
 // Drops reads a value of this size at the offsets that dropTargets writes.
 const dropValueSize = 24
 
 type maps struct {
-	blocked, rate, open, drops, allowed int
+	blocked, rate, open, drops, allowed, sources int
 }
 
 // dropLabel is the label of the code that drops a packet for the reason.
@@ -147,12 +149,27 @@ func ingressProgram(rules Rules, state maps) []byte {
 
 	program.label("tcp")
 	program.loadBytes(transportHeader, -40, 14)
+	program.emit(loadHalf, r8, r10, -38, 0)
+	program.emit(toBigEndian, r8, 0, 0, 16)
+	// Every segment to a port with a source list is checked, so a forged ACK cannot answer a SYN cookie.
+	if len(rules.TCPSources) > 0 {
+		for _, list := range rules.TCPSources {
+			program.jumpTo("sourced", jumpEqualImmediate, r8, 0, int32(list.Port))
+		}
+		program.jumpTo("flags", jump, 0, 0, 0)
+		program.label("sourced")
+		// The key holds the length of a whole port and address, the port, and the source.
+		program.emit(storeWordImmediate, r10, 0, -84, 64)
+		program.emit(storeWord, r10, r8, -80, 0)
+		program.emit(storeWord, r10, r7, -76, 0)
+		program.lookupAt(state.sources, -84)
+		program.jumpTo(dropLabel(unlistedSource), jumpEqualImmediate, r0, 0, 0)
+		program.label("flags")
+	}
 	program.emit(loadByte, r2, r10, -27, 0)
 	// Of FIN 1, SYN 2, RST 4, and ACK 16, a connection request holds SYN alone.
 	program.emit(andImmediate, r2, 0, 0, 0x17)
 	program.jumpTo("pass", jumpNotEqualImmediate, r2, 0, 2)
-	program.emit(loadHalf, r8, r10, -38, 0)
-	program.emit(toBigEndian, r8, 0, 0, 16)
 	for _, limit := range rules.TCPLimits {
 		program.jumpTo(fmt.Sprint("limited-", limit.Port), jumpEqualImmediate, r8, 0, int32(limit.Port))
 	}
@@ -228,6 +245,9 @@ func ingressProgram(rules Rules, state maps) []byte {
 		if rules.Rate != nil {
 			used = append(used, rateLimit)
 		}
+	}
+	if len(rules.TCPSources) > 0 {
+		used = append(used, unlistedSource)
 	}
 	program.dropTargets(state.drops, used...)
 	return program.assemble()

@@ -197,19 +197,25 @@ type service struct {
 	UnlimitedLog bool `json:"unlimited_log"`
 }
 
-// The packet filter drops inbound packets to every port that no service listens on or lists as bound, and
-// packets to a restricted address from every service outside the address's list.
+// The packet filter drops inbound packets to every port that no service listens on or lists as bound, TCP segments
+// to a port of tcp_sources from outside its sources, and packets to a restricted address from other services.
 type packetFilter struct {
 	TCPLimits           []tcpLimit          `json:"tcp_limits"`
 	SYNsPerSecond       *int                `json:"syns_per_second"`
 	SYNBurst            *int                `json:"syn_burst"`
 	BlockSeconds        *int                `json:"block_seconds"`
 	RestrictedAddresses []restrictedAddress `json:"restricted_addresses"`
+	TCPSources          []tcpSourceList     `json:"tcp_sources"`
 }
 
 type tcpLimit struct {
 	Port            int `json:"port"`
 	OpenConnections int `json:"open_connections"`
+}
+
+type tcpSourceList struct {
+	Port    int            `json:"port"`
+	Sources []netip.Prefix `json:"sources"`
 }
 
 type restrictedAddress struct {
@@ -274,6 +280,14 @@ func (settings configuration) packetFilterRefusal() error {
 		(len(filter.TCPLimits) == 0 || *filter.SYNsPerSecond < 1 || *filter.SYNsPerSecond > 1e9 || *filter.SYNBurst < 1 || *filter.SYNBurst > math.MaxInt32) {
 		return fmt.Errorf("packet_filter: syns_per_second and syn_burst are each 1 or more and stand together with each other and tcp_limits")
 	}
+	listed := map[int]bool{}
+	for _, list := range filter.TCPSources {
+		if !slices.Contains(tcpPorts, list.Port) || listed[list.Port] || len(list.Sources) == 0 ||
+			slices.ContainsFunc(list.Sources, func(prefix netip.Prefix) bool { return !prefix.Addr().Is4() }) {
+			return fmt.Errorf("packet_filter: each tcp_sources entry names a different port that a service listens on or lists as bound, and one or more IPv4 prefixes, unlike port %d", list.Port)
+		}
+		listed[list.Port] = true
+	}
 	for _, restriction := range filter.RestrictedAddresses {
 		if !restriction.Address.Is4() {
 			return fmt.Errorf("packet_filter: the restricted address %q is other than an IPv4 address", restriction.Address)
@@ -309,6 +323,9 @@ func attachPacketFilter(settings configuration) (*packetfilter.Filter, error) {
 	}
 	if configured.BlockSeconds != nil {
 		rules.BlockSeconds = *configured.BlockSeconds
+	}
+	for _, list := range configured.TCPSources {
+		rules.TCPSources = append(rules.TCPSources, packetfilter.TCPSourceList(list))
 	}
 	for _, restriction := range configured.RestrictedAddresses {
 		rules.RestrictedAddresses = append(rules.RestrictedAddresses, restriction.Address)
