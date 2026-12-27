@@ -20,7 +20,7 @@ import (
 
 func permits(destinations []packetfilter.Destination, protocol uint8, address string, port uint16) bool {
 	return slices.ContainsFunc(destinations, func(destination packetfilter.Destination) bool {
-		return destination.Protocol == protocol && destination.Port == port && destination.Prefix.Contains(netip.MustParseAddr(address))
+		return destination.Protocol == protocol && (destination.AnyPort || destination.Port == port) && destination.Prefix.Contains(netip.MustParseAddr(address))
 	})
 }
 
@@ -44,7 +44,7 @@ func TestPublicPermitsPublicAddressesAlone(t *testing.T) {
 }
 
 func TestDestinationEntries(t *testing.T) {
-	destinations, err := expandDestinations([]string{"tcp:10.1.2.3/16:80", "udp:[fd00::1]:53", "tcp:loopback:8080", "resolvers"}, []netip.Addr{netip.MustParseAddr("192.168.0.2")})
+	destinations, err := expandDestinations([]string{"tcp:10.1.2.3/16:80", "udp:[fd00::1]:53", "tcp:loopback:8080", "resolvers", "udp:192.0.2.1:*"}, []netip.Addr{netip.MustParseAddr("192.168.0.2")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,13 +52,13 @@ func TestDestinationEntries(t *testing.T) {
 		protocol uint8
 		address  string
 		port     uint16
-	}{{6, "10.1.255.255", 80}, {17, "fd00::1", 53}, {6, "127.9.9.9", 8080}, {6, "::1", 8080}, {6, "192.168.0.2", 53}, {17, "192.168.0.2", 53}} {
+	}{{6, "10.1.255.255", 80}, {17, "fd00::1", 53}, {6, "127.9.9.9", 8080}, {6, "::1", 8080}, {6, "192.168.0.2", 53}, {17, "192.168.0.2", 53}, {17, "192.0.2.1", 9999}} {
 		if !permits(destinations, permitted.protocol, permitted.address, permitted.port) {
 			t.Errorf("%v is refused", permitted)
 		}
 	}
 	for _, entry := range []string{"10.0.0.1:80", "tcp:10.0.0.1", "tcp:10.0.0.1:0", "tcp:10.0.0.1:65536", "sctp:10.0.0.1:80", "tcp:example.com:80",
-		"tcp:fd00::1:80", "tcp:[10.0.0.1]:80", "tcp:[::ffff:10.0.0.1]:80", "tcp:[fe80::1%eth0]:80", "tcp:[fd00::1:80", "tcp::80"} {
+		"tcp:10.0.0.1:**", "tcp:fd00::1:80", "tcp:[10.0.0.1]:80", "tcp:[::ffff:10.0.0.1]:80", "tcp:[fe80::1%eth0]:80", "tcp:[fd00::1:80", "tcp::80"} {
 		if _, err := expandDestinations([]string{entry}, nil); err == nil {
 			t.Errorf("the entry %q is accepted", entry)
 		}
@@ -277,6 +277,9 @@ func TestServicesReachTheStatedDestinationsAlone(t *testing.T) {
 		}},
 		{"words", &[]string{"tcp:loopback:8001", "udp:public:8001"}, []string{
 			"tcp=127.0.0.3:8001 permitted", "tcp=[::1]:8001 permitted", "sendto=127.0.0.2:8001 refused", "tcp=127.0.0.2:8002 refused",
+		}},
+		{"every-port", &[]string{"udp:127.0.0.2:*"}, []string{
+			"udp=127.0.0.2:8001 permitted", "sendto=127.0.0.2:8002 permitted", "udp=127.0.0.3:8001 refused", "tcp=127.0.0.2:8001 refused",
 		}},
 		{"nothing", &[]string{}, []string{"tcp=127.0.0.2:8001 refused", "sendto=[::1]:8001 refused"}},
 		{"unstated", nil, []string{"tcp=127.0.0.3:8001 permitted", "tcp=[::1]:8002 permitted", "sendto=127.0.0.2:8001 permitted"}},

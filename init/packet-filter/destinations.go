@@ -8,11 +8,13 @@ import (
 	"syscall"
 )
 
-// A Destination permits TCP or UDP, by its IP protocol number, to a port of each address of a prefix.
+// A Destination permits TCP or UDP, by its IP protocol number, to a port of each address of a prefix, or to
+// every port with AnyPort, which leaves Port unset.
 type Destination struct {
 	Protocol uint8
 	Prefix   netip.Prefix
 	Port     uint16
+	AnyPort  bool
 }
 
 // DestinationFilter holds the maps and links of the programs that limit the addresses that a cgroup's processes
@@ -37,9 +39,14 @@ func destinationKey(cgroupID uint64, destination Destination) []byte {
 	if address.Is4() {
 		family = 4
 	}
+	port := destination.Port
+	if destination.AnyPort {
+		// The program looks the port 0 up after the call's own port.
+		port = 0
+	}
 	key := binary.NativeEndian.AppendUint32(nil, uint32(bitsAheadOfAddress+destination.Prefix.Bits()))
 	key = binary.NativeEndian.AppendUint64(key, cgroupID)
-	key = binary.NativeEndian.AppendUint32(key, uint32(destination.Protocol)|family<<8|uint32(destination.Port)<<16)
+	key = binary.NativeEndian.AppendUint32(key, uint32(destination.Protocol)|family<<8|uint32(port)<<16)
 	return append(append(key, address.AsSlice()...), make([]byte, destinationKeySize-len(key)-address.BitLen()/8)...)
 }
 
@@ -173,6 +180,10 @@ func (filter *DestinationFilter) program(family int) []byte {
 	program.emit(storeWordImmediate, r10, 0, -36, bitsAheadOfAddress+32)
 	program.label("lookup")
 	program.emit(storeWord, r10, r7, -24, 0)
+	program.lookupAt(filter.permitted, -36)
+	program.jumpTo("permit", jumpNotEqualImmediate, r0, 0, 0)
+	// An entry of every port holds 0 in the key's port, the half word after the protocol and family.
+	program.emit(storeHalfImmediate, r10, 0, -22, 0)
 	program.lookupAt(filter.permitted, -36)
 	program.jumpTo("permit", jumpNotEqualImmediate, r0, 0, 0)
 	program.emit(moveImmediate, r0, 0, 0, 0)

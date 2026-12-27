@@ -1351,6 +1351,8 @@ var socketKinds = []socketKind{
 	{"tcp6", syscall.AF_INET6, syscall.SOCK_STREAM, syscall.IPPROTO_TCP},
 	{"udp4", syscall.AF_INET, syscall.SOCK_DGRAM, syscall.IPPROTO_UDP},
 	{"udp6", syscall.AF_INET6, syscall.SOCK_DGRAM, syscall.IPPROTO_UDP},
+	// socket takes the Ethernet protocol of IPv4, 0x0800, in network byte order.
+	{"packet:ipv4", syscall.AF_PACKET, syscall.SOCK_DGRAM, 0x0008},
 	{name: "netlink:route", family: syscall.AF_NETLINK, protocol: 0},
 	{name: "netlink:usersock", family: syscall.AF_NETLINK, protocol: 2},
 	{name: "netlink:sock_diag", family: syscall.AF_NETLINK, protocol: 4},

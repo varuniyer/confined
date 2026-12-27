@@ -56,9 +56,9 @@ func outside(prefix netip.Prefix) []netip.Prefix {
 	return append(outside(netip.PrefixFrom(prefix.Addr(), prefix.Bits()+1)), outside(netip.PrefixFrom(upperAddress, prefix.Bits()+1))...)
 }
 
-// expandDestinations returns what the entries permit, with the word resolvers standing for the resolvers. An
-// entry is resolvers, or <protocol>:<addresses>:<port>, where the protocol is tcp or udp, and the addresses are
-// loopback, public, an IPv4 address or prefix, or an IPv6 address or prefix in brackets.
+// expandDestinations permits what each entry states: resolvers, or <protocol>:<addresses>:<port>, where the
+// protocol is tcp or udp, the addresses are loopback, public, an IPv4 address or prefix, or an IPv6 one in
+// brackets, and the port * stands for every port. The word resolvers stands for the resolvers.
 func expandDestinations(entries []string, nameservers []netip.Addr) ([]packetfilter.Destination, error) {
 	var destinations []packetfilter.Destination
 	for _, entry := range entries {
@@ -70,7 +70,7 @@ func expandDestinations(entries []string, nameservers []netip.Addr) ([]packetfil
 			}
 			continue
 		}
-		malformed := fmt.Errorf("the destination %q is other than resolvers, or tcp or udp, a colon, loopback, public, an IPv4 address or prefix, or an IPv6 one in brackets, a colon, and a port from 1 to 65535", entry)
+		malformed := fmt.Errorf("the destination %q is other than resolvers, or tcp or udp, a colon, loopback, public, an IPv4 address or prefix, or an IPv6 one in brackets, a colon, and a port from 1 to 65535 or *", entry)
 		name, rest, _ := strings.Cut(entry, ":")
 		protocol, known := map[string]uint8{"tcp": syscall.IPPROTO_TCP, "udp": syscall.IPPROTO_UDP}[name]
 		colon := strings.LastIndex(rest, ":")
@@ -78,9 +78,14 @@ func expandDestinations(entries []string, nameservers []netip.Addr) ([]packetfil
 			return nil, malformed
 		}
 		addresses := rest[:colon]
-		port, err := strconv.ParseUint(rest[colon+1:], 10, 16)
-		if err != nil || port == 0 {
-			return nil, malformed
+		var port uint64
+		text := rest[colon+1:]
+		anyPort := text == "*"
+		if !anyPort {
+			var err error
+			if port, err = strconv.ParseUint(text, 10, 16); err != nil || port == 0 {
+				return nil, malformed
+			}
 		}
 		var listed []netip.Prefix
 		switch addresses {
@@ -107,7 +112,7 @@ func expandDestinations(entries []string, nameservers []netip.Addr) ([]packetfil
 			listed = []netip.Prefix{prefix.Masked()}
 		}
 		for _, prefix := range listed {
-			destinations = append(destinations, packetfilter.Destination{Protocol: protocol, Prefix: prefix, Port: uint16(port)})
+			destinations = append(destinations, packetfilter.Destination{Protocol: protocol, Prefix: prefix, Port: uint16(port), AnyPort: anyPort})
 		}
 	}
 	return destinations, nil
@@ -156,7 +161,8 @@ func (settings configuration) destinationsRefusal(configuredService service) err
 			}
 		}
 	}
-	// Raw, packet, and ICMP sockets send past the programs, and each name of allowed_sockets is another family.
+	// Raw, packet, and ICMP sockets send past the programs. A list keeps out raw and ICMP sockets, and a packet
+	// socket takes CAP_NET_RAW, which the check above refuses.
 	if configuredService.AllowedSockets == nil {
 		return fmt.Errorf("destinations needs allowed_sockets, which keeps out the sockets that send past the programs")
 	}

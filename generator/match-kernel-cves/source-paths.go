@@ -99,7 +99,7 @@ var rows = []row{
 	accessRow("net/ipv6/netfilter/", new("NETFILTER"), access{sockets: netfilterSockets, capabilities: netAdmin}),
 	accessRow("net/sched/", new("NET_SCHED"), access{sockets: []string{"netlink:route"}, capabilities: netAdmin}),
 	accessRow("net/xfrm/", new("XFRM"), access{sockets: append([]string{"netlink:xfrm"}, ipSockets...), capabilities: netAdmin}),
-	accessRow("net/packet/", new("PACKET"), access{sockets: []string{"other"}, capabilities: []string{"CAP_NET_RAW"}}),
+	accessRow("net/packet/", new("PACKET"), access{sockets: []string{"packet:ipv4"}, capabilities: []string{"CAP_NET_RAW"}}),
 	accessRow("net/vmw_vsock/", new("VSOCKETS"), access{sockets: []string{"vsock"}}),
 	accessRow("crypto/af_alg.c", new("CRYPTO_USER_API"), access{sockets: []string{"alg"}}),
 	accessRow("crypto/algif_", new("CRYPTO_USER_API"), access{sockets: []string{"alg"}}),

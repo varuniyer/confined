@@ -5,12 +5,12 @@ A service's `destinations` list names the addresses and ports that its processes
 ```
 {"name": "mail", "command": ["/usr/bin/mail"], "user_number": 2000, "group_number": 2000, "memory_max": "256M",
   "allowed_sockets": ["unix", "tcp4", "tcp6", "udp4", "udp6"],
-  "destinations": ["resolvers", "tcp:public:443", "tcp:loopback:8080", "tcp:10.0.0.0/8:5432", "udp:[fd00::2]:123"]}
+  "destinations": ["resolvers", "tcp:public:443", "tcp:loopback:8080", "tcp:10.0.0.0/8:5432", "udp:[fd00::2]:123", "udp:public:*"]}
 ```
 
 ## The entries
 
-An entry is `resolvers`, or a protocol (`tcp` or `udp`), the addresses, and a port from 1 to 65535, joined by colons. The addresses are one of these:
+An entry is `resolvers`, or a protocol (`tcp` or `udp`), the addresses, and a port from 1 to 65535, joined by colons. The port `*` stands for every port. The addresses are one of these:
 
 - The entry may name an IPv4 address or prefix, such as `10.0.0.0/8`.
 - The entry may name an IPv6 address or prefix in brackets, such as `[fd00::/8]`.
@@ -29,7 +29,7 @@ The init refuses a configuration whose list it cannot enforce. A service with `d
 
 - The service needs a `user_number` and a `group_number`, because user 0 can move itself to another cgroup.
 - A list of `capabilities` may hold `CAP_IPC_LOCK`, `CAP_NET_BIND_SERVICE`, `CAP_SYS_NICE`, and `CAP_SYS_TIME` alone.
-- The service needs `allowed_sockets`, which keeps out the raw, packet, and ICMP sockets that send past the programs.
+- The service needs `allowed_sockets`, which keeps out the raw and ICMP sockets that send past the programs.
 - The init needs a configuration without a `drop_privileges` table.
 
 The init restarts the machine, and [the run mode](run.md) fails, when the kernel refuses the programs, as inside a user namespace or without `CAP_BPF`.

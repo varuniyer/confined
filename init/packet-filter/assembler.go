@@ -22,6 +22,7 @@ const (
 const (
 	loadByte, loadHalf, loadWord, loadDouble   = 0x71, 0x69, 0x61, 0x79
 	storeWordImmediate, storeWord, storeDouble = 0x62, 0x63, 0x7b
+	storeHalfImmediate                         = 0x6a
 	atomicAddDouble                            = 0xdb
 	move, moveImmediate, add, addImmediate     = 0xbf, 0xb7, 0x0f, 0x07
 	subtract, andImmediate, toBigEndian        = 0x1f, 0x57, 0xdc
