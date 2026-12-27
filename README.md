@@ -10,7 +10,7 @@ confined is an init program that confines the services it starts, and a generato
 
 ## Quickstart
 
-You need Go and a Linux machine with systemd, and `/etc/subuid` and `/etc/subgid` entries for your user, which `useradd` makes on Fedora.
+You need Go, a Linux machine with systemd, and `/etc/subuid` and `/etc/subgid` entries for your user, which `useradd` makes on Fedora. [A service's settings](docs/service-settings.md) states the Landlock version that the lists of the service below take.
 
 1. Build the init and its commands:
    ```

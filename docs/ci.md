@@ -26,7 +26,7 @@ When the current image's instance records no start, the execution runs the check
 
 ## What the check can reach
 
-The check runs the commit's tests and the modules that `go get -u` and `govulncheck@latest` fetch, as root with every capability. It can take every credential of its instance. That instance's role reads this repository and writes `runs/*/check/*` in the log bucket. The builder key's policy, which sealed-Go-Linux sets, denies `kms:Sign` to the check role, and sealed-Go-Linux grants writes to the `sealed-go-linux-builder-<ACCOUNT_ID>` bucket to its publisher. The build reads nothing that the check wrote. The boundary is therefore EC2's isolation of two instances and IAM.
+The check runs the commit's tests and the modules that `go get -u` and `govulncheck@latest` fetch as `nobody`, and then the init's tests as root with every capability. Its code can take every credential of its instance. That instance's role reads this repository and writes `runs/*/check/*` in the log bucket. The builder key's policy, which sealed-Go-Linux sets, denies `kms:Sign` to the check role, and sealed-Go-Linux grants writes to the `sealed-go-linux-builder-<ACCOUNT_ID>` bucket to its publisher. The build reads nothing that the check wrote. The boundary is therefore EC2's isolation of two instances and IAM.
 
 The boundary leaves these:
 
