@@ -1,6 +1,6 @@
 // The generate-configuration command prints the configuration in the file that its argument names, with the
 // settings of each service's "generate" table derived from the program's source in place of the table. It runs
-// go-system-calls, allowed-system-calls, and go-accesses from its own directory.
+// go-system-calls and allowed-system-calls from its own directory.
 package main
 
 import (
@@ -18,7 +18,7 @@ import (
 )
 
 // A generate table names the settings to derive and the program to derive them from: a main package's directory,
-// or for the system calls alone a list that go-system-calls printed. Both paths are relative to the configuration's.
+// or a list that go-system-calls printed. Both paths are relative to the configuration's.
 type generateTable struct {
 	Settings             []string `json:"settings"`
 	MainPackageDirectory *string  `json:"main_package_directory"`
@@ -95,24 +95,6 @@ func (g generator) allowedSystemCalls(table generateTable, programArguments []st
 	return entry["allowed_system_calls"], err
 }
 
-// capabilities derives the service's capabilities, which go-accesses states on its "confined.json" line.
-func (g generator) capabilities(table generateTable) (any, error) {
-	if table.MainPackageDirectory == nil {
-		return nil, fmt.Errorf("capabilities take a main_package_directory")
-	}
-	rules, err := g.run(filepath.Join(g.programDirectory, *table.MainPackageDirectory), "go-accesses", ".")
-	if err != nil {
-		return nil, err
-	}
-	_, line, found := strings.Cut(string(rules), "; confined.json: ")
-	if !found {
-		return nil, fmt.Errorf("go-accesses printed no confined.json line")
-	}
-	var settings map[string]json.RawMessage
-	err = json.Unmarshal([]byte(line), &settings)
-	return settings["capabilities"], err
-}
-
 // generate replaces the service's generate table with the settings that it names. A setting that the service
 // already states stops the run, so each setting comes from one place.
 func (g generator) generate(service map[string]json.RawMessage) error {
@@ -143,8 +125,6 @@ func (g generator) generate(service map[string]json.RawMessage) error {
 		switch setting {
 		case "allowed_system_calls":
 			value, err = g.allowedSystemCalls(table, command[1:])
-		case "capabilities":
-			value, err = g.capabilities(table)
 		default:
 			err = fmt.Errorf("the generator derives no setting named %s", setting)
 		}
