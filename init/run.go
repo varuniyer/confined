@@ -42,7 +42,10 @@ func run(configurationFile string) int {
 				return fmt.Errorf("%s: run takes services with wait and without restart and every_seconds", configuredService.Name)
 			}
 		}
-		return enableControllers(cgroupRoot, []string{"0"})
+		if err := enableControllers(cgroupRoot, []string{"0"}); err != nil {
+			return err
+		}
+		return attachDestinationFilter(loaded)
 	}()
 	if err != nil {
 		logLine("failed", err.Error())

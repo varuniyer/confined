@@ -44,9 +44,10 @@ func putAddress(attributes []byte, buffer []byte) {
 	binary.NativeEndian.PutUint64(attributes, uint64(uintptr(unsafe.Pointer(&buffer[0]))))
 }
 
-func newMap(mapLayout, keySize, valueSize, entryLimit int) (int, error) {
+// The flags are the map_flags member.
+func newMap(mapLayout, keySize, valueSize, entryLimit, flags int) (int, error) {
 	attributes := make([]byte, 20)
-	for index, word := range []int{mapLayout, keySize, valueSize, entryLimit} {
+	for index, word := range []int{mapLayout, keySize, valueSize, entryLimit, flags} {
 		binary.NativeEndian.PutUint32(attributes[4*index:], uint32(word))
 	}
 	return callBPF(createMap, attributes)
@@ -74,8 +75,9 @@ func remove(descriptor int, key []byte) error {
 }
 
 // load returns the descriptor of a program that the kernel's verifier accepted. The helpers that the
-// programs call accept any license, and a refusal carries the verifier's log.
-func load(programClass int, instructions []byte) (int, error) {
+// programs call accept any license, and a refusal carries the verifier's log. A program of a socket address takes
+// the attach type that it is loaded for.
+func load(programClass int, instructions []byte, expectedAttachType int) (int, error) {
 	license, log := []byte("MIT\x00"), []byte(nil)
 	for {
 		attributes := make([]byte, 72)
@@ -83,6 +85,7 @@ func load(programClass int, instructions []byte) (int, error) {
 		binary.NativeEndian.PutUint32(attributes[4:], uint32(len(instructions)/8))
 		putAddress(attributes[8:], instructions)
 		putAddress(attributes[16:], license)
+		binary.NativeEndian.PutUint32(attributes[68:], uint32(expectedAttachType))
 		if log != nil {
 			binary.NativeEndian.PutUint32(attributes[24:], 1)
 			binary.NativeEndian.PutUint32(attributes[28:], uint32(len(log)))

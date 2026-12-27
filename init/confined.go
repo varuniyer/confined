@@ -180,6 +180,7 @@ type service struct {
 	EverySeconds     *int            `json:"every_seconds"`
 	MemoryMax        *string         `json:"memory_max"`
 	OwnedDirectories []string        `json:"owned_directories"`
+	Destinations     *[]string       `json:"destinations"`
 	userAndGroup
 	Capabilities *[]string `json:"capabilities"`
 	confinement
@@ -335,14 +336,19 @@ func allowRestrictedAddresses(name, cgroup string, addresses []netip.Addr) error
 	if len(addresses) == 0 {
 		return nil
 	}
-	if err := os.MkdirAll(cgroup, 0o755); err != nil {
-		return err
-	}
-	id, err := cgroupID(cgroup)
+	id, err := makeCgroup(cgroup)
 	if err != nil {
 		return err
 	}
 	return attachedFilter.Allow(name, id, addresses)
+}
+
+// makeCgroup makes the cgroup where it is absent and returns its ID.
+func makeCgroup(cgroup string) (uint64, error) {
+	if err := os.MkdirAll(cgroup, 0o755); err != nil {
+		return 0, err
+	}
+	return cgroupID(cgroup)
 }
 
 // allowedAddresses returns the restricted addresses of the packet_filter table that list the service.
@@ -750,6 +756,9 @@ func (settings configuration) refusal() error {
 			return fmt.Errorf("%s: the arguments_file %q is other than an absolute path", configuredService.Name, *configuredService.ArgumentsFile)
 		}
 		if err := errors.Join(capabilitiesRefusal(configuredService.Capabilities), configuredService.defaultSettings.refusal()); err != nil {
+			return fmt.Errorf("%s: %w", configuredService.Name, err)
+		}
+		if err := settings.destinationsRefusal(configuredService); err != nil {
 			return fmt.Errorf("%s: %w", configuredService.Name, err)
 		}
 		if configuredService.ImageRoot != nil && (configuredService.disabled(protectedPathsDefault) || configuredService.disabled(privateDevicesDefault)) {
@@ -2071,6 +2080,9 @@ func supervise(configuredService service, started chan<- error) {
 			if err == nil {
 				err = allowRestrictedAddresses(configuredService.Name, cgroup, allowed)
 			}
+			if err == nil {
+				err = limitDestinations(configuredService, cgroup)
+			}
 			if err == nil && configuredService.PrivateNetworkNamespace == nil && !configuredService.disabled(metadataBlockDefault) {
 				_, err = blockMetadata(cgroup, allowed)
 			}
@@ -2267,6 +2279,10 @@ func main() {
 		}
 		attachedFilter = filter
 		go logDrops(filter, loaded.Services)
+	}
+	if err := attachDestinationFilter(loaded); err != nil {
+		logLine("failed", err.Error())
+		stop(syscall.LINUX_REBOOT_CMD_RESTART)
 	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)

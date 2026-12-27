@@ -96,7 +96,7 @@ func denyProgram(addresses []netip.Addr) []byte {
 // Deny attaches denyProgram of the addresses to the cgroup, in place of an earlier one. The cgroup holds the
 // program until it is removed.
 func Deny(cgroup string, addresses []netip.Addr) error {
-	loaded, err := load(cgroupSKBProgram, denyProgram(addresses))
+	loaded, err := load(cgroupSKBProgram, denyProgram(addresses), 0)
 	if err != nil {
 		return fmt.Errorf("loading the program: %w", err)
 	}

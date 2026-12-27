@@ -55,7 +55,7 @@ func newMaps() (maps, error) {
 		// An allowed key is a cgroup's ID, a restricted address, and four bytes of 0.
 		{&state.allowed, hashMap, 16, 4, 4096},
 	} {
-		descriptor, err := newMap(table.mapLayout, table.keySize, table.valueSize, table.entryLimit)
+		descriptor, err := newMap(table.mapLayout, table.keySize, table.valueSize, table.entryLimit, 0)
 		if err != nil {
 			return maps{}, fmt.Errorf("creating a map: %w", err)
 		}
@@ -73,7 +73,7 @@ func Attach(rules Rules, cgroup string, interfaces []int) (*Filter, error) {
 	}
 	filter := &Filter{state: state, allowedByName: map[string]uint64{}}
 	attach := func(programClass int, instructions []byte, attachPoint int, targets ...int) error {
-		loaded, err := load(programClass, instructions)
+		loaded, err := load(programClass, instructions, 0)
 		if err != nil {
 			return fmt.Errorf("loading the program of attach point %d: %w", attachPoint, err)
 		}

@@ -69,6 +69,8 @@ A proxy without destinations answers every request with 403, and so does every p
 
 ## The confinement
 
+A service also takes [`destinations`](destinations.md), which names the addresses and ports that it may connect and send to.
+
 Beside [the defaults](defaults.md), a service, a `limited_listen` table, and a `private_network_namespace` table with a `proxy_port` each take these eleven settings, and the `drop_privileges` table takes the first (see [An init that drops its privileges](privilege-drop.md)):
 
 - `allowed_system_calls` lists the numbers of the system calls that the process may make, on the machine's architecture, as a list of one number or more, each from 0 to 2147483647. [The defaults](defaults.md#the-system-call-filter) cover a process without the setting. The init adds `execve`, `write`, and `exit_group`, so a process whose command failed to execute reports the error and ends. Another call fails with "Operation not permitted", and a call of another architecture ends the process. Five rules hold in every filter of a list, for a call that the list names too. `clone` and `unshare` fail with "Operation not permitted" when their flags name a new namespace. `setns` fails the same way, and so does `ioctl` with `TIOCSTI` or `TIOCLINUX`, the two requests that put input into a terminal. `clone3` fails with "Function not implemented", which a C library takes as a kernel without the call, so it calls `clone`, whose flags the filter reads.

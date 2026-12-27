@@ -37,7 +37,7 @@ func connects(address string) bool {
 
 // skipWithoutBPF skips a test of a process that the kernel refuses to load programs for, as in a user namespace.
 func skipWithoutBPF(t *testing.T) {
-	descriptor, err := newMap(arrayMap, 4, 8, 1)
+	descriptor, err := newMap(arrayMap, 4, 8, 1, 0)
 	if errors.Is(err, syscall.EPERM) {
 		t.Skip("loading a program takes CAP_BPF in the first user namespace")
 	}
@@ -90,7 +90,7 @@ func testMaps(t *testing.T) maps {
 
 func loadedIngress(t *testing.T, rules Rules) int {
 	state := testMaps(t)
-	program, err := load(3, ingressProgram(rules, state))
+	program, err := load(3, ingressProgram(rules, state), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,12 +162,12 @@ func TestEgressPassesOfTheKernelsSegmentsOnlyThoseWithoutSYNAndPayload(t *testin
 		t.Fatal(err)
 	}
 	rules := Rules{RestrictedAddresses: []netip.Addr{netip.MustParseAddr("192.0.2.2")}}
-	program, err := load(3, egressProgram(rules, state, &cgroup.Ino))
+	program, err := load(3, egressProgram(rules, state, &cgroup.Ino), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer syscall.Close(program)
-	others, err := load(3, egressProgram(rules, state, nil))
+	others, err := load(3, egressProgram(rules, state, nil), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ func TestProgramsOfEmptyRulesPassTheVerifier(t *testing.T) {
 	state := testMaps(t)
 	for programClass, instructions := range map[int][][]byte{3: {ingressProgram(Rules{}, state), egressProgram(Rules{}, state, nil)}, 13: {countProgram(Rules{}, state)}} {
 		for _, program := range instructions {
-			descriptor, err := load(programClass, program)
+			descriptor, err := load(programClass, program, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -402,7 +402,7 @@ func TestDenyProgramDropsPacketsToTheAddressesApartFromDNS(t *testing.T) {
 	skipWithoutBPF(t)
 	denied := []netip.Addr{netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("fd00:ec2::254")}
 	// The test run of a cgroup program takes the frame's header off.
-	program, err := load(cgroupSKBProgram, denyProgram(denied))
+	program, err := load(cgroupSKBProgram, denyProgram(denied), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +456,7 @@ func TestDenyAttachesTwiceToOneCgroup(t *testing.T) {
 func TestDenyProgramsOfEachFamilyPassTheVerifier(t *testing.T) {
 	skipWithoutBPF(t)
 	for _, addresses := range [][]netip.Addr{nil, {netip.MustParseAddr("192.0.2.2")}, {netip.MustParseAddr("fd00:ec2::254")}} {
-		program, err := load(cgroupSKBProgram, denyProgram(addresses))
+		program, err := load(cgroupSKBProgram, denyProgram(addresses), 0)
 		if err != nil {
 			t.Errorf("the program of %v: %v", addresses, err)
 			continue

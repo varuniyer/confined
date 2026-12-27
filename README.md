@@ -41,6 +41,7 @@ You need Go and a Linux machine with systemd, and `/etc/subuid` and `/etc/subgid
 - [A service's settings](docs/service-settings.md) covers each setting of a service, its connection limiters, its private network namespace, and its confinement.
 - [The run mode](docs/run.md) covers running services once on a running machine and in an image's root.
 - [The packet filter](docs/packet-filter.md) covers the `packet_filter` table: the inbound port allowlist, the limits on a source, and the restricted addresses.
+- [Destinations](docs/destinations.md) covers the `destinations` setting: the addresses and ports that a service may connect and send to.
 - [A service's user and group](docs/service-user-and-group.md) covers the user and group numbers of a service and of each helper.
 - [An init that drops its privileges](docs/privilege-drop.md) covers the `drop_privileges` table and the subreaper.
 - [The generator](docs/generator.md) covers what the generator derives and its hand-written confinements.
