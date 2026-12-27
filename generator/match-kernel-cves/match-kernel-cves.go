@@ -418,7 +418,7 @@ func run(report io.Writer, kernelConfigurationPath, architecture, release, vulns
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(report, "The match is for kernel %s on %s, and it uses %s a kernel configuration.\n", release, architecture, map[bool]string{false: "without", true: "with"}[enabled != nil])
+	fmt.Fprintf(report, "The match for kernel %s on %s runs %s a kernel configuration.\n", release, architecture, map[bool]string{false: "without", true: "with"}[enabled != nil])
 	matchRecords(records, parsed, architecture, enabled, services, filesystems).print(report, services)
 	return nil
 }
