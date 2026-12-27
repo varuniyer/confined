@@ -70,22 +70,53 @@ type step struct {
 	defaultSettings
 }
 
+// systemCallList holds the numbers of the machine's architecture that allowed_system_calls lists, as numbers or names.
+type systemCallList []int
+
+func (list *systemCallList) UnmarshalJSON(content []byte) error {
+	var entries []jsontext.Value
+	if err := jsonv2.Unmarshal(content, &entries); err != nil {
+		return err
+	}
+	// An empty list stays a list, which refusal refuses.
+	numbers := make(systemCallList, len(entries))
+	for index, entry := range entries {
+		if entry.Kind() != '"' {
+			if err := jsonv2.Unmarshal(entry, &numbers[index]); err != nil {
+				return err
+			}
+			continue
+		}
+		var name string
+		if err := jsonv2.Unmarshal(entry, &name); err != nil {
+			return err
+		}
+		number, known := systemCallNumbersByName[name]
+		if !known {
+			return fmt.Errorf("unknown system call %q, which a number can state", name)
+		}
+		numbers[index] = number
+	}
+	*list = numbers
+	return nil
+}
+
 // The launch image applies a confinement to itself before it becomes the service. System calls are numbers of the
 // machine's architecture, and a port list permits TCP on those ports alone. A path list gives the process a root of
 // those paths and the command, under a Landlock domain.
 type confinement struct {
-	AllowedSystemCalls *[]int         `json:"allowed_system_calls"`
-	ConnectTCPPorts    *[]int         `json:"connect_tcp_ports"`
-	BindTCPPorts       *[]int         `json:"bind_tcp_ports"`
-	ConnectUDPPorts    *[]int         `json:"connect_udp_ports"`
-	BindUDPPorts       *[]int         `json:"bind_udp_ports"`
-	ReadPaths          *[]string      `json:"read_paths"`
-	WritePaths         *[]string      `json:"write_paths"`
-	ExecutePaths       *[]string      `json:"execute_paths"`
-	AllowedSockets     *[]string      `json:"allowed_sockets"`
-	ConnectUnixPaths   *[]string      `json:"connect_unix_paths"`
-	AllowedIoctls      *[]uint32      `json:"allowed_ioctls"`
-	AllowedArguments   *argumentRules `json:"allowed_arguments"`
+	AllowedSystemCalls *systemCallList `json:"allowed_system_calls"`
+	ConnectTCPPorts    *[]int          `json:"connect_tcp_ports"`
+	BindTCPPorts       *[]int          `json:"bind_tcp_ports"`
+	ConnectUDPPorts    *[]int          `json:"connect_udp_ports"`
+	BindUDPPorts       *[]int          `json:"bind_udp_ports"`
+	ReadPaths          *[]string       `json:"read_paths"`
+	WritePaths         *[]string       `json:"write_paths"`
+	ExecutePaths       *[]string       `json:"execute_paths"`
+	AllowedSockets     *[]string       `json:"allowed_sockets"`
+	ConnectUnixPaths   *[]string       `json:"connect_unix_paths"`
+	AllowedIoctls      *[]uint32       `json:"allowed_ioctls"`
+	AllowedArguments   *argumentRules  `json:"allowed_arguments"`
 }
 
 // listsPaths reports whether the settings name a path list, which gives the process a root of its own.
@@ -1765,7 +1796,7 @@ func launch(settings launchSettings, command []string) error {
 	// A list of ports to bind without a socket for its notifications refuses each listen.
 	refuseListen := refusesListen(settings.confinement) || notifiesListens(settings.confinement) && settings.NotificationDescriptor == nil
 	if installsFilter(settings.confinement, byDefault) || refuseListen || refuseExecutableMappings {
-		filter := systemCallFilter(settings.AllowedSystemCalls, settings.AllowedSockets, settings.AllowedArguments, callNumbers, capabilityBits, byDefault, refuseListen, refuseExecutableMappings)
+		filter := systemCallFilter((*[]int)(settings.AllowedSystemCalls), settings.AllowedSockets, settings.AllowedArguments, callNumbers, capabilityBits, byDefault, refuseListen, refuseExecutableMappings)
 		if err := installFilter(filter); err != nil {
 			return err
 		}

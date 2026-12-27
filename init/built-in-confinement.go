@@ -11,21 +11,21 @@ import (
 // helperSettings is what a table states for its helper.
 type helperSettings struct {
 	userAndGroup
-	AllowedSystemCalls *[]int `json:"allowed_system_calls"`
+	AllowedSystemCalls *systemCallList `json:"allowed_system_calls"`
 }
 
 func (table helperSettings) statedSettings() launchSettings {
 	return launchSettings{userAndGroup: table.userAndGroup, confinement: confinement{AllowedSystemCalls: table.AllowedSystemCalls}}
 }
 
-func emptyLists(systemCalls *[]int) confinement {
+func emptyLists(systemCalls *systemCallList) confinement {
 	return confinement{AllowedSystemCalls: systemCalls, ConnectTCPPorts: &[]int{}, BindTCPPorts: &[]int{}, ConnectUDPPorts: &[]int{},
 		BindUDPPorts: &[]int{}, AllowedSockets: &[]string{}, AllowedIoctls: &[]uint32{}, ConnectUnixPaths: &[]string{}}
 }
 
 // limiterConfinement reads the argument that the limiter's command takes, a Unix socket's path or an IPv4 address
 // and port, so the lists permit exactly the target that the limiter connects to.
-func limiterConfinement(systemCalls *[]int, serviceTarget string) confinement {
+func limiterConfinement(systemCalls *systemCallList, serviceTarget string) confinement {
 	lists := emptyLists(systemCalls)
 	lists.ReadPaths, lists.WritePaths, lists.ExecutePaths = &[]string{}, &[]string{}, &[]string{}
 	if address, err := netip.ParseAddrPort(serviceTarget); err == nil {
@@ -37,7 +37,7 @@ func limiterConfinement(systemCalls *[]int, serviceTarget string) confinement {
 }
 
 // Port 0 of BindUDPPorts lets the proxy connect a UDP socket.
-func proxyConfinement(systemCalls *[]int, destinations []string) confinement {
+func proxyConfinement(systemCalls *systemCallList, destinations []string) confinement {
 	lists := emptyLists(systemCalls)
 	lists.ReadPaths, lists.WritePaths, lists.ExecutePaths = &[]string{"/etc"}, &[]string{}, &[]string{}
 	ports := []int{53}

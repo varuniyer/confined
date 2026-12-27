@@ -108,6 +108,17 @@ func TestOutputNeverCallsUnclassifiedRecordsSafe(t *testing.T) {
 	}
 }
 
+func TestServicesAllowCallsByNameAndByNumber(t *testing.T) {
+	services, _, err := readConfiguration([]byte(`{"services": [{"name": "a", "allowed_system_calls": ["bpf", 241]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 241 is perf_event_open on arm64.
+	if got := services[0].allowedCalls("arm64", []string{"bpf", "perf_event_open", "keyctl"}); !slices.Equal(got, []string{"bpf", "perf_event_open"}) {
+		t.Errorf("the service allows %q", got)
+	}
+}
+
 // Every name of the table's rows stands for something, so that a misspelled one is caught.
 func TestTableNames(t *testing.T) {
 	prefixes := map[string]bool{}

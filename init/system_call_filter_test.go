@@ -274,6 +274,13 @@ func generatorNumbers(t *testing.T, architecture string) map[string]int {
 	return numbers
 }
 
+// The generator writes the init's table of the built architecture from the numbers of its own.
+func TestNamedSystemCallsMatchTheGeneratorsTable(t *testing.T) {
+	if numbers := generatorNumbers(t, runtime.GOARCH); !maps.Equal(systemCallNumbersByName, numbers) {
+		t.Errorf("system-call-numbers_%s.go holds %d names, and the generator's table holds %d or other numbers", runtime.GOARCH, len(systemCallNumbersByName), len(numbers))
+	}
+}
+
 // The generator's table holds the number that each architecture gives a name.
 func TestRefusedCallNumbersMatchTheGeneratorsTable(t *testing.T) {
 	for architecture := range systemCallNumbers {

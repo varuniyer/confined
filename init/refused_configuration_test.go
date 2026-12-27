@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -178,6 +179,30 @@ func TestLoadRefusesWhatWouldLiftAConfinement(t *testing.T) {
 		err := load(file)
 		if reason == "" && err != nil || reason != "" && (err == nil || !strings.Contains(err.Error(), reason)) {
 			t.Errorf("the init answered %s with %v", text, err)
+		}
+	}
+}
+
+func TestLoadTakesSystemCallsByName(t *testing.T) {
+	t.Cleanup(func() { loaded = configuration{} })
+	for list, reason := range map[string]string{
+		`["openat", "ppoll", 1]`: "",
+		`["openat", "opennat"]`:  `unknown system call "opennat"`,
+		`["SYS_openat"]`:         `unknown system call "SYS_openat"`,
+		`["openat", 1.5]`:        "1.5",
+	} {
+		file := t.TempDir() + "/confined.json"
+		if err := os.WriteFile(file, []byte(`{"services": [{"name": "a", "command": ["/bin/true"], "allowed_system_calls": `+list+`}]}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		loaded = configuration{}
+		err := load(file)
+		if reason == "" && err != nil || reason != "" && (err == nil || !strings.Contains(err.Error(), reason)) {
+			t.Errorf("the init answered %s with %v", list, err)
+		}
+		expected := systemCallList{systemCallNumbersByName["openat"], systemCallNumbersByName["ppoll"], 1}
+		if reason == "" && err == nil && !slices.Equal(*loaded.Services[0].AllowedSystemCalls, expected) {
+			t.Errorf("the init read %s as %v", list, *loaded.Services[0].AllowedSystemCalls)
 		}
 	}
 }

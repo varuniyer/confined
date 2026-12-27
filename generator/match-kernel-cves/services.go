@@ -34,7 +34,7 @@ type service struct {
 	Generate       *struct {
 		Settings []string `json:"settings"`
 	} `json:"generate"`
-	AllowedSystemCalls *list[int]   `json:"allowed_system_calls"`
+	AllowedSystemCalls *list[any]   `json:"allowed_system_calls"`
 	AllowedSockets     list[string] `json:"allowed_sockets"`
 	AllowedIoctls      list[uint32] `json:"allowed_ioctls"`
 	Capabilities       list[string] `json:"capabilities"`
@@ -109,7 +109,8 @@ func (s service) allowedCalls(architecture string, names []string) []string {
 		switch {
 		case !known:
 		case s.AllowedSystemCalls != nil && !s.AllowedSystemCalls.any && !s.OutsideDomains:
-			if s.AllowedSystemCalls.holds(int(number)) {
+			// An entry is a name or a number, which decodes as a float64.
+			if s.AllowedSystemCalls.holds(name) || s.AllowedSystemCalls.holds(float64(number)) {
 				allowed = append(allowed, name)
 			}
 		// A service with no list and no "any" is refused every call by the init.
