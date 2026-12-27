@@ -55,7 +55,8 @@ type switchRootStep struct {
 	NewInit string `json:"new_init"`
 }
 
-// A step sets exactly one of its actions. The capabilities are those of a run_command.
+// A step sets exactly one of its actions. The capabilities and the confinement are those of a run_command. The
+// init leaves the destinations of each step unlimited, so refusal rejects Destinations.
 type step struct {
 	Mount          *mountStep      `json:"mount"`
 	Partition      *partitionStep  `json:"partition"`
@@ -64,6 +65,8 @@ type step struct {
 	SwitchRoot     *switchRootStep `json:"switch_root"`
 	TimeoutSeconds *int            `json:"timeout_seconds"`
 	Capabilities   *[]string       `json:"capabilities"`
+	Destinations   *[]string       `json:"destinations"`
+	confinement
 	defaultSettings
 }
 
@@ -123,15 +126,16 @@ func listedCapabilities(capabilities *[]string) (capabilityBits uint64) {
 }
 
 // setsNoNewPrivileges reports whether the launch image sets no-new-privileges on a process with these
-// settings. An exec of a process without any of them still enters the SELinux domain that its policy names,
-// which holds for a step and an outside_domains service, whatever capabilities they list.
+// settings. An exec without it enters the policy's SELinux domain. A step without lists or with CAP_SYS_ADMIN
+// goes without it, because the kernel takes filters and Landlock domains from CAP_SYS_ADMIN without it.
 func setsNoNewPrivileges(identity userAndGroup, capabilities *[]string, appliedConfinement confinement, joinsPrivateNetworkNamespace, outsideDomains bool) bool {
-	return identity.UserNumber != nil || capabilities != nil && !outsideDomains || appliedConfinement != (confinement{}) || joinsPrivateNetworkNamespace
+	return identity.UserNumber != nil || capabilities != nil && !outsideDomains || joinsPrivateNetworkNamespace ||
+		appliedConfinement != (confinement{}) && !(outsideDomains && listedCapabilities(capabilities)&sysAdmin != 0)
 }
 
-// launchSettings is what the init passes to its launch image: the cgroup to enter, the user and group numbers and
-// capabilities to take, the confinement to apply, and the number of the descriptor that holds the network namespace to join. The
-// init sets OpensCommandAlone for the subreaper, whose one file is its command.
+// launchSettings is what the init passes to its launch image: the cgroup, user, capabilities, confinement, and
+// namespaces of the process. OutsideDomains leaves out the signal and abstract socket scopes of its Landlock domain,
+// for a service that states it and for every step. OpensCommandAlone marks the subreaper, whose one file is its command.
 type launchSettings struct {
 	Cgroup *string `json:"cgroup"`
 	userAndGroup
@@ -658,8 +662,12 @@ func (settings configuration) refusal() error {
 		if configuredStep.TimeoutSeconds != nil && *configuredStep.TimeoutSeconds < 1 {
 			return fmt.Errorf("step %d: timeout_seconds is 1 or more", index)
 		}
-		if len(configuredStep.RunCommand) == 0 && (configuredStep.Capabilities != nil || configuredStep.Devices != nil || configuredStep.DisabledDefaults != nil) {
-			return fmt.Errorf("step %d: capabilities, devices, and disabled_defaults stand with a run_command", index)
+		if len(configuredStep.RunCommand) == 0 && (configuredStep.Capabilities != nil || configuredStep.Devices != nil || configuredStep.DisabledDefaults != nil ||
+			configuredStep.confinement != (confinement{})) {
+			return fmt.Errorf("step %d: capabilities, devices, disabled_defaults, and the lists of a confinement stand with a run_command", index)
+		}
+		if configuredStep.Destinations != nil {
+			return fmt.Errorf("step %d: the init leaves the destinations of each step unlimited, so a step states no destinations", index)
 		}
 		if err := errors.Join(capabilitiesRefusal(configuredStep.Capabilities), configuredStep.defaultSettings.refusal()); err != nil {
 			return fmt.Errorf("step %d: %w", index, err)
@@ -709,6 +717,9 @@ func (settings configuration) refusal() error {
 	var confinements []namedConfinement
 	if settings.DropPrivileges != nil {
 		confinements = append(confinements, namedConfinement{"drop_privileges", settings.DropPrivileges.confinement})
+	}
+	for index, configuredStep := range settings.Steps {
+		confinements = append(confinements, namedConfinement{"step " + strconv.Itoa(index), configuredStep.confinement})
 	}
 	for _, configuredService := range settings.Services {
 		confinements = append(confinements, namedConfinement{configuredService.Name, configuredService.confinement})
@@ -1214,9 +1225,13 @@ func perform(index int, configuredStep step) error {
 				cgroup = &path
 			}
 		}
-		// A step stays outside every Landlock domain.
-		command, files := throughLaunch(resolvedCommand(configuredStep.RunCommand), nil, launchSettings{Capabilities: configuredStep.Capabilities, OutsideDomains: true, defaultSettings: configuredStep.defaultSettings}, nil, cgroup)
+		// A step stays outside the signal and abstract socket scopes, so it takes its lists as outside_domains.
+		command, files := throughLaunch(resolvedCommand(configuredStep.RunCommand), nil, launchSettings{Capabilities: configuredStep.Capabilities, confinement: configuredStep.confinement, OutsideDomains: true, defaultSettings: configuredStep.defaultSettings}, nil, cgroup)
 		pid, done, report, err := start(configuredStep.RunCommand[0], command, nil, files, nil, nil, false, false, 0)
+		// The child holds its own copy of the socket for call notifications, the one file that a step gets.
+		for _, file := range files {
+			file.Close()
+		}
 		if err != nil {
 			return err
 		}
@@ -1520,8 +1535,8 @@ func launch(settings launchSettings, command []string) error {
 	handledPortAccesses := uint64(0)
 	rules := [][2]uint64{}
 	if settings.AllowedSockets == nil && (settings.ConnectTCPPorts != nil || settings.BindTCPPorts != nil) {
-		// Landlock's port rules pass every MPTCP socket, so a port list without
-		// allowed_sockets holds only where MPTCP is off or absent. The kernel lacks MPTCP where /proc/sys/net holds its ipv4 directory and no mptcp directory.
+		// Landlock's port rules pass every MPTCP socket, so a port list holds only where MPTCP is off or
+		// absent. An allowed_sockets list keeps out MPTCP sockets itself. The kernel lacks MPTCP where /proc/sys/net holds its ipv4 directory and no mptcp directory.
 		enabled, err := os.ReadFile("/proc/sys/net/mptcp/enabled")
 		_, errMPTCP := os.Stat("/proc/sys/net/mptcp")
 		_, errIPv4 := os.Stat("/proc/sys/net/ipv4")
@@ -1616,34 +1631,42 @@ func launch(settings launchSettings, command []string) error {
 	// Without no-new-privileges, Landlock and seccomp take CAP_SYS_ADMIN, so the capabilities then go after them.
 	// PR_SET_NO_NEW_PRIVS lets a thread without it restrict itself.
 	noNewPrivileges := !privileged || setsNoNewPrivileges(settings.userAndGroup, settings.Capabilities, settings.confinement, settings.NetworkNamespaceDescriptor != nil, settings.OutsideDomains)
-	if noNewPrivileges {
+	// With CAP_SYS_ADMIN they go ahead all the same, so an allowed_system_calls list need not name the calls that take them.
+	takesCapabilitiesFirst := noNewPrivileges || capabilityBits&sysAdmin != 0
+	if takesCapabilitiesFirst {
 		if err := takeCapabilities(); err != nil {
 			return err
 		}
+	}
+	if noNewPrivileges {
 		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 {
 			return errno
 		}
 	}
-	// A service outside every domain has no port or path list to apply.
+	// The ruleset's three words are the handled filesystem accesses, the handled network accesses, and
+	// the scopes. Scope 1 is LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET and scope 2 is LANDLOCK_SCOPE_SIGNAL, so
+	// the process connects to abstract sockets and sends signals inside its own domain alone. An
+	// outside_domains service and a step go without the scopes, and a step's lists still hold.
+	handled := [3]uint64{1: handledPortAccesses}
 	if !settings.OutsideDomains {
-		// The ruleset's three words are the handled filesystem accesses, the handled network accesses, and
-		// the scopes. Scope 1 is LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET and scope 2 is LANDLOCK_SCOPE_SIGNAL, so
-		// the process connects to abstract sockets and sends signals inside its own domain alone.
-		handled := [3]uint64{1: handledPortAccesses, 2: 1 | 2}
-		restrictsFiles := settings.OpensCommandAlone || settings.listsPaths()
-		if restrictsFiles {
-			// The 16 filesystem accesses of Landlock's version 6 are the bits from LANDLOCK_ACCESS_FS_EXECUTE on.
-			handled[0] = 1<<16 - 1
-		}
-		version, errno := landlockVersion()
-		if errno != 0 {
-			return fmt.Errorf("the version of Landlock: %w", errno)
-		}
-		socketAccess, err := socketPathAccess(settings.ConnectUnixPaths, restrictsFiles, int(version))
-		if err != nil {
-			return err
-		}
-		handled[0] |= socketAccess
+		handled[2] = 1 | 2
+	}
+	restrictsFiles := settings.OpensCommandAlone || settings.listsPaths()
+	if restrictsFiles {
+		// The 16 filesystem accesses of Landlock's version 6 are the bits from LANDLOCK_ACCESS_FS_EXECUTE on.
+		handled[0] = 1<<16 - 1
+	}
+	version, errno := landlockVersion()
+	if errno != 0 {
+		return fmt.Errorf("the version of Landlock: %w", errno)
+	}
+	socketAccess, err := socketPathAccess(settings.ConnectUnixPaths, restrictsFiles, int(version))
+	if err != nil {
+		return err
+	}
+	handled[0] |= socketAccess
+	// The kernel refuses a ruleset that handles nothing.
+	if handled != ([3]uint64{}) {
 		// The three calls are landlock_create_ruleset, landlock_add_rule with LANDLOCK_RULE_NET_PORT, and
 		// landlock_restrict_self, whose numbers every architecture shares.
 		ruleset, _, errno := syscall.Syscall(444, uintptr(unsafe.Pointer(&handled)), unsafe.Sizeof(handled), 0)
@@ -1740,7 +1763,7 @@ func launch(settings launchSettings, command []string) error {
 			return err
 		}
 	}
-	if !noNewPrivileges {
+	if !takesCapabilitiesFirst {
 		if err := takeCapabilities(); err != nil {
 			return err
 		}
