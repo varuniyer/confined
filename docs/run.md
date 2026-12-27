@@ -9,7 +9,8 @@ The configuration holds `services` alone, without `steps`, `drop_privileges`, an
 A service with an `image_root` table takes as its root a directory that holds the unpacked tree of a container image, in a PID namespace of its own, where its command is PID 1:
 
 ```
-{"name": "build", "command": ["make"], "wait": true,
+{"name": "build", "command": ["make"], "wait": true, "memory_max": "max", "allowed_system_calls": "any",
+  "read_paths": ["/"], "write_paths": ["/"], "execute_paths": ["/"], "disabled_defaults": ["executable_mapping_block"],
   "image_root": {"directory": "/srv/build/rootfs", "working_directory": "/source",
     "binds": [{"source": "/etc/resolv.conf", "target": "/etc/resolv.conf"},
               {"source": "/srv/build/output", "target": "/output", "writable": true}]}}

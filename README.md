@@ -19,7 +19,8 @@ You need Go and a Linux machine with systemd, and `/etc/subuid` and `/etc/subgid
 2. Write a configuration with one service that runs as a user of its own (see [A service's settings](docs/service-settings.md)):
    ```
    cat > build/confined.json <<'EOF'
-   {"services": [{"name": "hello", "command": ["/usr/bin/id"], "user_number": 1001, "group_number": 1001, "wait": true}]}
+   {"services": [{"name": "hello", "command": ["/usr/bin/id"], "user_number": 1001, "group_number": 1001, "wait": true, "memory_max": "64M",
+     "allowed_system_calls": "any", "read_paths": ["/etc"], "execute_paths": ["/usr"], "disabled_defaults": ["executable_mapping_block"]}]}
    EOF
    ```
 3. Run the service once with the init's run mode (see [The run mode](docs/run.md)), as your own user. `systemd-run` delegates a cgroup to the run, and `unshare` makes the user namespace in which the init is user 0. The init logs the line that `id` prints under the service's user and group numbers:
