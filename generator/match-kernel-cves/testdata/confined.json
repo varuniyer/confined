@@ -1,0 +1,8 @@
+{
+  "steps": [{"mount": {"source": "/dev/mapper/var", "target": "/var", "filesystem": "ext4"}}],
+  "services": [
+    {"name": "narrow", "allowed_system_calls": [198, 64], "allowed_sockets": ["unix"], "read_paths": ["/etc"]},
+    {"name": "admin", "allowed_system_calls": "any", "allowed_sockets": "any", "capabilities": ["CAP_NET_ADMIN", "CAP_BPF"], "write_paths": ["/var/lib/admin"]},
+    {"name": "clock", "allowed_system_calls": "any", "devices": ["/dev/ptp0"], "allowed_ioctls": [1]}
+  ]
+}

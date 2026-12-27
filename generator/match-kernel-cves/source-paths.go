@@ -137,3 +137,9 @@ var rows = []row{
 	builtRow("fs/nfs/", new("NFS_FS")), builtRow("fs/ceph/", new("CEPH_FS")), builtRow("fs/btrfs/", new("BTRFS_FS")),
 	builtRow("fs/xfs/", new("XFS_FS")), builtRow("fs/ocfs2/", new("OCFS2_FS")), builtRow("fs/ntfs3/", new("NTFS3_FS")), builtRow("rust/", new("RUST")),
 }
+
+// The configuration symbol of each directory below arch/ whose code an arm64 or amd64 kernel lacks.
+var architectureOptions = map[string]string{
+	"arm64": "ARM64", "x86": "X86", "arm": "ARM", "s390": "S390", "powerpc": "PPC", "riscv": "RISCV",
+	"loongarch": "LOONGARCH", "mips": "MIPS", "parisc": "PARISC", "sparc": "SPARC", "alpha": "ALPHA",
+}

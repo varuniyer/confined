@@ -65,6 +65,8 @@ The init refuses a configuration with a `generate` table, so it takes the printe
 
 A process takes its SELinux domain from the label of the file it runs. The command therefore warns where two services run one file and are confined differently, and each of them then needs a file of its own.
 
+`match-kernel-cves` checks the printed configuration against the kernel's published CVEs (see [Kernel CVEs](kernel-cves.md)).
+
 ## Tested filters
 
 Under filters that these commands derived, programs of other projects ran in the init on EC2 (m9g.medium, Fedora 45, kernel 7.3.9, arm64, 2026-12-21). wireguard-go 0.0.20250522, with 111 system calls, completed a handshake with a kernel WireGuard interface and carried traffic. hacdias's webdav v6.0.0, with 95, served PUT, GET, and PROPFIND.

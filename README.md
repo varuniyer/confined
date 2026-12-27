@@ -6,7 +6,7 @@ The ring represents the confinement that confined sets on a service and the kern
 
 <sub>[Renée French](https://reneefrench.blogspot.com/) designed the Go gopher, and [Takuya Ueda](https://github.com/golang-samples/gopher-vector) vectorized it ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). I added the ring.</sub>
 
-confined is an init program that confines the services it starts, and a generator that derives each service's confinement. The d stands for daemon.
+confined is an init program that confines the services it starts, and a generator that derives the system call filters of Go programs. The d stands for daemon.
 
 ## Quickstart
 
@@ -45,7 +45,8 @@ You need Go and a Linux machine with systemd, and `/etc/subuid` and `/etc/subgid
 - [Destinations](docs/destinations.md) covers the `destinations` setting: the addresses and ports that a service may connect and send to.
 - [A service's user and group](docs/service-user-and-group.md) covers the user and group numbers of a service and of each helper.
 - [An init that drops its privileges](docs/privilege-drop.md) covers the `drop_privileges` table and the subreaper.
-- [The generator](docs/generator.md) covers what the generator derives.
+- [The generator](docs/generator.md) covers deriving a Go program's system calls and their arguments.
+- [Kernel CVEs](docs/kernel-cves.md) covers matching a configuration against the kernel's published CVEs, and what a match means.
 - [Builds](docs/builds.md) covers the Go release, the modules, the checks, and the committed system call lists.
 - [CI on CodeCommit](docs/ci.md) covers the stack that checks each push and builds the next CI image from it.
 - [Repository layout](docs/layout.md) names what each directory holds.

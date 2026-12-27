@@ -4,4 +4,4 @@
 - `docs/` holds the documentation pages that `README.md` indexes and the logo that it shows, `logo.svg`.
 - `check/` holds the program that `go run ./check` runs from the root, which performs every check of the repository (see [Builds](builds.md)). The root's `go.mod` makes `check/` part of the root module.
 - `ci/` holds `ci`, the program of [CI on CodeCommit](ci.md), its image's configuration and kernel options, the keys of kernel.org's signers, and the CloudFormation stack. `ci` is part of the root module.
-- `generator/` holds the generator (see [The generator](generator.md)). It is a Go module of its own, because it reads programs through `golang.org/x/tools`.
+- `generator/` holds the generator (see [The generator](generator.md)) and `match-kernel-cves` (see [Kernel CVEs](kernel-cves.md)). It is a Go module of its own, because it reads programs through `golang.org/x/tools`.

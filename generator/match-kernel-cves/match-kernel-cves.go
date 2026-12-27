@@ -1,10 +1,15 @@
-// The match-kernel-cves command lists the CVEs of the Linux kernel that affect a release. It reads only local files,
-// with the CVEs from a clone of the kernel's security vulns repository.
+// The match-kernel-cves command lists, for each service of a confined.json, the CVEs of the Linux kernel that
+// affect a release and lie in source files whose code the service's settings let it reach. It reads only local
+// files, with the CVEs from a clone of the kernel's security vulns repository. docs/kernel-cves.md states what a match means.
 package main
 
 import (
+	"bufio"
 	"encoding/json"
+	"flag"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -172,24 +177,266 @@ func readRecords(directory string) ([]record, error) {
 	return records, nil
 }
 
+// kernelConfiguration returns the symbols that a .config turns on. It takes only a whole configuration, because
+// a symbol absent from a fragment would drop code that the kernel holds.
+func kernelConfiguration(path string) (map[string]bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	enabled, whole := map[string]bool{}, false
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := scanner.Text()
+		whole = whole || strings.HasPrefix(line, "# Linux/") && strings.HasSuffix(line, "Kernel Configuration")
+		if symbol, value, set := strings.Cut(line, "="); set && (value == "y" || value == "m") {
+			enabled[strings.TrimPrefix(symbol, "CONFIG_")] = true
+		}
+	}
+	if scanner.Err() == nil && !whole {
+		return nil, fmt.Errorf("%s is no whole .config, which holds a \"Kernel Configuration\" heading", path)
+	}
+	return enabled, scanner.Err()
+}
+
+// sourceRow returns the row with the longest prefix of the path, where "fs/*" covers the files directly in fs/.
+func sourceRow(path string) (found row, ok bool) {
+	for _, candidate := range rows {
+		directory, direct := strings.CutSuffix(candidate.prefix, "*")
+		rest, matches := strings.CutPrefix(path, directory)
+		if matches && (!direct || !strings.Contains(rest, "/")) && len(candidate.prefix) > len(found.prefix) {
+			found, ok = candidate, true
+		}
+	}
+	return found, ok
+}
+
+// A verdict is where one record lands. Each record takes the first that one of its files earns.
+type verdict int
+
+const (
+	everyProcess verdict = iota
+	someService
+	unclassified
+	blockedByInit
+	noService
+	notBuilt
+	verdicts
+)
+
+var verdictNames = [verdicts]string{"run for every service, which no setting removes", "reached by a service's settings",
+	"unclassified, so not judged", "kept from every service by a setting of the init", "reached by no service", "not built"}
+
+// A match holds in findings, for each service, the records of each row under the settings that remove its reach,
+// and in areas the count of unclassified records by the first two parts of a file's path.
+type match struct {
+	findings           map[string]map[string][]string
+	everyProcess       map[string][]string
+	blocked            map[string][]string
+	areas              map[string]int
+	counts             [verdicts]int
+	records, affecting int
+	withoutMainlineFix map[string]bool
+	titles             map[string]string
+}
+
+func matchRecords(records []record, release version, architecture string, enabled map[string]bool, services []service, filesystems map[string]string) match {
+	found := match{findings: map[string]map[string][]string{}, everyProcess: map[string][]string{}, blocked: map[string][]string{},
+		areas: map[string]int{}, records: len(records), withoutMainlineFix: map[string]bool{}, titles: map[string]string{}}
+	for _, candidate := range records {
+		affected, withoutMainlineFix := candidate.affects(release)
+		if !affected {
+			continue
+		}
+		found.affecting++
+		identifier := candidate.identifier
+		found.withoutMainlineFix[identifier] = withoutMainlineFix
+		result := notBuilt
+		var coreAreas, blockers []string
+		reached := map[string][]string{}
+		unclassifiedAreas := map[string]bool{}
+		files := candidate.sourceFiles()
+		// The names that stand for a record without a program file and for an unreadable path match no row, so
+		// such a record lands in unclassified.
+		if len(files) == 0 {
+			files = []string{"no program file"}
+		}
+		for _, file := range files {
+			parts := strings.SplitN(file, "/", 3)
+			if parts[0] == "arch" && len(parts) > 2 && parts[1] != map[string]string{"arm64": "arm64", "amd64": "x86"}[architecture] && architectureOptions[parts[1]] != "" {
+				continue
+			}
+			source, classified := sourceRow(file)
+			if classified && enabled != nil && source.buildOption != nil && !enabled[*source.buildOption] {
+				continue
+			}
+			switch {
+			case !classified || !source.everyProcess && source.blocked == nil && source.access == nil:
+				unclassifiedAreas[strings.Join(parts[:min(2, len(parts))], "/")] = true
+				result = min(result, unclassified)
+			case source.everyProcess:
+				coreAreas = append(coreAreas, source.prefix)
+				result = everyProcess
+			case source.blocked != nil:
+				blockers = append(blockers, *source.blocked)
+				result = min(result, blockedByInit)
+			default:
+				result = min(result, noService)
+				for _, configured := range services {
+					if removals, ok := configured.reach(*source.access, architecture, filesystems); ok {
+						key := source.prefix + ": " + strings.Join(removals, ", or ")
+						reached[configured.Name] = append(reached[configured.Name], key)
+						result = min(result, someService)
+					}
+				}
+			}
+		}
+		found.counts[result]++
+		switch result {
+		case everyProcess:
+			for _, area := range slices.Compact(coreAreas) {
+				found.everyProcess[area] = append(found.everyProcess[area], identifier)
+			}
+		case someService:
+			for name, keys := range reached {
+				if found.findings[name] == nil {
+					found.findings[name] = map[string][]string{}
+				}
+				slices.Sort(keys)
+				for _, key := range slices.Compact(keys) {
+					found.findings[name][key] = append(found.findings[name][key], identifier)
+				}
+			}
+		case unclassified:
+			for area := range unclassifiedAreas {
+				found.areas[area]++
+			}
+		case blockedByInit:
+			for _, setting := range slices.Compact(blockers) {
+				found.blocked[setting] = append(found.blocked[setting], identifier)
+			}
+		}
+		if result <= someService || result == blockedByInit {
+			found.titles[identifier] = candidate.Containers.CNA.Title
+		}
+	}
+	return found
+}
+
+// identifiers joins them, each without a mainline fix on record marked with a star.
+func (found match) identifiers(listed []string) string {
+	slices.Sort(listed)
+	marked := make([]string, len(listed))
+	for index, identifier := range listed {
+		marked[index] = identifier
+		if found.withoutMainlineFix[identifier] {
+			marked[index] += "*"
+		}
+	}
+	return strings.Join(marked, " ")
+}
+
+// The number of unclassified areas that the output names.
+const namedAreas = 15
+
+func (found match) print(report io.Writer, services []service) {
+	fmt.Fprintf(report, "%d of %d records affect this release. Of those, by the source files that each names:\n", found.affecting, found.records)
+	for result, name := range verdictNames {
+		fmt.Fprintf(report, "%6d %s\n", found.counts[result], name)
+	}
+	fmt.Fprintln(report, "docs/kernel-cves.md states what a match and a star mean, and an unclassified record may be within reach.")
+	var guessed []string
+	for _, configured := range services {
+		if configured.unknownSystemCalls() {
+			guessed = append(guessed, configured.Name)
+		}
+	}
+	if len(guessed) > 0 {
+		fmt.Fprintf(report, "\nThese services leave allowed_system_calls to generate-configuration, so every call was assumed. Match its output instead for: %s\n", strings.Join(guessed, ", "))
+	}
+	section := func(heading string, areas map[string][]string) {
+		if len(areas) == 0 {
+			return
+		}
+		fmt.Fprintf(report, "\n%s\n", heading)
+		for _, area := range slices.Sorted(maps.Keys(areas)) {
+			fmt.Fprintf(report, "  %s\n    %s\n", area, found.identifiers(areas[area]))
+		}
+	}
+	section("Every service (no confined.json setting removes these):", found.everyProcess)
+	for _, configured := range services {
+		section(fmt.Sprintf("Service %s (each change that \"or\" separates removes the reach of its source files):", configured.Name), found.findings[configured.Name])
+	}
+	section("Kept from every service by the init:", found.blocked)
+	if len(found.areas) > 0 {
+		areas := slices.SortedFunc(maps.Keys(found.areas), func(first, second string) int {
+			if found.areas[first] != found.areas[second] {
+				return found.areas[second] - found.areas[first]
+			}
+			return strings.Compare(first, second)
+		})
+		fmt.Fprintf(report, "\nUnclassified records by the area of their files, the %d largest of %d:\n", min(namedAreas, len(areas)), len(areas))
+		for _, area := range areas[:min(namedAreas, len(areas))] {
+			fmt.Fprintf(report, "%6d %s\n", found.areas[area], area)
+		}
+	}
+	if len(found.titles) > 0 {
+		fmt.Fprintln(report, "\nTitles of the records listed above:")
+		for _, identifier := range slices.Sorted(maps.Keys(found.titles)) {
+			fmt.Fprintf(report, "  %s %s\n", identifier, found.titles[identifier])
+		}
+	}
+}
+
+func run(report io.Writer, kernelConfigurationPath, architecture, release, vulnsDirectory, configurationPath string) error {
+	if architecture != "arm64" && architecture != "amd64" {
+		return fmt.Errorf("the architecture is arm64 or amd64, unlike %q", architecture)
+	}
+	// A distribution's release ends in its own version after a dash or a plus.
+	upstream, suffix, _ := strings.Cut(strings.ReplaceAll(release, "+", "-"), "-")
+	parsed, ok := parseVersion(upstream)
+	if !ok || strings.HasPrefix(suffix, "rc") {
+		return fmt.Errorf("the kernel release is a released version, such as 7.3 or 7.3.11, unlike %q", release)
+	}
+	var enabled map[string]bool
+	if kernelConfigurationPath != "" {
+		var err error
+		if enabled, err = kernelConfiguration(kernelConfigurationPath); err != nil {
+			return err
+		}
+	}
+	content, err := os.ReadFile(configurationPath)
+	if err != nil {
+		return err
+	}
+	services, filesystems, err := readConfiguration(content)
+	if err != nil {
+		return fmt.Errorf("%s: %w", configurationPath, err)
+	}
+	records, err := readRecords(vulnsDirectory)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(report, "The match is for kernel %s on %s, and it uses %s a kernel configuration.\n", release, architecture, map[bool]string{false: "without", true: "with"}[enabled != nil])
+	matchRecords(records, parsed, architecture, enabled, services, filesystems).print(report, services)
+	return nil
+}
+
 func main() {
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: match-kernel-cves <kernel release> <vulns directory>")
+	// No file has the empty path, so the empty default stands outside the paths that the flag takes.
+	kernelConfigurationPath := flag.String("kernel-config", "", "the kernel's .config, to drop code that the kernel lacks")
+	flag.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: match-kernel-cves [-kernel-config <.config>] <architecture> <kernel release> <vulns directory> <configuration file>")
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+	if flag.NArg() != 4 {
+		flag.Usage()
 		os.Exit(2)
 	}
-	release, ok := parseVersion(os.Args[1])
-	if !ok {
-		fmt.Fprintf(os.Stderr, "match-kernel-cves: the kernel release is a released version, such as 7.3 or 7.3.11, unlike %q\n", os.Args[1])
-		os.Exit(1)
-	}
-	records, err := readRecords(os.Args[2])
-	if err != nil {
+	if err := run(os.Stdout, *kernelConfigurationPath, flag.Arg(0), flag.Arg(1), flag.Arg(2), flag.Arg(3)); err != nil {
 		fmt.Fprintln(os.Stderr, "match-kernel-cves:", err)
 		os.Exit(1)
-	}
-	for _, candidate := range records {
-		if affected, withoutMainlineFix := candidate.affects(release); affected {
-			fmt.Println(candidate.identifier, withoutMainlineFix, candidate.Containers.CNA.Title, candidate.sourceFiles())
-		}
 	}
 }
