@@ -120,7 +120,7 @@ func TestTableNames(t *testing.T) {
 			continue
 		}
 		for _, name := range tableRow.access.calls {
-			if _, known := systemcallnumbers.ByName["arm64"][name]; !known {
+			if _, known := systemcallnumbers.SystemCallNumbersByName["arm64"][name]; !known {
 				t.Errorf("%s names the unknown system call %s", tableRow.prefix, name)
 			}
 		}

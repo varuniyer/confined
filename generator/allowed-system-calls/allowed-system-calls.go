@@ -22,7 +22,7 @@ import (
 )
 
 func run(architecture string, listPaths []string) error {
-	architectureNumbers, known := systemcallnumbers.ByName[architecture]
+	architectureNumbers, known := systemcallnumbers.SystemCallNumbersByName[architecture]
 	if !known {
 		return fmt.Errorf("numbers.go holds no architecture named %s", architecture)
 	}

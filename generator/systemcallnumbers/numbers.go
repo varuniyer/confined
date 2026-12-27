@@ -3,7 +3,7 @@
 // Package systemcallnumbers holds the number of each system call by its name, for amd64 and arm64.
 package systemcallnumbers
 
-var ByName = map[string]map[string]int64{
+var SystemCallNumbersByName = map[string]map[string]int64{
 	"amd64": {
 		"accept":                  43,
 		"accept4":                 288,

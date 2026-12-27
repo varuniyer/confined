@@ -105,7 +105,7 @@ func (s service) heldCapabilities(names []string) []string {
 func (s service) allowedCalls(architecture string, names []string) []string {
 	var allowed []string
 	for _, name := range names {
-		number, known := systemcallnumbers.ByName[architecture][name]
+		number, known := systemcallnumbers.SystemCallNumbersByName[architecture][name]
 		switch {
 		case !known:
 		case s.AllowedSystemCalls != nil && !s.AllowedSystemCalls.any && !s.OutsideDomains:
