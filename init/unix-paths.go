@@ -17,7 +17,7 @@ func landlockVersion() (uintptr, syscall.Errno) {
 }
 
 // socketPathAccess returns the access that the domain handles for Unix sockets, under the kernel's version of
-// Landlock.
+// Landlock. Without connect_unix_paths, an older kernel leaves a process with a path list the sockets in its root.
 func socketPathAccess(connectPaths *[]string, restrictsFiles bool, version int) (uint64, error) {
 	if connectPaths == nil {
 		if restrictsFiles && version >= 9 {

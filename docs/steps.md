@@ -16,8 +16,15 @@ Each step is a table that sets exactly one action, and the init refuses a config
 
 ## A step's confinement
 
-A `run_command` step takes the lists of [a service's confinement](service-settings.md#the-confinement). Without `allowed_system_calls`, the step keeps [the default filter](defaults.md#the-system-call-filter), because one program serves several steps, whose calls differ. The init leaves the destinations of each step unlimited, so it refuses a step with a `destinations` list. A command reaches `/proc` and `/sys` only where a list names them. For the files that a dynamically linked command and an `ioctl` on a device take, see [the lists](service-settings.md#the-confinement) and [private devices](defaults.md#private-devices).
+A `run_command` step is denied what it leaves out, as a service is. It takes the lists of [a service's confinement](service-settings.md#the-confinement), and an absent path list, port list, `allowed_sockets`, or `allowed_ioctls` permits nothing. The port lists, `allowed_sockets`, `allowed_ioctls`, and `allowed_system_calls` take the word `"any"`. Without `allowed_system_calls`, the step keeps [the default filter](defaults.md#the-system-call-filter), because one program serves several steps, whose calls differ. The init leaves the destinations of each step unlimited, so a step whose `allowed_sockets` permits an internet socket states `"destinations": "any"`, and the init refuses a list. A command reaches `/proc` and `/sys` only where a list names them. For the files that a dynamically linked command and an `ioctl` on a device take, see [the lists](service-settings.md#the-confinement) and [private devices](defaults.md#private-devices).
 
-A path list gives the step a root and a mount namespace of its own, so a mount that it makes ends with it. Landlock also refuses `mount`, `umount`, and `pivot_root` to a process whose domain holds a filesystem rule, `connect_unix_paths` included.
+A path list gives the step a root and a mount namespace of its own, so a mount that it makes ends with it. Landlock also refuses `mount`, `umount`, and `pivot_root` to a process whose domain holds a filesystem rule, `connect_unix_paths` included. A step that mounts therefore states `"any"` for `read_paths`, `write_paths`, `execute_paths`, and `connect_unix_paths`, and lists `CAP_SYS_ADMIN`:
+
+```
+{"run_command": ["/usr/sbin/unlock"], "capabilities": ["CAP_SYS_ADMIN"],
+  "read_paths": "any", "write_paths": "any", "execute_paths": "any", "connect_unix_paths": "any"}
+```
+
+The init refuses `"any"` for some of the four alone. A step ahead of a `switch_root` step in an initial `rootfs` states all four too, because the kernel refuses the `pivot_root` of a root of its own there.
 
 A step with a list and without `CAP_SYS_ADMIN` runs with no-new-privileges, so an exec of it enters another SELinux domain only where the policy permits that under no-new-privileges. A step stays outside the signal and abstract socket scopes of a service's Landlock domain: it signals the daemon that an earlier step started and connects to the daemon's abstract sockets, where `allowed_sockets` permits `unix`. A step with a list is in a domain all the same, so it traces, and reads the `/proc` files that take tracing, only of the processes of its own domain. The init answers each `listen` of a step under [`bind_tcp_ports`](service-settings.md#the-confinement) until an `execute_again` step ends the init's image.

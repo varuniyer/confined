@@ -46,6 +46,9 @@ func resourceLimitsRefusal(configuredService service) error {
 	}
 	limit := configuredService.DiskMax
 	if limit == nil {
+		if len(configuredService.OwnedDirectories) > 0 && !skipDenyByDefault {
+			return errors.New("a service with owned_directories states its disk_max (\"max\" lifts the limit)")
+		}
 		return nil
 	}
 	if len(configuredService.OwnedDirectories) == 0 {

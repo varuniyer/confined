@@ -521,7 +521,7 @@ var kernelSettings = []kernelSetting{
 	{name: "dev.tty.legacy_tiocsti", value: "0"},
 	{name: "vm.unprivileged_userfaultfd", value: "0"},
 	{name: "vm.mmap_rnd_bits", value: "33", highestAccepted: true},
-	// Under 2, memfd_create refuses MFD_EXEC, and every memory file is non-executable.
+	// Under 2, memfd_create refuses MFD_EXEC, and no memory file can be executed.
 	{name: "vm.memfd_noexec", value: "2"},
 	{name: "net.core.bpf_jit_harden", value: "2"},
 	{name: "net.mptcp.enabled", value: "0"},
@@ -668,7 +668,7 @@ func (settings configuration) refusal() error {
 			return fmt.Errorf("step %d: capabilities, devices, disabled_defaults, and the lists of a confinement stand with a run_command", index)
 		}
 		if configuredStep.Destinations != nil {
-			return fmt.Errorf("step %d: the init leaves the destinations of each step unlimited, so a step states no destinations", index)
+			return fmt.Errorf("step %d: the init leaves the destinations of each step unlimited, so a step with internet sockets states \"destinations\": \"any\"", index)
 		}
 		if err := errors.Join(capabilitiesRefusal(configuredStep.Capabilities), configuredStep.defaultSettings.refusal()); err != nil {
 			return fmt.Errorf("step %d: %w", index, err)
@@ -734,7 +734,7 @@ func (settings configuration) refusal() error {
 	for _, confinementEntry := range confinements {
 		// A filter of execve alone answers the write and the exit of its process with an error.
 		if confinementEntry.AllowedSystemCalls != nil && len(*confinementEntry.AllowedSystemCalls) == 0 {
-			return fmt.Errorf("%s: allowed_system_calls needs one number or more", confinementEntry.name)
+			return fmt.Errorf("%s: allowed_system_calls needs one number or more, and a service states \"any\" to lift the limit", confinementEntry.name)
 		}
 		if confinementEntry.AllowedSystemCalls != nil {
 			for _, systemCallNumber := range *confinementEntry.AllowedSystemCalls {
@@ -812,7 +812,7 @@ func (settings configuration) refusal() error {
 			return fmt.Errorf("%s: %w", configuredService.Name, err)
 		}
 		if err := settings.destinationsRefusal(configuredService); err != nil {
-			return fmt.Errorf("%s: %w", configuredService.Name, err)
+			return fmt.Errorf("%s: %w (\"destinations\": \"any\" lifts the limit)", configuredService.Name, err)
 		}
 		if configuredService.ImageRoot != nil && (configuredService.disabled(protectedPathsDefault) || configuredService.disabled(privateDevicesDefault)) {
 			return fmt.Errorf("%s: an image_root always holds its own /proc, /sys, and /dev", configuredService.Name)
@@ -982,6 +982,11 @@ func load(configurationFile string) error {
 	}
 	// A misspelled or repeated key would otherwise start its service without the confinement the key names.
 	// The decoder refuses a repeated key and matches each name in its exact case.
+	if !skipDenyByDefault {
+		if content, err = denyByDefault(content); err != nil {
+			return err
+		}
+	}
 	if err := jsonv2.Unmarshal(content, &loaded, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return err
 	}
@@ -1060,7 +1065,7 @@ func waitForEveryChild() {
 
 // The channel that start returns receives the child's wait status once the log copier has logged every line of the
 // child's output, or a second after the child ended while the copier still reads, and the copier then goes on.
-// The report that start returns ends without content once the launch image executes its command.
+// The file that start returns reads the launch report, which launchFailure takes.
 func start(name string, command, environment []string, files []*os.File, cgroup *string, limits map[string]string, endsInitWhenExited, unlimitedLog bool, cloneFlags uintptr) (int, chan syscall.WaitStatus, *os.File, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -1357,8 +1362,8 @@ func staticallyLinked(path string) bool {
 	return !slices.ContainsFunc(program.Progs, func(segment *elf.Prog) bool { return segment.Type == elf.PT_INTERP })
 }
 
-// systemCallFilter returns the seccomp program of an allowed_system_calls list and an allowed_sockets list, each
-// nil without its setting. Fixed and socket rules come ahead of the list, so they hold for a call that the list
+// systemCallFilter returns the seccomp program of allowed_system_calls, allowed_sockets, and allowed_arguments,
+// each nil without its setting. Fixed, argument, and socket rules come ahead of the list, so they hold for a call that the list
 // names. Without the list, byDefault adds the default filter of a process with the capabilities.
 func systemCallFilter(allowed *[]int, sockets *[]string, arguments *argumentRules, callNumbers architectureNumbers, capabilityBits uint64, byDefault, refuseListen, refuseExecutableMappings bool) []syscall.SockFilter {
 	// The kernel's data holds the call's number at offset 0, the architecture at 4, and the low word of
@@ -1566,6 +1571,7 @@ func launch(settings launchSettings, command []string) error {
 				readPaths = append(readPaths, *list...)
 			}
 		}
+		// The root holds each listed device and each directory of sockets, and the Landlock rules below grant them.
 		readPaths = append(readPaths, devices...)
 		if settings.ConnectUnixPaths != nil {
 			readPaths = append(readPaths, *settings.ConnectUnixPaths...)
@@ -1774,13 +1780,9 @@ func launch(settings launchSettings, command []string) error {
 
 var errNeverExecuted = fmt.Errorf("the launch image never executed the command")
 
-// skipDenyByDefault keeps the init from denying what a service leaves out. The tests of other settings set it,
-// because their services state only what they test.
-var skipDenyByDefault bool
-
 // verify stops the machine and stays in its call when the kernel reports a started service otherwise than
-// its configuration, and it kills a launch image that still runs and returns errNeverExecuted. It
-// repeats that for five seconds. It returns the error that the launch image reported.
+// its configuration. It compares for five seconds, the time a child may take to reach its image, then kills a launch
+// image that still runs, with errNeverExecuted. It returns the image's reported error, and an ended service passes.
 func verify(pid int, configuredService service, cgroup string, networkNamespace, report *os.File) error {
 	deadline := time.Now().Add(5 * time.Second)
 	if err := launchFailure(report, deadline); err != nil {

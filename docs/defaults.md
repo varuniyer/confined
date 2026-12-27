@@ -40,7 +40,7 @@ Under an SELinux policy, the domain of the init needs `mounton` on the types of 
 
 ## Private devices
 
-The process's `/dev` holds `null`, `zero`, `full`, `random`, `urandom`, `tty`, a `pts` and a `shm` of its own, and the links `fd`, `stdin`, `stdout`, `stderr`, and `ptmx`. `devices` lists more paths below `/dev`, such as `/dev/ptp0`, each of which appears under that path. A listed device that is missing at the start fails the start. A process with `read_paths`, `write_paths`, or `execute_paths` holds the devices that those lists and `devices` name. Each entry of `devices` permits it to read, write, and make `ioctl` requests on the device, or on the devices below a listed directory. A device that only a path list names takes the reads and writes of that list alone.
+The process's `/dev` holds `null`, `zero`, `full`, `random`, `urandom`, `tty`, a `pts` and a `shm` of its own, and the links `fd`, `stdin`, `stdout`, `stderr`, and `ptmx`. `devices` lists more paths below `/dev`, such as `/dev/ptp0`, each of which appears under that path. A listed device that is missing at the start fails the start. A process with `read_paths`, `write_paths`, or `execute_paths` holds the devices that those lists and `devices` name. Each entry of `devices` permits it to read, write, and make `ioctl` requests on the device, or on the devices below a listed directory. A device that only a path list names permits the reads and writes of that list alone.
 
 A mount that a process makes in its mount namespace ends with the process. The [subreaper](privilege-drop.md), and a process whose list names `CAP_SYS_ADMIN`, therefore keep the mount namespace of the init, with its `/proc`, `/sys`, and `/dev`: the latter could unmount them, and it mounts filesystems for the machine. A step that mounts a filesystem lists the capability.
 
@@ -66,12 +66,12 @@ PID 1 attaches the program before each start to the cgroup of each service and h
 A step that writes kernel settings, and a service that sets the clock through a device, state what they need:
 
 ```
-{"run_command": ["/usr/sbin/set-sysctls"], "disabled_defaults": ["protected_paths"]}
-{"name": "clock", "command": ["/usr/bin/clock"], "capabilities": ["CAP_SYS_TIME"], "devices": ["/dev/ptp0"]}
+{"run_command": ["/usr/sbin/set-sysctls"], "write_paths": ["/proc/sys"], "disabled_defaults": ["protected_paths"]}
+{"name": "clock", "command": ["/usr/bin/clock"], "memory_max": "32M", "allowed_system_calls": "any", "capabilities": ["CAP_SYS_TIME"], "devices": ["/dev/ptp0"]}
 ```
 
 A service with an `image_root` refuses `protected_paths` and `private_devices`, because [its root](run.md#an-images-root) holds its own. A helper refuses `disabled_defaults`.
 
 ## What the defaults leave shared
 
-A service shares the machine's filesystem, `/tmp` included, and its network, unless a path list, an `image_root`, or a `private_network_namespace` gives it one of its own. A service of user 0 also connects to the Unix sockets that user 0 reaches. `memory_max` is unset.
+A service shares the machine's filesystem, `/tmp` included, and its network, unless a path list, an `image_root`, or a `private_network_namespace` gives it one of its own. A service of user 0 also connects to the Unix sockets that user 0 reaches. For the limits of memory and disk that a service states, see [the command and its runs](service-settings.md#the-command-and-its-runs) and [the disk limit](service-settings.md#the-disk-limit).

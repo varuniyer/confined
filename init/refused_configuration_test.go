@@ -16,7 +16,6 @@ func TestRefusal(t *testing.T) {
 		`{"steps": [{"mount": {"source": "tmpfs", "target": "/tmp", "filesystem": "tmpfs"}, "run_command": ["/bin/true"]}]}`:                                                                                                                                         "step 0 sets the actions [mount run_command], and a step sets exactly one",
 		`{"steps": [{"run_command": ["/bin/true"], "capabilities": ["CAP_SYS_ADMIN"], "devices": ["/dev/ptp0"], "disabled_defaults": ["metadata_block"]}]}`:                                                                                                          "",
 		`{"steps": [{"execute_again": true, "capabilities": []}]}`:                                                                                                         "step 0: capabilities, devices, disabled_defaults, and the lists of a confinement stand with a run_command",
-		`{"steps": [{"run_command": ["/bin/true"], "destinations": []}]}`:                                                                                                  "destinations of each step",
 		`{"steps": [{"run_command": ["/bin/true"], "capabilities": ["CAP_NONE"]}]}`:                                                                                        `step 0: unknown capability "CAP_NONE"`,
 		`{"services": [{"name": "a", "command": ["/bin/true"], "devices": ["/dev/../etc/shadow"]}]}`:                                                                       `a: the device "/dev/../etc/shadow" is other than`,
 		`{"services": [{"name": "a", "command": ["make"], "image_root": {"directory": "/srv/a"}, "disabled_defaults": ["private_devices"]}]}`:                              "a: an image_root always holds its own /proc, /sys, and /dev",
@@ -153,6 +152,8 @@ func TestRefusal(t *testing.T) {
 }
 
 func TestInitAcceptsTheConfigurationOfTheCIImage(t *testing.T) {
+	skipDenyByDefault = false
+	t.Cleanup(func() { skipDenyByDefault, loaded = true, configuration{} })
 	if err := load("../ci/confined.json"); err != nil {
 		t.Error(err)
 	}

@@ -8,6 +8,34 @@ import (
 	"testing"
 )
 
+func TestResourceLimitsAreRefused(t *testing.T) {
+	owning := `"user_number": 2001, "group_number": 2001, "owned_directories": ["/var/lib/a"]`
+	for settings, expected := range map[string]string{
+		`"cpu_max": "max"`:                                            "",
+		`"cpu_max": "50000 100000"`:                                   "",
+		`"cpu_max": "50%"`:                                            "cpu_max holds",
+		`"io_max": {"/var": "rbps=max wiops=100"}`:                    "",
+		`"io_max": {"var": "wbps=1"}`:                                 "io_max maps",
+		`"io_max": {"/var": "wbps=10M"}`:                              "io_max maps",
+		`"io_max": {"/var": "wbps=0"}`:                                "io_max maps",
+		owning:                                                        "a service with owned_directories states its disk_max",
+		owning + `, "disk_max": "max"`:                                "",
+		owning + `, "disk_max": "1G"`:                                 "",
+		owning + `, "disk_max": "8K"`:                                 "disk_max is from 16K",
+		owning + `, "disk_max": "9E"`:                                 "disk_max is from 16K",
+		owning + `, "disk_max": "1GB"`:                                "disk_max holds",
+		`"disk_max": "1G"`:                                            "disk_max needs owned_directories",
+		owning + `, "disk_max": "1G", "capabilities": []`:             "",
+		owning + `, "disk_max": "1G", "capabilities": ["CAP_CHOWN"]`:  "lists no CAP_CHOWN",
+		owning + `, "disk_max": "max", "capabilities": ["CAP_CHOWN"]`: "",
+	} {
+		err := loadDenied(t, `{"services": [{"name": "a", "command": ["/bin/true"], "memory_max": "max", "allowed_system_calls": "any", `+settings+`}]}`)
+		if expected == "" && err != nil || expected != "" && (err == nil || !strings.Contains(err.Error(), expected)) {
+			t.Errorf("%s gave %v in place of %q", settings, err, expected)
+		}
+	}
+}
+
 // quotaDirectory mounts a tmpfs with the options and returns a directory in it for a service of user 2001 to own.
 func quotaDirectory(t *testing.T, options string) string {
 	if os.Getuid() != 0 {
