@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -189,6 +190,44 @@ func init() {
 			must(syscall.Exec(arguments[0], arguments, append(environment, "GODEBUG=gctrace=1", "CONFINED_STEP=1", "LD_PRELOAD=/hostile.so", "PATH=/hostile")))
 		},
 		"write": func(arguments []string) { write(arguments[0], arguments[1]) },
+		// memory writes to the file the process's flags and the kernel's answer to each request.
+		"memory": func(arguments []string) {
+			write(arguments[0], mdweFlags()+"\n"+executableMemory())
+		},
+		// under-inherited-flag sets the flag as an outer parent does, which keeps it for its children.
+		"under-inherited-flag": func(arguments []string) {
+			runtime.LockOSThread()
+			if errno := setMDWE(refuseExecGain); errno != 0 {
+				must(errno)
+			}
+			must(syscall.Exec(arguments[0], arguments, os.Environ()))
+		},
+		// refusing-the-flag runs its arguments under a filter that fails PR_SET_MDWE, as an older kernel does.
+		"refusing-the-flag": func(arguments []string) {
+			runtime.LockOSThread()
+			// Offset 0 of the filter's data holds the call's number and offset 16 its first argument.
+			load, jumpEqual, answer := uint16(0x20), uint16(0x15), uint16(0x06)
+			filter := []syscall.SockFilter{{Code: load}, {Code: jumpEqual, Jf: 3, K: syscall.SYS_PRCTL}, {Code: load, K: 16},
+				{Code: jumpEqual, Jf: 1, K: prSetMDWE}, {Code: answer, K: 0x00050000 | uint32(syscall.EINVAL)}, {Code: answer, K: 0x7fff0000}}
+			// A user without CAP_SYS_ADMIN installs a filter only under no-new-privileges.
+			if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 {
+				must(errno)
+			}
+			_, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]})))
+			if errno != 0 {
+				must(errno)
+			}
+			must(syscall.Exec(arguments[0], arguments, os.Environ()))
+		},
+		// make-new-root gives the directory the test binary as a new init and the targets of the moved mounts.
+		"make-new-root": func(arguments []string) {
+			for _, directory := range []string{"/proc", "/sys", "/dev", "/run"} {
+				must(os.Mkdir(arguments[0]+directory, 0o755))
+			}
+			own, err := os.ReadFile("/proc/self/exe")
+			must(err)
+			must(os.WriteFile(arguments[0]+"/confined-test-new-init", own, 0o755))
+		},
 		"append": func(arguments []string) {
 			file, err := os.OpenFile(arguments[0], os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o666)
 			must(err)

@@ -59,6 +59,7 @@ PID 1 attaches the program before each start to the cgroup of each service and h
 - `private_devices` keeps the init's `/dev`.
 - `metadata_block` lets the process reach the metadata addresses.
 - `executable_mapping_block` lets a statically linked command make executable mappings.
+- `writable_executable_memory_block` lets the command make [writable and executable memory](init-start.md#writable-and-executable-memory), beside `executable_mapping_block`.
 - `other_process_limits_block` lets the process call `prlimit64` on another process.
 - `other_process_scheduling_block` lets the process change the priority and scheduling of processes outside its cgroup.
 

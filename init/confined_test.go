@@ -38,11 +38,21 @@ func TestMain(testSuite *testing.M) {
 		testCommands[os.Args[2]](os.Args[3:])
 		os.Exit(0)
 	}
+	// The test binary under this name stands for the program that a switch_root step executes.
+	if filepath.Base(os.Args[0]) == "confined-test-new-init" {
+		fmt.Fprint(os.Stderr, "new init:\n"+mdweFlags()+"\n"+executableMemory()+"end of the report\n")
+		os.Exit(0)
+	}
+	// The test binary under this name stands in the connection limiter's place.
+	if filepath.Base(os.Args[0]) == "connection-limiter" {
+		fmt.Fprintln(os.Stderr, "in the helper's place, "+mdweFlags())
+		time.Sleep(time.Minute)
+	}
 	// The test binary under this name stands in the subreaper's place and logs what the subreaper could reach.
 	if filepath.Base(os.Args[0]) == "subreaper" {
 		_, errOpen := os.Open("/etc/confined.json")
 		_, errConnect := net.Dial("tcp", "127.0.0.1:1")
-		fmt.Fprintf(os.Stderr, "in the subreaper's place: %v, %v\n", errOpen, errConnect)
+		fmt.Fprintf(os.Stderr, "in the subreaper's place: %v, %v\nin the subreaper's place, %s\n", errOpen, errConnect, mdweFlags())
 		time.Sleep(time.Minute)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "reach" {
@@ -187,6 +197,21 @@ func TestMain(testSuite *testing.M) {
 				}
 			}
 			syscall.RawSyscall(syscall.SYS_SCHED_SETAFFINITY, 0, unsafe.Sizeof(processors), uintptr(unsafe.Pointer(&processors)))
+		}
+		if os.Getpid() == 1 && os.Args[0] == "execute_again" || len(os.Args) > 1 && os.Args[1] == "run" {
+			// The init, or a run, writes what it holds itself once a step or the environment asks for it.
+			file := os.Getenv("CONFINED_TEST_OWN_MEMORY")
+			if _, err := os.Stat("report-own-memory"); err == nil {
+				file = "own-memory"
+			}
+			if file != "" {
+				go func() {
+					for strings.HasPrefix(mdweFlags(), "flags 0 ") {
+						time.Sleep(time.Millisecond)
+					}
+					os.WriteFile(file, []byte(mdweFlags()+"\n"+executableMemory()), 0o644)
+				}()
+			}
 		}
 		main()
 	}
@@ -671,15 +696,14 @@ func TestTheKernelRefusesWritableAndExecutableMemoryUnderTheInit(t *testing.T) {
 	if answers := executableMemory(); strings.Count(answers, ": <nil>\n") != 3 {
 		t.Skipf("without the init, the kernel answered\n%s", answers)
 	}
-	// The step, the service of user 0, and the service through the launch image each inherit PID 1's flag.
+	// The step, the service of user 0, and the service of another user each take the flag from their launch image.
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["`+os.Args[0]+`", "executable-memory", "step"]}], "services": [
 		{"name": "first", "wait": true, "disabled_defaults": ["executable_mapping_block"], "command": ["`+os.Args[0]+`", "executable-memory", "first"]},
 		{"name": "second", "wait": true, "disabled_defaults": ["executable_mapping_block"], "command": ["`+os.Args[0]+`", "executable-memory", "/tmp/confined-test-executable-memory"], "user_number": 1001, "group_number": 1001},
 		{"name": "third", "wait": true, "command": `+testCommandList("move-and-touch", "/tmp/confined-test-executable-memory", "second", "done")+`}]}`)
 	// The step runs under the block of executable mappings, and both services go without it.
-	const denied = "a writable and executable mapping: permission denied\nexecute permission on a writable mapping: permission denied\nan executable mapping of a written memory file: <nil>\n"
 	const blocked = "a writable and executable mapping: operation not permitted\nexecute permission on a writable mapping: operation not permitted\nan executable mapping of a written memory file: operation not permitted\n"
-	for file, expected := range map[string]string{"step": blocked, "first": denied, "second": denied} {
+	for file, expected := range map[string]string{"step": blocked, "first": refusedByMDWE, "second": refusedByMDWE} {
 		answers, err := os.ReadFile(directory + "/" + file)
 		if err != nil || string(answers) != expected {
 			t.Errorf("the %s read %q %v", file, answers, err)
@@ -1062,7 +1086,7 @@ func TestSubreaperOpensNoFileAndNoTCPConnection(t *testing.T) {
 	directory := performAsPID1(t, commands+"/init", `{"services": [{"name": "first", "command": `+testCommandList("await-subreaper-line")+`}],
 		"drop_privileges": {"user_number": 990, "group_number": 990}}`)
 	logged, err := os.ReadFile(directory + "/logged")
-	if err != nil || string(logged) != blockPassedOver+"confined: services: all started\nin the subreaper's place: open /etc/confined.json: permission denied, dial tcp 127.0.0.1:1: connect: permission denied\n" {
+	if err != nil || string(logged) != blockPassedOver+"confined: services: all started\nin the subreaper's place: open /etc/confined.json: permission denied, dial tcp 127.0.0.1:1: connect: permission denied\nin the subreaper's place, flags 1 0\n" {
 		t.Errorf("the init logged %q %v", logged, err)
 	}
 }

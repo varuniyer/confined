@@ -131,7 +131,7 @@ func setsNoNewPrivileges(identity userAndGroup, capabilities *[]string, appliedC
 
 // launchSettings is what the init passes to its launch image: the cgroup to enter, the user and group numbers and
 // capabilities to take, the confinement to apply, and the number of the descriptor that holds the network namespace to join. The
-// init sets opensCommandAlone for the subreaper, whose one file is its command.
+// init sets OpensCommandAlone for the subreaper, whose one file is its command.
 type launchSettings struct {
 	Cgroup *string `json:"cgroup"`
 	userAndGroup
@@ -142,7 +142,7 @@ type launchSettings struct {
 	OutsideDomains             bool       `json:"outside_domains"`
 	ImageRoot                  *imageRoot `json:"image_root"`
 	defaultSettings
-	opensCommandAlone bool
+	OpensCommandAlone bool `json:"opens_command_alone"`
 }
 
 // The connection limiter holds the TCP socket at Address. The service gets a Unix socket in its place, or
@@ -1269,7 +1269,7 @@ func perform(index int, configuredStep step) error {
 	if err := os.Chdir("/"); err != nil {
 		return err
 	}
-	return syscall.Exec(configuredStep.SwitchRoot.NewInit, []string{configuredStep.SwitchRoot.NewInit}, []string{pathAssignment})
+	return syscall.Exec("/proc/self/exe", []string{executeNewInitName, configuredStep.SwitchRoot.NewInit}, []string{pathAssignment})
 }
 
 // architectureNumbers holds an architecture's audit value and the numbers of the system calls that the
@@ -1475,6 +1475,16 @@ func launch(settings launchSettings, command []string) error {
 			return err
 		}
 	}
+	// The flag comes ahead of the filters, and the exec of the command keeps it.
+	if !settings.disabled(writableExecutableMemoryBlockDefault) {
+		if errno := setMDWE(refuseExecGain); errno != 0 {
+			return fmt.Errorf("PR_SET_MDWE: %w", errno)
+		}
+	} else if inherited, err := inheritedMDWE(); err != nil {
+		return fmt.Errorf("PR_GET_MDWE: %w", err)
+	} else if inherited {
+		return fmt.Errorf("an outer parent set PR_SET_MDWE, which every process beneath it keeps, so %s stays in force", writableExecutableMemoryBlockDefault)
+	}
 	if settings.NetworkNamespaceDescriptor != nil {
 		if _, _, errno := syscall.RawSyscall(setnsNumber, uintptr(*settings.NetworkNamespaceDescriptor), syscall.CLONE_NEWNET, 0); errno != 0 {
 			return fmt.Errorf("setns: %w", errno)
@@ -1493,7 +1503,7 @@ func launch(settings launchSettings, command []string) error {
 			return err
 		}
 		command[0] = path
-	} else if !settings.opensCommandAlone && (protects || privateDevices) {
+	} else if !settings.OpensCommandAlone && (protects || privateDevices) {
 		err := enterMountNamespace()
 		// The masks take the /dev/null of the machine, so they precede the new /dev.
 		if err == nil && protects {
@@ -1622,7 +1632,7 @@ func launch(settings launchSettings, command []string) error {
 		// the scopes. Scope 1 is LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET and scope 2 is LANDLOCK_SCOPE_SIGNAL, so
 		// the process connects to abstract sockets and sends signals inside its own domain alone.
 		handled := [3]uint64{1: handledPortAccesses, 2: 1 | 2}
-		restrictsFiles := settings.opensCommandAlone || settings.listsPaths()
+		restrictsFiles := settings.OpensCommandAlone || settings.listsPaths()
 		if restrictsFiles {
 			// The 16 filesystem accesses of Landlock's version 6 are the bits from LANDLOCK_ACCESS_FS_EXECUTE on.
 			handled[0] = 1<<16 - 1
@@ -2315,11 +2325,26 @@ func main() {
 	// A switch-root from an initrd hands PID 1 a umask of 0, and every step, helper, and service inherits
 	// the init's. No mode that the init states holds a bit of 022.
 	syscall.Umask(0o022)
-	// The prctl call is PR_SET_MDWE with PR_MDWE_REFUSE_EXEC_GAIN, which Linux 6.3 added. It comes ahead
-	// of every system call filter that the init installs.
-	if _, _, errno := syscall.RawSyscall6(syscall.SYS_PRCTL, 65, 1, 0, 0, 0, 0); errno != 0 && isInit {
-		logLine("failed", fmt.Sprintf("refusing writable and executable memory, which takes Linux 6.3: %v", errno))
+	if isInit && len(os.Args) == 2 && os.Args[0] == executeNewInitName {
+		// The new program of a switch_root step starts under the flag, which PID 1 cannot pass on itself.
+		if errno := setMDWE(refuseExecGain); errno != 0 {
+			logLine("failed", fmt.Sprintf("PR_SET_MDWE: %v", errno))
+		} else {
+			logLine("failed", fmt.Sprintf("executing %s: %v", os.Args[1], syscall.Exec(os.Args[1], []string{os.Args[1]}, []string{pathAssignment})))
+		}
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
+	}
+	isRun := os.Getpid() != 1 && len(os.Args) == 4 && os.Args[1] == "run"
+	// PID 1 or a run sets the flag on itself alone, so that each launch image decides its own process's. The call
+	// comes ahead of every system call filter that the init installs.
+	if isInit || isRun {
+		errno := setMDWE(refuseExecGain | noInherit)
+		// The kernel answers EPERM where an outer parent's flag holds the process already.
+		inherited, err := inheritedMDWE()
+		if errno != 0 && (errno != syscall.EPERM || err != nil || !inherited) && isInit {
+			logLine("failed", fmt.Sprintf("refusing writable and executable memory: %v", errno))
+			stop(syscall.LINUX_REBOOT_CMD_RESTART)
+		}
 	}
 	// The call is landlock_create_ruleset with LANDLOCK_CREATE_RULESET_VERSION. Version 6, which Linux
 	// 6.12 added, holds the scopes of the domain that the launch image makes for each process.
@@ -2343,7 +2368,7 @@ func main() {
 		logLine("failed", fmt.Sprintf("executing %s again: %v", os.Args[0], syscall.Exec(os.Args[0], []string{"execute_again", "0"}, []string{pathAssignment})))
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
 	}
-	if os.Getpid() != 1 && len(os.Args) == 4 && os.Args[1] == "run" {
+	if isRun {
 		cgroupRoot = strings.TrimSuffix(os.Args[3], "/")
 		os.Exit(run(os.Args[2]))
 	}
@@ -2357,6 +2382,11 @@ func main() {
 			}
 			if reportDescriptor != nil {
 				syscall.Write(*reportDescriptor, []byte(err.Error()))
+			}
+			// An image that replaced PID 1 to drop its privileges restarts the machine, as PID 1 would.
+			if settings.OpensCommandAlone && os.Getpid() == 1 {
+				logLine("failed", err.Error())
+				stop(syscall.LINUX_REBOOT_CMD_RESTART)
 			}
 		}
 		fmt.Fprintln(os.Stderr, "launch:", err)
@@ -2490,8 +2520,10 @@ func main() {
 		err = syscall.Dup3(int(logOutput.Fd()), 2, 0)
 	}
 	if err == nil {
-		err = launch(launchSettings{userAndGroup: loaded.DropPrivileges.userAndGroup, opensCommandAlone: true,
-			confinement: confinement{AllowedSystemCalls: loaded.DropPrivileges.AllowedSystemCalls, ConnectTCPPorts: &[]int{}, BindTCPPorts: &[]int{}}}, command)
+		// The subreaper starts through a launch image too, which sets the flag that PID 1 keeps to itself.
+		command, _ = throughLaunch(command, nil, launchSettings{userAndGroup: loaded.DropPrivileges.userAndGroup, OpensCommandAlone: true,
+			confinement: confinement{AllowedSystemCalls: loaded.DropPrivileges.AllowedSystemCalls, ConnectTCPPorts: &[]int{}, BindTCPPorts: &[]int{}}}, nil, nil)
+		err = syscall.Exec(command[0], command, os.Environ())
 	}
 	logLine("failed", err.Error())
 	stop(syscall.LINUX_REBOOT_CMD_RESTART)

@@ -2,7 +2,7 @@
 
 The init sets its umask to 022 before anything else, so each step, helper, and service creates its files with no write bit for the group or for other users. A service that needs a stricter umask sets its own.
 
-PID 1 then refuses memory that is writable and executable, with `PR_SET_MDWE` and `PR_MDWE_REFUSE_EXEC_GAIN`. The kernel keeps that flag across fork and exec, so each step, helper, and service and the subreaper run under it. PID 1 sets it ahead of every system call filter, so each `allowed_system_calls` list holds only the calls of its own program. Under the flag, the kernel answers a mapping that is writable and executable, and execute permission on a mapping that lacks it, with "Permission denied". The flag takes Linux 6.3, and the init restarts a machine whose kernel refuses the call.
+PID 1 then refuses itself memory that is writable and executable, with `PR_SET_MDWE`, `PR_MDWE_REFUSE_EXEC_GAIN`, and `PR_MDWE_NO_INHERIT`. The last flag limits the call to PID 1, and [each process that PID 1 starts](#writable-and-executable-memory) makes its own. PID 1 sets it ahead of every system call filter, so each `allowed_system_calls` list holds only the calls of its own program. `PR_MDWE_NO_INHERIT` takes Linux 6.6, and the init restarts a machine whose kernel refuses the call. The process of [the run mode](run.md) makes the same call for itself and goes on when it fails.
 
 PID 1 then sets two resource limits, which each step, helper, and service and the subreaper inherit, and it restarts the machine when a call fails. The limit of open file descriptors is 1024 with a hard limit of 524288, so a program that calls `select` finds the customary limit, and a program that needs more descriptors raises its own limit. The limit of a core file's size is 0 with a hard limit of 0, so the kernel writes a core file for none of them under the core pattern that the init sets (see [The kernel settings](#the-kernel-settings)).
 
@@ -25,6 +25,12 @@ In a rootless Podman container, a shell with umask 0 executed the init as PID 1 
 In such a container, the init started with `GODEBUG`, `CONFINED_STEP`, `LD_PRELOAD`, and `PATH=/hostile` in its environment. A step, the image after an `execute_again` step, each helper, and the subreaper each read `PATH=/usr/sbin:/usr/bin` alone in their `environ` file, and a service read it with its own entry. The init logged all 20000 lines of a step before the `execute_again` step that followed it (kernel 7.3.9, 2026-12-19).
 
 In such a container, the init's file carried the set-group-ID bit of another group, so each exec of it was a secure one. The init performed its steps across an `execute_again` step, started its services, and dropped its privileges. A step, the image after the `execute_again` step, and the subreaper each read `PATH=/usr/sbin:/usr/bin` alone, and a service and each helper read `GOTRACEBACK=none` beside it (kernel 7.3.9, 2026-12-19).
+
+## Writable and executable memory
+
+The launch image of each step, helper, and service and of the [subreaper](privilege-drop.md) sets `PR_MDWE_REFUSE_EXEC_GAIN` on itself ahead of its command, and every process that the command starts keeps it. The kernel then answers a mapping that is writable and executable, and execute permission on a mapping that lacks it, with "Permission denied". The start fails where the kernel refuses the call.
+
+A step or service that writes its own code, such as a JIT compiler, names `writable_executable_memory_block` and `executable_mapping_block` in [`disabled_defaults`](defaults.md#going-without-a-default). The init refuses a configuration that names the former without the latter. An inherited flag stays set on every process beneath the one that holds it. Where an outer parent set it, such as the initrd's confined ahead of a `switch_root` step, the start of a step or service that names `writable_executable_memory_block` fails.
 
 ## The kernel settings
 

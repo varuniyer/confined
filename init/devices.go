@@ -32,7 +32,8 @@ var (
 	executableMappingBlockDefault  = defaultName("executable_mapping_block")
 	otherProcessLimitsBlockDefault = defaultName("other_process_limits_block")
 
-	otherProcessSchedulingBlockDefault = defaultName("other_process_scheduling_block")
+	writableExecutableMemoryBlockDefault = defaultName("writable_executable_memory_block")
+	otherProcessSchedulingBlockDefault   = defaultName("other_process_scheduling_block")
 )
 
 func defaultName(name string) string {
@@ -59,6 +60,11 @@ func (settings defaultSettings) refusal() error {
 				return fmt.Errorf("disabled_defaults takes %s, unlike %q", strings.Join(defaultNames, ", "), name)
 			}
 		}
+	}
+	// The filter of executable_mapping_block refuses every new executable mapping, so a program that writes its
+	// own code goes without both.
+	if settings.disabled(writableExecutableMemoryBlockDefault) && !settings.disabled(executableMappingBlockDefault) {
+		return fmt.Errorf("disabled_defaults takes %s beside %s alone", writableExecutableMemoryBlockDefault, executableMappingBlockDefault)
 	}
 	for _, device := range settings.listedDevices() {
 		if !strings.HasPrefix(device, "/dev/") || filepath.Clean(device) != device {
