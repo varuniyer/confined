@@ -80,6 +80,7 @@ type confinement struct {
 	WritePaths         *[]string `json:"write_paths"`
 	ExecutePaths       *[]string `json:"execute_paths"`
 	AllowedSockets     *[]string `json:"allowed_sockets"`
+	ConnectUnixPaths   *[]string `json:"connect_unix_paths"`
 }
 
 // listsPaths reports whether the settings name a path list, which gives the process a root of its own.
@@ -653,6 +654,9 @@ func (settings configuration) refusal() error {
 	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && dropPrivilegesSettings.AllowedSockets != nil {
 		return fmt.Errorf("drop_privileges: the table holds allowed_sockets, and the reaper makes no socket")
 	}
+	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ConnectUnixPaths != nil) {
+		return fmt.Errorf("drop_privileges: the table holds connect_unix_paths, and the sockets of the subreaper are those of its own domain")
+	}
 	// users names the holder of each user_number that is taken. The services join it after their own loop,
 	// because two services can share a user, and each helper joins it at its own check.
 	users, serviceUsers := map[int]string{}, map[int]string{}
@@ -696,7 +700,7 @@ func (settings configuration) refusal() error {
 				}
 			}
 		}
-		for _, list := range []*[]string{confinementEntry.ReadPaths, confinementEntry.WritePaths, confinementEntry.ExecutePaths} {
+		for _, list := range []*[]string{confinementEntry.ReadPaths, confinementEntry.WritePaths, confinementEntry.ExecutePaths, confinementEntry.ConnectUnixPaths} {
 			if list != nil {
 				for _, path := range *list {
 					if !filepath.IsAbs(path) {
@@ -1435,6 +1439,9 @@ func launch(settings launchSettings, command []string) error {
 				readPaths = append(readPaths, *list...)
 			}
 		}
+		if settings.ConnectUnixPaths != nil {
+			readPaths = append(readPaths, *settings.ConnectUnixPaths...)
+		}
 		if err := enterMinimalRoot(command[0], readPaths, writePaths); err != nil {
 			return fmt.Errorf("the minimal root: %w", err)
 		}
@@ -1516,6 +1523,15 @@ func launch(settings launchSettings, command []string) error {
 			// The 16 filesystem accesses of Landlock's version 6 are the bits from LANDLOCK_ACCESS_FS_EXECUTE on.
 			handled[0] = 1<<16 - 1
 		}
+		version, errno := landlockVersion()
+		if errno != 0 {
+			return fmt.Errorf("the version of Landlock: %w", errno)
+		}
+		socketAccess, err := socketPathAccess(settings.ConnectUnixPaths, restrictsFiles, int(version))
+		if err != nil {
+			return err
+		}
+		handled[0] |= socketAccess
 		// The three calls are landlock_create_ruleset, landlock_add_rule with LANDLOCK_RULE_NET_PORT, and
 		// landlock_restrict_self, whose numbers every architecture shares.
 		ruleset, _, errno := syscall.Syscall(444, uintptr(unsafe.Pointer(&handled)), unsafe.Sizeof(handled), 0)
@@ -1556,6 +1572,7 @@ func launch(settings launchSettings, command []string) error {
 			paths  *[]string
 			access uint64
 		}{
+			{settings.ConnectUnixPaths, socketAccess},
 			{settings.ReadPaths, 4 | 8},
 			{settings.WritePaths, 2 | 4 | 8 | 16 | 32 | 128 | 256 | 512 | 1024 | 4096 | 8192 | 16384},
 			{settings.ExecutePaths, 1 | 4},
@@ -2142,7 +2159,7 @@ func main() {
 	}
 	// The call is landlock_create_ruleset with LANDLOCK_CREATE_RULESET_VERSION. Version 6, which Linux
 	// 6.12 added, holds the scopes of the domain that the launch image makes for each process.
-	if version, _, errno := syscall.Syscall(444, 0, 0, 1); (errno != 0 || version < 6) && isInit {
+	if version, errno := landlockVersion(); (errno != 0 || version < 6) && isInit {
 		logLine("failed", fmt.Sprintf("confining signals and abstract sockets, which takes Landlock of Linux 6.12: version %d, %v", version, errno))
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
 	}
