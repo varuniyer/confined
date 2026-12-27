@@ -148,8 +148,7 @@ type launchSettings struct {
 // The connection limiter holds the TCP socket at Address. The service gets a Unix socket in its place, or
 // with ServiceAddress it binds that TCP address itself, inside its private network namespace.
 type limitedListen struct {
-	userAndGroup
-	confinement
+	helperSettings
 	Address              string   `json:"address"`
 	ServiceAddress       *string  `json:"service_address"`
 	Sources              []string `json:"sources"`
@@ -162,8 +161,7 @@ type limitedListen struct {
 // A service with a private network namespace runs in a network namespace that holds a loopback interface alone. An
 // outbound proxy outside the namespace listens on ProxyPort of that loopback.
 type privateNetworkNamespace struct {
-	userAndGroup
-	confinement
+	helperSettings
 	ProxyPort    *int     `json:"proxy_port"`
 	Destinations []string `json:"destinations"`
 }
@@ -715,10 +713,10 @@ func (settings configuration) refusal() error {
 	for _, configuredService := range settings.Services {
 		confinements = append(confinements, namedConfinement{configuredService.Name, configuredService.confinement})
 		for _, limitedListener := range configuredService.LimitedListen {
-			confinements = append(confinements, namedConfinement{configuredService.Name + ": the limited_listen table of " + limitedListener.Address, limitedListener.confinement})
+			confinements = append(confinements, namedConfinement{configuredService.Name + ": the limited_listen table of " + limitedListener.Address, limitedListener.statedSettings().confinement})
 		}
 		if configuredService.PrivateNetworkNamespace != nil {
-			confinements = append(confinements, namedConfinement{configuredService.Name + ": private_network_namespace", configuredService.PrivateNetworkNamespace.confinement})
+			confinements = append(confinements, namedConfinement{configuredService.Name + ": private_network_namespace", configuredService.PrivateNetworkNamespace.statedSettings().confinement})
 		}
 	}
 	for _, confinementEntry := range confinements {
@@ -920,11 +918,11 @@ func (settings configuration) refusal() error {
 		var helpers []launchSettings
 		var cgroupEndings []string
 		for index, limitedListener := range configuredService.LimitedListen {
-			helpers = append(helpers, launchSettings{userAndGroup: limitedListener.userAndGroup, confinement: limitedListener.confinement})
+			helpers = append(helpers, limitedListener.statedSettings())
 			cgroupEndings = append(cgroupEndings, limiterCgroupEnding+strconv.Itoa(index))
 		}
 		if configuredService.PrivateNetworkNamespace != nil && configuredService.PrivateNetworkNamespace.ProxyPort != nil {
-			helpers = append(helpers, launchSettings{userAndGroup: configuredService.PrivateNetworkNamespace.userAndGroup, confinement: configuredService.PrivateNetworkNamespace.confinement})
+			helpers = append(helpers, configuredService.PrivateNetworkNamespace.statedSettings())
 			cgroupEndings = append(cgroupEndings, proxyCgroupEnding)
 		}
 		for _, other := range settings.Services {
@@ -1541,7 +1539,7 @@ func launch(settings launchSettings, command []string) error {
 			}
 		}
 	}
-	// The reaper keeps the init's root, and every other process with a path list takes a root of its own.
+	// The subreaper keeps the init's root, and every other process with a path list takes a root of its own.
 	if settings.listsPaths() {
 		var writePaths, readPaths []string
 		if settings.WritePaths != nil {
@@ -2089,7 +2087,7 @@ func supervise(configuredService service, started chan<- error) {
 			if proxyListener != nil {
 				var endProxy func()
 				endProxy, err = startHelper(configuredService.Name+"-proxy", append([]string{filepath.Join(filepath.Dir(own), "outbound-proxy")}, configuredService.PrivateNetworkNamespace.Destinations...),
-					launchSettings{userAndGroup: configuredService.PrivateNetworkNamespace.userAndGroup, confinement: configuredService.PrivateNetworkNamespace.confinement}, nil, cgroup+proxyCgroupEnding, proxyListener)
+					launchSettings{userAndGroup: configuredService.PrivateNetworkNamespace.userAndGroup, confinement: proxyConfinement(configuredService.PrivateNetworkNamespace.AllowedSystemCalls, configuredService.PrivateNetworkNamespace.Destinations)}, nil, cgroup+proxyCgroupEnding, proxyListener)
 				releases = append(releases, endProxy)
 			}
 			if err != nil {
@@ -2148,7 +2146,7 @@ func supervise(configuredService service, started chan<- error) {
 				command[1] = *limitedListener.ServiceAddress
 				limiterNamespace = networkNamespace
 			}
-			endLimiter, err := startHelper(configuredService.Name+"-limiter", command, launchSettings{userAndGroup: limitedListener.userAndGroup, confinement: limitedListener.confinement}, limiterNamespace, limiterCgroup, tcpListenerFile)
+			endLimiter, err := startHelper(configuredService.Name+"-limiter", command, launchSettings{userAndGroup: limitedListener.userAndGroup, confinement: limiterConfinement(limitedListener.AllowedSystemCalls, command[1])}, limiterNamespace, limiterCgroup, tcpListenerFile)
 			releases = append(releases, endLimiter)
 			if err != nil {
 				return fmt.Errorf("connection limiter: %w", err)
@@ -2522,8 +2520,7 @@ func main() {
 	if err == nil {
 		// The subreaper starts through a launch image too, which sets the flag that PID 1 keeps to itself.
 		command, _ = throughLaunch(command, nil, launchSettings{userAndGroup: loaded.DropPrivileges.userAndGroup, OpensCommandAlone: true,
-			confinement: confinement{AllowedSystemCalls: loaded.DropPrivileges.AllowedSystemCalls, ConnectTCPPorts: &[]int{}, BindTCPPorts: &[]int{}, ConnectUDPPorts: &[]int{},
-				BindUDPPorts: &[]int{}, AllowedSockets: &[]string{}, AllowedIoctls: &[]uint32{}, ConnectUnixPaths: &[]string{}}}, nil, nil)
+			confinement: emptyLists(loaded.DropPrivileges.AllowedSystemCalls)}, nil, nil)
 		err = syscall.Exec(command[0], command, os.Environ())
 	}
 	logLine("failed", err.Error())
