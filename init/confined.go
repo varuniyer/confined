@@ -1023,7 +1023,15 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	// The init's /dev/null lies on a writable mount, whose mode a child of user 0 could change through descriptor 0.
+	empty, emptyWriter, err := os.Pipe()
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	emptyWriter.Close()
+	defer empty.Close()
 	child := exec.Command(command[0], command[1:]...)
+	child.Stdin = empty
 	child.Stdout, child.Stderr, child.ExtraFiles = writer, writer, append(slices.Clone(files), reportWriter)
 	// Of two entries of one name, the child gets the later one, so the service's environment cannot replace this one.
 	child.Env = append(append([]string{pathAssignment}, environment...), reportVariable+"="+strconv.Itoa(2+len(child.ExtraFiles)))

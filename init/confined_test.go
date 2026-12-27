@@ -915,6 +915,14 @@ func TestAMountMadeLaterBelowAReadPathStaysOutOfTheRoot(t *testing.T) {
 	}
 }
 
+func TestAServiceStartsWithAnEmptyPipeAsStandardInput(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"services": [{"name": "input", "wait": true, "command": `+testCommandList("report-standard-input")+`},
+		{"name": "last", "wait": true, "command": ["/bin/touch", "done"]}]}`)
+	if report, err := os.ReadFile(directory + "/standard-input"); err != nil || string(report) != "true 0\n" {
+		t.Errorf("the service reported %q %v", report, err)
+	}
+}
+
 func TestLaunchedProcessMakesTheListedSocketsAlone(t *testing.T) {
 	// The second settings hold no call list, so the filter holds the socket rule alone.
 	for _, list := range []string{`"allowed_system_calls": [` + everySystemCall + `], `, ""} {

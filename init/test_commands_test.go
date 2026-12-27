@@ -465,6 +465,13 @@ func init() {
 				fmt.Println("refused")
 			}
 		},
+		"report-standard-input": func([]string) {
+			var status syscall.Stat_t
+			must(syscall.Fstat(0, &status))
+			content, err := io.ReadAll(os.Stdin)
+			must(err)
+			write("standard-input", fmt.Sprintf("%t %d\n", status.Mode&syscall.S_IFMT == syscall.S_IFIFO, len(content)))
+		},
 		// chmod-a-later-mount launches change-after-mount over a shared tree and mounts below its read path once it runs.
 		"chmod-a-later-mount": func(arguments []string) {
 			readDirectory, writeDirectory := arguments[0], arguments[1]
