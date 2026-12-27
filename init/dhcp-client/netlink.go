@@ -8,10 +8,15 @@ import (
 	"unsafe"
 )
 
+// routeSocket returns a routing netlink socket, which takes the interface ioctls too.
+func routeSocket() (int, error) {
+	return syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.NETLINK_ROUTE)
+}
+
 // netlinkRequest sends one routing netlink request and returns the error of the kernel's acknowledgment. The
 // body starts with the message's fixed structure and holds its attributes after it.
 func netlinkRequest(kind, flags uint16, body []byte) error {
-	socket, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.NETLINK_ROUTE)
+	socket, err := routeSocket()
 	if err != nil {
 		return err
 	}
@@ -51,7 +56,7 @@ const interfaceUnionSize = 24
 
 // setInterface runs the interface ioctl with the value in the union that follows the name in struct ifreq.
 func setInterface(name string, code uintptr, value *[interfaceUnionSize]byte) error {
-	socket, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+	socket, err := routeSocket()
 	if err != nil {
 		return err
 	}
