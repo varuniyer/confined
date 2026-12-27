@@ -164,9 +164,11 @@ func enterMinimalRoot(command string, readPaths, writePaths []string) error {
 	if err := syscall.Mount("tmpfs", root, "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV, "mode=755"); err != nil {
 		return fmt.Errorf("mounting the root: %w", err)
 	}
+	// A writable tree at / lies above every tree and covers the new root.
+	rootWritable := slices.ContainsFunc(trees, func(mounted tree) bool { return mounted.writable && mounted.path == "/" })
 	for _, mounted := range trees {
-		writableParent := slices.ContainsFunc(trees, func(other tree) bool {
-			return other.writable && (other.path == "/" || mounted.path == other.path || strings.HasPrefix(mounted.path, other.path+"/"))
+		writableParent := rootWritable || slices.ContainsFunc(trees, func(other tree) bool {
+			return other.writable && (mounted.path == other.path || strings.HasPrefix(mounted.path, other.path+"/"))
 		})
 		if !writableParent {
 			if err := mounted.makeReadOnly(); err != nil {
@@ -192,8 +194,11 @@ func enterMinimalRoot(command string, readPaths, writePaths []string) error {
 	if err := os.Chdir(root); err != nil {
 		return err
 	}
-	if err := syscall.Mount("", ".", "", syscall.MS_REMOUNT|syscall.MS_BIND|syscall.MS_RDONLY|syscall.MS_NOSUID|syscall.MS_NODEV, ""); err != nil {
-		return fmt.Errorf("making the root read-only: %w", err)
+	// The remount would make a writable root tree read-only.
+	if !rootWritable {
+		if err := syscall.Mount("", ".", "", syscall.MS_REMOUNT|syscall.MS_BIND|syscall.MS_RDONLY|syscall.MS_NOSUID|syscall.MS_NODEV, ""); err != nil {
+			return fmt.Errorf("making the root read-only: %w", err)
+		}
 	}
 	if err := syscall.PivotRoot(".", "."); err != nil {
 		return fmt.Errorf("pivot_root: %w", err)

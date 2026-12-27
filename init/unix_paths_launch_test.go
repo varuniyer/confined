@@ -50,7 +50,17 @@ func TestLaunchedProcessReachesTheSocketsOfListedDirectoriesAlone(t *testing.T) 
 	if os.Getuid() != 0 {
 		t.Skip("a new mount namespace takes user 0")
 	}
-	allowed, other := t.TempDir(), t.TempDir()
+	// A directory named after the test can pass the length of a socket's path.
+	directories := [2]string{}
+	for index := range directories {
+		directory, err := os.MkdirTemp("", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(directory) })
+		directories[index] = directory
+	}
+	allowed, other := directories[0], directories[1]
 	for _, path := range []string{allowed + "/stream", other + "/stream"} {
 		listener, err := net.Listen("unix", path)
 		if err != nil {
@@ -87,6 +97,16 @@ func TestLaunchedProcessReachesTheSocketsOfListedDirectoriesAlone(t *testing.T) 
 	}
 	if output, err := launchedOutput(t, `{"connect_unix_paths": ["`+allowed+`/stream"]}`, sockets...); err == nil || !strings.Contains(output, "lists directories") {
 		t.Errorf("a socket in place of a directory gave %q %v", output, err)
+	}
+}
+
+func TestLaunchedProcessWritesBelowAListedRootDirectory(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("a new mount namespace takes user 0")
+	}
+	settings := `{"read_paths": ["/"], "write_paths": ["/"], "execute_paths": ["/"]}`
+	if output, err := launchedOutput(t, settings, "connect-own-socket", t.TempDir()+"/own"); err != nil || output != "<nil>\n" {
+		t.Errorf("a socket made below the listed root directory gave %q %v", output, err)
 	}
 }
 
