@@ -545,8 +545,9 @@ func TestInitEndsTheLimiterOfAnAttemptWhoseNextSocketFailed(t *testing.T) {
 	if attempts := strings.Count(string(logged), failure); attempts != 3 || !strings.HasSuffix(string(logged), failure+"confined: confined-test: the next start follows in 4 seconds\n") {
 		t.Errorf("the init logged %q", logged)
 	}
-	// The init holds the TCP socket of each limiter, the two Unix sockets of the service, and the output of all three.
-	for file, expected := range map[string]string{"limiters": "\n\n", "cgroups": "2\n", "sockets": "4\n", "pipes": "3\n"} {
+	// The init holds the TCP socket of each limiter, the two Unix sockets of the service, both ends of the call
+	// socket for call notifications of all three, and the output of all three. A failed attempt leaves none behind.
+	for file, expected := range map[string]string{"limiters": "\n\n", "cgroups": "2\n", "sockets": "10\n", "pipes": "3\n"} {
 		if content, err := os.ReadFile(directory + "/" + file); err != nil || string(content) != expected {
 			t.Errorf("%s holds %q %v", file, content, err)
 		}

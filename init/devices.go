@@ -31,6 +31,8 @@ var (
 
 	executableMappingBlockDefault  = defaultName("executable_mapping_block")
 	otherProcessLimitsBlockDefault = defaultName("other_process_limits_block")
+
+	otherProcessSchedulingBlockDefault = defaultName("other_process_scheduling_block")
 )
 
 func defaultName(name string) string {

@@ -3,12 +3,14 @@ package main
 import (
 	"encoding/binary"
 	"os"
+	"runtime"
 	"slices"
 	"syscall"
 	"unsafe"
 )
 
-// A seccomp program cannot see the socket of a listen (see refusesListen). The init therefore makes each listen of a process with a list of ports
+// Landlock and seccomp pass a listen on an unbound TCP socket, which takes a port of the kernel's choice, and a
+// seccomp program cannot see the socket. The init therefore makes each listen of a process with a list of ports
 // to bind itself, on a duplicate of the socket, and only where the socket holds a listed port.
 
 func permitsTCPSocket(lists confinement) bool {
@@ -46,7 +48,7 @@ func receiveCallNotifications(ports []int, files []*os.File) ([]*os.File, error)
 			for _, message := range messages {
 				if listeners, err := syscall.ParseUnixRights(&message); err == nil {
 					for _, listener := range listeners {
-						go answerListens(listener, ports)
+						go answerCalls(listener, ports)
 					}
 				}
 			}
@@ -55,20 +57,19 @@ func receiveCallNotifications(ports []int, files []*os.File) ([]*os.File, error)
 	return append(files, os.NewFile(uintptr(pair[1]), "call notifications")), nil
 }
 
-// listenFilter hands each listen to the holder of the filter's listener and refuses io_uring_setup, whose
+const seccompRetUserNotif = 0x7fc00000
+
+// listenRules hands each listen to the holder of the filter's listener and refuses io_uring_setup, whose
 // rings listen without the call.
-func listenFilter(callNumbers architectureNumbers) []syscall.SockFilter {
-	return stackedFilter(callNumbers,
-		syscall.SockFilter{Code: jumpEqual, Jf: 1, K: callNumbers.listen},
-		syscall.SockFilter{Code: returnValue, K: 0x7fc00000}, // SECCOMP_RET_USER_NOTIF
-		syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 425},   // io_uring_setup, on every architecture
-		refuse)
+func listenRules(callNumbers architectureNumbers) []syscall.SockFilter {
+	return []syscall.SockFilter{
+		{Code: jumpEqual, Jf: 1, K: callNumbers.listen},
+		{Code: returnValue, K: seccompRetUserNotif},
+		{Code: jumpEqual, Jf: 1, K: 425}, // io_uring_setup, on every architecture
+		refuse}
 }
 
-// installListenFilter installs the listen filter and sends its listener over the descriptor. It is the launch image's
-// end of the socket whose other end receiveCallNotifications reads.
-func installListenFilter(descriptor int, callNumbers architectureNumbers) error {
-	filter := listenFilter(callNumbers)
+func sendListener(descriptor int, filter []syscall.SockFilter) error {
 	// The call is seccomp with SECCOMP_SET_MODE_FILTER. Its flags are NEW_LISTENER and WAIT_KILLABLE_RECV,
 	// under which a non-fatal signal leaves a received call waiting for its answer.
 	listener, _, errno := syscall.RawSyscall(seccompNumber, 1, 1<<3|1<<5, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]})))
@@ -81,9 +82,8 @@ func installListenFilter(descriptor int, callNumbers architectureNumbers) error 
 	return err
 }
 
-// answerListens answers the calls of the listener until every process under its filter has ended. It is a function,
-// so its defer closes the listener when this listener ends.
-func answerListens(listener int, ports []int) {
+// answerCalls answers the calls of the listener until no process runs under its filter.
+func answerCalls(listener int, ports []int) {
 	defer syscall.Close(listener)
 	for {
 		// The event 1 is POLLIN.
@@ -102,11 +102,17 @@ func answerListens(listener int, ports []int) {
 		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(listener), 0xc0502100, uintptr(unsafe.Pointer(&notification))); errno != 0 {
 			continue
 		}
-		// A seccomp_notif_resp holds the ID, the value, the negated error, and the flags. listenFor leaves the
-		// notification as it was, whose ID the response takes.
 		var response [24]byte
 		copy(response[:8], notification[:8])
-		binary.NativeEndian.PutUint32(response[16:], uint32(-int32(listenFor(listener, notification, ports))))
+		failure := syscall.EPERM
+		if binary.NativeEndian.Uint32(notification[16:]) == systemCallNumbers[runtime.GOARCH].listen {
+			failure = listenFor(listener, notification, ports)
+		} else if answerScheduling(notification) {
+			// The flag is SECCOMP_USER_NOTIF_FLAG_CONTINUE, under which the kernel makes the call.
+			failure = 0
+			binary.NativeEndian.PutUint32(response[20:], 1)
+		}
+		binary.NativeEndian.PutUint32(response[16:], uint32(-int32(failure)))
 		syscall.Syscall(syscall.SYS_IOCTL, uintptr(listener), 0xc0182101, uintptr(unsafe.Pointer(&response)))
 	}
 }

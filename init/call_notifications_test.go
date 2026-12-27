@@ -58,10 +58,10 @@ func net4Dial(port int) (int, error) {
 	return descriptor, syscall.Connect(descriptor, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}})
 }
 
-func TestListenFilterReportsListensAndRefusesIOURing(t *testing.T) {
+func TestListenRulesReportListensAndRefuseIOURing(t *testing.T) {
 	for name, callNumbers := range systemCallNumbers {
 		for number, expected := range map[uint32]uint32{callNumbers.listen: 0x7fc00000, 425: 0x00050001, callNumbers.socket: 0x7fff0000} {
-			if result := filterResult(t, listenFilter(callNumbers), callNumbers.architecture, number); result != expected {
+			if result := filterResult(t, stackedFilter(callNumbers, listenRules(callNumbers)...), callNumbers.architecture, number); result != expected {
 				t.Errorf("%s: the call %d gave %#x", name, number, result)
 			}
 		}

@@ -24,7 +24,13 @@ A statically linked command also goes without new executable memory: `mmap`, `mp
 
 `prlimit64` with a process number other than 0 fails with "Operation not permitted", so a process reads and sets its own resource limits alone, by the number 0, which C libraries and Go pass. Without this default, a process changes the limits of every process of its user, PID 1 included for user 0, because Landlock and no-new-privileges leave the call open. A program that sets another process's limits, such as a container runtime, disables the default. The default holds beside an `allowed_system_calls` list and without the system call filter.
 
-`setpriority`, `sched_setaffinity`, `sched_setscheduler`, and `ioprio_set` pass under every default and reach the other processes of a user. C libraries call the two `sched` calls with a thread's number, such as in `pthread_setaffinity_np`, and a seccomp filter cannot tell a thread of the caller from another process. A [user of its own](service-user-and-group.md) keeps a service's processes out of another service's reach.
+## Other processes' scheduling
+
+`setpriority`, `ioprio_set`, `sched_setaffinity`, `sched_setscheduler`, `sched_setparam`, and `sched_setattr` reach the threads of the caller's cgroup alone. A call on the number 0, the caller, passes. The process group and user forms of `setpriority` and `ioprio_set` fail with "Operation not permitted". A call on another number goes to PID 1 through a seccomp user notification. PID 1 has the kernel make the call where the number, read in the caller's PID namespace, names a thread of the caller's cgroup, and answers "Operation not permitted" otherwise. So `pthread_setaffinity_np` and `pthread_setschedparam` work on the threads of the service.
+
+A process without that notification reaches only the number 0 and the number of its command's first thread, which is the process's own. Its other threads and its children fail with "Operation not permitted". This holds for a `launch` without the init and for each process of an init that [drops its privileges](privilege-drop.md). It also holds for a `run_command` step without the cgroup `steps`, which takes cgroup2 and the metadata block. A process that already runs under a filter with a listener, such as a service of [the run mode](run.md) inside a service, is in the same position.
+
+The kernel takes one filter with a listener in a chain. A process with that filter therefore installs none of its own, and its `seccomp` call that asks for one fails with "Device or resource busy". A program that does, such as a container runtime with a seccomp notifier, or that schedules another process, disables the default.
 
 ## Protected paths
 
@@ -54,6 +60,7 @@ PID 1 attaches the program before each start to the cgroup of each service and h
 - `metadata_block` lets the process reach the metadata addresses.
 - `executable_mapping_block` lets a statically linked command make executable mappings.
 - `other_process_limits_block` lets the process call `prlimit64` on another process.
+- `other_process_scheduling_block` lets the process change the priority and scheduling of processes outside its cgroup.
 
 A step that writes kernel settings, and a service that sets the clock through a device, state what they need:
 

@@ -1709,8 +1709,6 @@ func launch(settings launchSettings, command []string) error {
 		return fmt.Errorf("no system call numbers for %s", runtime.GOARCH)
 	}
 	byDefault := !settings.disabled(systemCallFilterDefault)
-	// A list of ports to bind without a socket for its notifications refuses each listen.
-	refuseListen := !settings.OutsideDomains && (refusesListen(settings.confinement) || notifiesListens(settings.confinement) && settings.NotificationDescriptor == nil)
 	// The ioctl filter precedes the other one, which can refuse the prctl that installs a filter.
 	if settings.AllowedIoctls != nil {
 		if err := installFilter(ioctlFilter(*settings.AllowedIoctls, callNumbers)); err != nil {
@@ -1723,11 +1721,11 @@ func launch(settings launchSettings, command []string) error {
 			return fmt.Errorf("the filter of other processes' limits: %w", err)
 		}
 	}
-	if settings.NotificationDescriptor != nil {
-		if err := installListenFilter(*settings.NotificationDescriptor, callNumbers); err != nil {
-			return fmt.Errorf("reporting listens: %w", err)
-		}
+	if err := filterNotifiedCalls(&settings, callNumbers); err != nil {
+		return fmt.Errorf("the filter of notified calls: %w", err)
 	}
+	// A list of ports to bind without a socket for its notifications refuses each listen.
+	refuseListen := refusesListen(settings.confinement) || notifiesListens(settings.confinement) && settings.NotificationDescriptor == nil
 	if installsFilter(settings.confinement, byDefault) || refuseListen || refuseExecutableMappings {
 		filter := systemCallFilter(settings.AllowedSystemCalls, settings.AllowedSockets, settings.AllowedArguments, callNumbers, capabilityBits, byDefault, refuseListen, refuseExecutableMappings)
 		if err := installFilter(filter); err != nil {
@@ -1868,10 +1866,14 @@ func throughLaunch(command []string, files []*os.File, settings launchSettings, 
 		descriptor := 2 + len(files)
 		settings.NetworkNamespaceDescriptor = &descriptor
 	}
-	// A failure to make the notifications' socket fails closed here: the launch image refuses each listen, and the
-	// process reports that refusal as its own error.
-	if !settings.OutsideDomains && notifiesListens(settings.confinement) {
-		if received, err := receiveCallNotifications(*settings.BindTCPPorts, files); err == nil {
+	// An init that drops its privileges executes another program, which ends the answering of notifications.
+	listens := notifiesListens(settings.confinement)
+	if listens || loaded.DropPrivileges == nil && settings.notifiesScheduling() {
+		var ports []int
+		if listens {
+			ports = *settings.BindTCPPorts
+		}
+		if received, err := receiveCallNotifications(ports, files); err == nil {
 			files = received
 			descriptor := 2 + len(files)
 			settings.NotificationDescriptor = &descriptor
@@ -1914,7 +1916,14 @@ func waitBeforeStart(name string, pause time.Duration, ending <-chan struct{}) b
 // it and removes its cgroup. An init that keeps its privileges starts the helper again a restartPause
 // after each time it ends, and an init that drops them returns the error of the one start.
 func startHelper(name string, command []string, settings launchSettings, networkNamespace *os.File, cgroup string, files ...*os.File) (func(), error) {
+	passed := len(files)
 	command, files = throughLaunch(command, files, settings, networkNamespace, &cgroup)
+	// The files past the caller's are the namespace, which the caller closes, and the socket for call notifications,
+	// which ends with the helper.
+	notificationSockets := files[passed:]
+	if networkNamespace != nil {
+		notificationSockets = notificationSockets[1:]
+	}
 	var began time.Time
 	startVerified := func() (chan syscall.WaitStatus, error) {
 		began = time.Now()
@@ -1970,6 +1979,9 @@ func startHelper(name string, command []string, settings launchSettings, network
 	return func() {
 		close(ending)
 		<-ended
+		for _, file := range notificationSockets {
+			file.Close()
+		}
 	}, nil
 }
 

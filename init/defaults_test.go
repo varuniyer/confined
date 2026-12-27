@@ -76,7 +76,7 @@ func TestInitGivesAServiceAndAStepOfUser0TheDefaults(t *testing.T) {
 func TestInitLeavesOutEachDisabledDefault(t *testing.T) {
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("make-test-devices")+`, "capabilities": ["CAP_SYS_ADMIN"]}],
 		"services": [{"name": "first", "command": `+testCommandList("write-defaults-report", "disabled")+`, "wait": true,
-			"disabled_defaults": ["system_call_filter", "protected_paths", "private_devices", "executable_mapping_block", "other_process_limits_block"]},
+			"disabled_defaults": ["system_call_filter", "protected_paths", "private_devices", "executable_mapping_block", "other_process_limits_block", "other_process_scheduling_block"]},
 		{"name": "admin", "command": `+testCommandList("write-defaults-report", "admin")+`, "wait": true, "capabilities": ["CAP_SYS_ADMIN"]},
 		{"name": "last", "command": ["/bin/touch", "done"]}]}`)
 	for process, expected := range map[string][]string{
