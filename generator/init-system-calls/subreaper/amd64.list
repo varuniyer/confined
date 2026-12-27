@@ -1,3 +1,22 @@
+argument clone flags=331520
+argument fcntl cmd=1
+argument fcntl cmd=1030
+argument fcntl cmd=1031
+argument fcntl cmd=2
+argument fcntl cmd=3
+argument fcntl cmd=4
+argument getsockopt level=1 optname=3
+argument madvise advice=14
+argument madvise advice=15
+argument madvise advice=25
+argument madvise advice=4
+argument madvise advice=8
+argument mmap flags=34
+argument mmap flags=50
+argument mmap prot=0
+argument mmap prot=3
+argument mprotect prot=0
+argument prctl option=1398164801
 syscall 326
 syscall 424
 syscall 434
@@ -83,3 +102,5 @@ unresolved system call in syscall.RawSyscall
 unresolved system call in syscall.RawSyscall6
 unresolved system call in syscall.Syscall
 unresolved system call in syscall.Syscall6
+unrestricted mmap flags in runtime.mmap: UnOp t31 in runtime.vgetrandomGetState at vgetrandom_linux.go:54
+unrestricted mmap prot in runtime.mmap: UnOp t29 in runtime.vgetrandomGetState at vgetrandom_linux.go:54

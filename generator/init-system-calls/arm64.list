@@ -1,15 +1,62 @@
+argument clone flags=0
+argument clone flags=331520
+argument fcntl cmd=1
+argument fcntl cmd=1030
+argument fcntl cmd=1031
+argument fcntl cmd=2
+argument fcntl cmd=3
+argument fcntl cmd=4
+argument getsockopt level=1 optname=3
+argument getsockopt level=1 optname=38
+argument getsockopt level=1 optname=4
+argument getsockopt level=284 optname=1
+argument madvise advice=14
+argument madvise advice=15
+argument madvise advice=25
+argument madvise advice=4
+argument madvise advice=8
+argument mmap flags=34
+argument mmap flags=50
+argument mmap prot=0
+argument mmap prot=3
+argument mprotect prot=0
+argument prctl option=1
+argument prctl option=1398164801
+argument prctl option=22
+argument prctl option=24
+argument prctl option=38
+argument prctl option=47
+argument prctl option=65
+argument prctl option=66
+argument prctl option=8
+argument setsockopt level=1 optname=13
+argument setsockopt level=1 optname=2
+argument setsockopt level=1 optname=6
+argument setsockopt level=1 optname=7
+argument setsockopt level=1 optname=8
+argument setsockopt level=1 optname=9
+argument setsockopt level=41 optname=26
+argument setsockopt level=6 optname=1
+argument setsockopt level=6 optname=4
+argument setsockopt level=6 optname=5
+argument setsockopt level=6 optname=6
+ioctl 0x40082102 
 ioctl 0x540e 
 ioctl 0x5410 
 ioctl 0x5422 
 ioctl 0x8914 
+ioctl 0xc0182101 
+ioctl 0xc0502100 
 syscall 285
 syscall 424
 syscall 428
 syscall 429
 syscall 434
 syscall 435
+syscall 438
 syscall 439
 syscall 442
+syscall 443
 syscall 444
 syscall 445
 syscall 446
@@ -75,6 +122,7 @@ syscall SYS_NANOSLEEP
 syscall SYS_OPENAT
 syscall SYS_PIPE2
 syscall SYS_PIVOT_ROOT
+syscall SYS_PPOLL
 syscall SYS_PRCTL
 syscall SYS_PREAD64
 syscall SYS_PRLIMIT64
@@ -90,6 +138,7 @@ syscall SYS_RT_SIGPROCMASK
 syscall SYS_RT_SIGRETURN
 syscall SYS_SCHED_GETAFFINITY
 syscall SYS_SCHED_YIELD
+syscall SYS_SECCOMP
 syscall SYS_SENDFILE
 syscall SYS_SENDMSG
 syscall SYS_SENDTO
@@ -106,6 +155,7 @@ syscall SYS_SETUID
 syscall SYS_SHUTDOWN
 syscall SYS_SIGALTSTACK
 syscall SYS_SOCKET
+syscall SYS_SOCKETPAIR
 syscall SYS_SPLICE
 syscall SYS_SYMLINKAT
 syscall SYS_SYNC
@@ -127,3 +177,6 @@ unresolved system call in syscall.RawSyscall
 unresolved system call in syscall.RawSyscall6
 unresolved system call in syscall.Syscall
 unresolved system call in syscall.Syscall6
+unrestricted clone flags in syscall.forkAndExecInChild1: UnOp t71 in syscall.forkAndExecInChild1 at exec_linux.go:307
+unrestricted mmap flags in runtime.mmap: UnOp t31 in runtime.vgetrandomGetState at vgetrandom_linux.go:54
+unrestricted mmap prot in runtime.mmap: UnOp t29 in runtime.vgetrandomGetState at vgetrandom_linux.go:54
