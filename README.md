@@ -44,7 +44,7 @@ You need Go and a Linux machine with systemd, and `/etc/subuid` and `/etc/subgid
 - [Destinations](docs/destinations.md) covers the `destinations` setting: the addresses and ports that a service may connect and send to.
 - [A service's user and group](docs/service-user-and-group.md) covers the user and group numbers of a service and of each helper.
 - [An init that drops its privileges](docs/privilege-drop.md) covers the `drop_privileges` table and the subreaper.
-- [The generator](docs/generator.md) covers what the generator derives and its hand-written confinements.
+- [The generator](docs/generator.md) covers what the generator derives.
 - [Builds](docs/builds.md) covers the Go release, the modules, the checks, and the committed system call lists.
 - [CI on CodeCommit](docs/ci.md) covers the stack that checks each push and builds the next CI image from it.
 - [Repository layout](docs/layout.md) names what each directory holds.
