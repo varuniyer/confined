@@ -7,10 +7,16 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"unsafe"
 )
+
+// The number is RNDGETENTCNT, which every kernel answers on /dev/urandom.
+const entropyCountRequest = 0x80045200
 
 func init() {
 	// connect-unix prints the outcome of a connection to each stream socket, or of a datagram to each path
@@ -38,6 +44,31 @@ func init() {
 		must(err)
 		_, err = net.Dial("unix", listener.Addr().String())
 		fmt.Println(err)
+	}
+	testCommands["device-ioctls"] = func(arguments []string) {
+		device, err := syscall.Open(arguments[0], syscall.O_RDWR, 0)
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+		for _, argument := range arguments[1:] {
+			request, err := strconv.ParseUint(argument, 0, 32)
+			must(err)
+			var result [64]byte
+			_, _, errno := syscall.RawSyscall(syscall.SYS_IOCTL, uintptr(device), uintptr(request), uintptr(unsafe.Pointer(&result)))
+			fmt.Println(errno)
+		}
+	}
+	testCommands["report-descriptors"] = func(arguments []string) {
+		var open []int
+		for descriptor := 3; descriptor < 100; descriptor++ {
+			var status syscall.Stat_t
+			if syscall.Fstat(descriptor, &status) == nil && status.Mode&syscall.S_IFMT == syscall.S_IFIFO {
+				open = append(open, descriptor)
+			}
+		}
+		_, set := os.LookupEnv(reportVariable)
+		write(arguments[0], fmt.Sprintln(set, open))
 	}
 }
 
@@ -121,14 +152,108 @@ func TestConnectUnixPathsFailsOnAnOlderKernel(t *testing.T) {
 	}
 }
 
+func TestLaunchedProcessWithAPathListUsesItsListedDevicesAlone(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("a new mount namespace takes user 0")
+	}
+	ioctls := []string{"device-ioctls", "/dev/urandom", strconv.Itoa(entropyCountRequest)}
+	for settings, expected := range map[string]string{
+		`{"read_paths": ["/etc"], "devices": ["/dev/urandom"]}`: "errno 0\n",
+		// The device is in the root and open for writing, and only devices grants its ioctls.
+		`{"write_paths": ["/dev/urandom"]}`:        "permission denied\n",
+		`{"read_paths": ["/etc", "/dev/urandom"]}`: "permission denied\n",
+		`{"read_paths": ["/etc"]}`:                 "no such file or directory\n",
+	} {
+		if output, err := launchedOutput(t, settings, ioctls...); err != nil || output != expected {
+			t.Errorf("under %s the process printed %q %v in place of %q", settings, output, err, expected)
+		}
+	}
+}
+
+func TestIoctlFilter(t *testing.T) {
+	const allowed, notPermitted, killed = 0x7fff0000, 0x00050001, 0x80000000
+	callNumbers := systemCallNumbers[runtime.GOARCH]
+	requests := []uint32{0x5412, 0x541c}
+	for request := range uint32(1000) {
+		requests = append(requests, 0x1000+request)
+	}
+	filter := ioctlFilter(requests, callNumbers)
+	for _, call := range []struct {
+		description string
+		number      uint32
+		request     uint64
+		expected    uint32
+	}{
+		{"the first listed request", callNumbers.ioctl, 0x1000, allowed},
+		{"the last listed request", callNumbers.ioctl, 0x1000 + 999, allowed},
+		{"a listed request with bits above the low word", callNumbers.ioctl, 0x700001000, allowed},
+		{"an unlisted request", callNumbers.ioctl, 0x1000 + 1000, notPermitted},
+		{"a listed TIOCSTI", callNumbers.ioctl, 0x5412, notPermitted},
+		{"a listed TIOCLINUX", callNumbers.ioctl, 0x541c, notPermitted},
+		{"an x32 ioctl", 0x40000000 | 514, 0x1000, notPermitted},
+		{"io_uring_setup", 425, 0, notPermitted},
+		{"another call", callNumbers.write, 0, allowed},
+	} {
+		if result := filterResult(t, filter, callNumbers.architecture, call.number, 0, call.request); result != call.expected {
+			t.Errorf("%s gave %#x in place of %#x", call.description, result, call.expected)
+		}
+	}
+	if result := filterResult(t, filter, callNumbers.architecture^1, callNumbers.write); result != killed {
+		t.Errorf("a call of another architecture gave %#x", result)
+	}
+}
+
+func TestLaunchedProcessMakesTheListedIoctlsAlone(t *testing.T) {
+	long := strconv.Itoa(entropyCountRequest)
+	for request := range 1500 {
+		long += "," + strconv.Itoa(0x100000+request)
+	}
+	ioctls := []string{"device-ioctls", "/dev/urandom", strconv.Itoa(entropyCountRequest), "0x5401"}
+	list := `"allowed_ioctls": [` + long + `]`
+	for _, settings := range []string{
+		`{` + list + `}`,
+		`{` + list + `, "allowed_system_calls": [` + everySystemCall + `]}`,
+		`{` + list + `, "disabled_defaults": ["system_call_filter"]}`,
+		`{` + list + `, "read_paths": ["/etc"], "devices": ["/dev/urandom"]}`,
+	} {
+		if strings.Contains(settings, "read_paths") && os.Getuid() != 0 {
+			continue
+		}
+		if output, err := launchedOutput(t, settings, ioctls...); err != nil || output != "errno 0\noperation not permitted\n" {
+			t.Errorf("under %.80s the process printed %q %v", settings, output, err)
+		}
+	}
+	if output, err := launchedOutput(t, `{"allowed_ioctls": []}`, ioctls...); err != nil || output != "operation not permitted\noperation not permitted\n" {
+		t.Errorf("under an empty list the process printed %q %v", output, err)
+	}
+}
+
+func TestInitFailsTheStartOfAServiceWhoseLaunchFails(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"services": [
+		{"name": "broken", "command": ["/bin/true"], "read_paths": ["/nonexistent"]},
+		{"name": "fine", "wait": true, "command": `+testCommandList("report-descriptors", "descriptors")+`},
+		{"name": "last", "wait": true, "command": ["/bin/touch", "done"]}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line := "confined: broken: the first start failed: launch: the minimal root: /nonexistent: "; !strings.Contains(string(logged), line) || strings.Contains(string(logged), "broken: ended") || strings.Contains(string(logged), "fine: the") {
+		t.Errorf("the init logged %q, which lacks %q or reports another service", logged, line)
+	}
+	// The report's pipe and variable end with the launch image.
+	if report, err := os.ReadFile(directory + "/descriptors"); err != nil || string(report) != "false []\n" {
+		t.Errorf("the service reported %q %v", report, err)
+	}
+}
+
 func TestRefusedFileSettings(t *testing.T) {
 	for content, expected := range map[string]string{
 		`{"services": [{"name": "a", "command": ["/bin/true"], "connect_unix_paths": ["run"]}]}`:                 "other than an absolute path",
 		`{"services": [{"name": "a", "command": ["/bin/true"], "allowed_ioctls": [4294967296]}]}`:                "uint32",
 		`{"services": [{"name": "a", "command": ["/bin/true"], "outside_domains": true, "allowed_ioctls": []}]}`: "outside_domains",
-		`{"services": [{"name": "a", "command": ["/bin/true"], "allowed_ioctls": [0, 4294967295]}]}`:             "",
 		`{"drop_privileges": {"user_number": 1, "group_number": 1, "connect_unix_paths": []}}`:                   "connect_unix_paths",
 		`{"services": [{"name": "a", "command": ["/bin/true"], "connect_unix_paths": ["/run"]}]}`:                "",
+		`{"services": [{"name": "a", "command": ["/bin/true"], "allowed_ioctls": [0, 4294967295]}]}`:             "",
 	} {
 		var settings configuration
 		err := jsonv2.Unmarshal([]byte(content), &settings)
