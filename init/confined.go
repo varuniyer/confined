@@ -1455,9 +1455,9 @@ func launch(settings launchSettings, command []string) error {
 	}
 	handledPortAccesses := uint64(0)
 	rules := [][2]uint64{}
-	if settings.ConnectTCPPorts != nil || settings.BindTCPPorts != nil {
-		// Landlock's port rules pass every MPTCP socket, so a port list holds only where MPTCP is off or
-		// absent. The kernel lacks MPTCP where /proc/sys/net holds its ipv4 directory and no mptcp directory.
+	if settings.AllowedSockets == nil && (settings.ConnectTCPPorts != nil || settings.BindTCPPorts != nil) {
+		// Landlock's port rules pass every MPTCP socket, so a port list without
+		// allowed_sockets holds only where MPTCP is off or absent. The kernel lacks MPTCP where /proc/sys/net holds its ipv4 directory and no mptcp directory.
 		enabled, err := os.ReadFile("/proc/sys/net/mptcp/enabled")
 		_, errMPTCP := os.Stat("/proc/sys/net/mptcp")
 		_, errIPv4 := os.Stat("/proc/sys/net/ipv4")

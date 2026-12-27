@@ -95,7 +95,7 @@ Each helper runs under a system call filter: a `limited_listen` table and a `pri
 
 An empty `connect_tcp_ports` list keeps a limiter that forwards to a Unix socket from every TCP connection, and a proxy's list holds the ports of its destinations.
 
-Landlock's port rules pass every MPTCP socket, so a TCP port list holds only where `net.mptcp.enabled` reads 0. The init writes that value in each private network namespace it makes and, among its kernel settings, for the network that it starts in (see [The kernel settings](init-start.md#the-kernel-settings)). The launch stops with an error where a process with a port list would run with MPTCP on, and where it cannot read the value while `/proc/sys/net` lacks its `ipv4` directory or holds an `mptcp` one.
+Landlock's port rules pass every MPTCP socket, so a TCP port list without an `allowed_sockets` list, which keeps out MPTCP sockets, holds only where `net.mptcp.enabled` reads 0. The init writes that value in each private network namespace it makes and, among its kernel settings, for the network that it starts in (see [The kernel settings](init-start.md#the-kernel-settings)). The launch stops with an error where a process with a TCP port list and no `allowed_sockets` list would run with MPTCP on, and where it cannot read the value while `/proc/sys/net` lacks its `ipv4` directory or holds an `mptcp` one.
 
 ### A process's root
 
