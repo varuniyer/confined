@@ -687,7 +687,7 @@ func TestLaunchImageReportsACommandThatFailedToExecuteUnderAnyFilter(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lines := blockPassedOver + "confined: first: launch: not a directory\nconfined: first: ended with status 1\n"; !strings.HasPrefix(string(logged), lines) {
+	if lines := blockPassedOver + "confined: first: launch: not a directory\nconfined: first: the first start failed: launch: not a directory\n"; !strings.HasPrefix(string(logged), lines) {
 		t.Errorf("the init logged %q, which starts with other lines than %q", logged, lines)
 	}
 }
@@ -1066,5 +1066,23 @@ func TestServiceTakesItsCapabilitiesAndItsArgumentsFile(t *testing.T) {
 				t.Errorf("the service reported %q", written)
 			}
 		})
+	}
+}
+
+func TestInitFailsTheStartOfAServiceWhoseLaunchFails(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"services": [
+		{"name": "broken", "command": ["/bin/true"], "read_paths": ["/nonexistent"]},
+		{"name": "fine", "wait": true, "command": `+testCommandList("report-descriptors", "descriptors")+`},
+		{"name": "last", "wait": true, "command": ["/bin/touch", "done"]}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line := "confined: broken: the first start failed: launch: the minimal root: /nonexistent: "; !strings.Contains(string(logged), line) || strings.Contains(string(logged), "broken: ended") || strings.Contains(string(logged), "fine: the") {
+		t.Errorf("the init logged %q, which lacks %q or reports another service", logged, line)
+	}
+	// The report's pipe and variable end with the launch image.
+	if report, err := os.ReadFile(directory + "/descriptors"); err != nil || string(report) != "false []\n" {
+		t.Errorf("the service reported %q %v", report, err)
 	}
 }

@@ -987,18 +987,24 @@ func waitForEveryChild() {
 
 // The channel that start returns receives the child's wait status once the log copier has logged every line of the
 // child's output, or a second after the child ended while the copier still reads, and the copier then goes on.
-func start(name string, command, environment []string, files []*os.File, cgroup *string, limits map[string]string, endsInitWhenExited, unlimitedLog bool, cloneFlags uintptr) (int, chan syscall.WaitStatus, error) {
+// The report that start returns ends without content once the launch image executes its command.
+func start(name string, command, environment []string, files []*os.File, cgroup *string, limits map[string]string, endsInitWhenExited, unlimitedLog bool, cloneFlags uintptr) (int, chan syscall.WaitStatus, *os.File, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
+	}
+	report, reportWriter, err := os.Pipe()
+	if err != nil {
+		return 0, nil, nil, err
 	}
 	child := exec.Command(command[0], command[1:]...)
-	child.Env = append([]string{pathAssignment}, environment...)
-	child.Stdout, child.Stderr, child.ExtraFiles = writer, writer, files
+	child.Stdout, child.Stderr, child.ExtraFiles = writer, writer, append(slices.Clone(files), reportWriter)
+	// Of two entries of one name, the child gets the later one, so the service's environment cannot replace this one.
+	child.Env = append(append([]string{pathAssignment}, environment...), reportVariable+"="+strconv.Itoa(2+len(child.ExtraFiles)))
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if cgroup != nil {
 		if err := os.MkdirAll(*cgroup, 0o755); err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
 		// Each limit is a file of the cgroup and its content, written before the child exists.
 		for file, content := range limits {
@@ -1009,7 +1015,7 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 				continue
 			}
 			if err := os.WriteFile(*cgroup+"/"+file, []byte(content), 0o644); err != nil {
-				return 0, nil, err
+				return 0, nil, nil, err
 			}
 		}
 		// System V objects and POSIX message queues live in the interprocess communication namespace, which ends with its last process.
@@ -1032,9 +1038,11 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 	}
 	waitStatusChannelsLock.Unlock()
 	writer.Close()
+	reportWriter.Close()
 	if err != nil {
 		reader.Close()
-		return 0, nil, err
+		report.Close()
+		return 0, nil, nil, err
 	}
 	logCopiers.Add(1)
 	go func() {
@@ -1056,7 +1064,7 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		}
 		done <- status
 	}()
-	return pid, done, nil
+	return pid, done, report, nil
 }
 
 // writersClosed reports whether every write end of the pipe is closed, whatever the pipe still holds.
@@ -1139,10 +1147,12 @@ func perform(index int, configuredStep step) error {
 		}
 		// A step stays outside every Landlock domain.
 		command, files := throughLaunch(resolvedCommand(configuredStep.RunCommand), nil, launchSettings{Capabilities: configuredStep.Capabilities, OutsideDomains: true, defaultSettings: configuredStep.defaultSettings}, nil, cgroup)
-		pid, done, err := start(configuredStep.RunCommand[0], command, nil, files, nil, nil, false, false, 0)
+		pid, done, report, err := start(configuredStep.RunCommand[0], command, nil, files, nil, nil, false, false, 0)
 		if err != nil {
 			return err
 		}
+		// A step that failed to launch ends with a status other than 0.
+		report.Close()
 		select {
 		case status := <-done:
 			if status.ExitStatus() != 0 {
@@ -1592,8 +1602,12 @@ var errNeverExecuted = fmt.Errorf("the launch image never executed the command")
 
 // verify stops the machine and stays in its call when the kernel reports a started service otherwise than
 // its configuration, and it kills a launch image that still runs and returns errNeverExecuted. It
-// repeats the comparison for five seconds, the time a child may take to reach its image. An ended service passes.
-func verify(pid int, configuredService service, cgroup string, networkNamespace *os.File) error {
+// repeats that for five seconds. It returns the error that the launch image reported.
+func verify(pid int, configuredService service, cgroup string, networkNamespace, report *os.File) error {
+	deadline := time.Now().Add(5 * time.Second)
+	if err := launchFailure(report, deadline); err != nil {
+		return err
+	}
 	// The launch image is the init's own file, which a command of that file never leaves.
 	var own, command syscall.Stat_t
 	syscall.Stat("/proc/self/exe", &own)
@@ -1666,7 +1680,7 @@ func verify(pid int, configuredService service, cgroup string, networkNamespace 
 		return nil
 	}
 	mismatch := compare()
-	for deadline := time.Now().Add(5 * time.Second); mismatch != nil && time.Now().Before(deadline); mismatch = compare() {
+	for ; mismatch != nil && time.Now().Before(deadline); mismatch = compare() {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if mismatch == errNeverExecuted {
@@ -1753,16 +1767,17 @@ func startHelper(name string, command []string, settings launchSettings, network
 		began = time.Now()
 		var pid int
 		var done chan syscall.WaitStatus
+		var report *os.File
 		var err error
 		// A helper in a private network namespace reaches only the addresses of that namespace.
 		if networkNamespace == nil {
 			_, err = blockMetadata(cgroup, nil)
 		}
 		if err == nil {
-			pid, done, err = start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", swapLimit: "0", "pids.max": "256"}, true, false, 0)
+			pid, done, report, err = start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", swapLimit: "0", "pids.max": "256"}, true, false, 0)
 		}
 		if err == nil {
-			if err = verify(pid, service{Name: name, userAndGroup: settings.userAndGroup, confinement: settings.confinement}, cgroup, networkNamespace); err != nil {
+			if err = verify(pid, service{Name: name, userAndGroup: settings.userAndGroup, confinement: settings.confinement}, cgroup, networkNamespace, report); err != nil {
 				<-done
 			}
 		}
@@ -2016,6 +2031,7 @@ func supervise(configuredService service, started chan<- error) {
 		}
 		var pid int
 		var done chan syscall.WaitStatus
+		var report *os.File
 		began := time.Now()
 		if err == nil {
 			limits := map[string]string{"pids.max": "4096"}
@@ -2043,11 +2059,11 @@ func supervise(configuredService service, started chan<- error) {
 				if configuredService.ImageRoot != nil {
 					cloneFlags = syscall.CLONE_NEWPID
 				}
-				pid, done, err = start(configuredService.Name, arguments, configuredService.Environment, files, &cgroup, limits, configuredService.Restart, configuredService.UnlimitedLog, cloneFlags)
+				pid, done, report, err = start(configuredService.Name, arguments, configuredService.Environment, files, &cgroup, limits, configuredService.Restart, configuredService.UnlimitedLog, cloneFlags)
 			}
 		}
 		if done != nil {
-			if err = verify(pid, configuredService, cgroup, networkNamespace); err != nil {
+			if err = verify(pid, configuredService, cgroup, networkNamespace, report); err != nil {
 				<-done
 				done = nil
 			}
@@ -2153,9 +2169,13 @@ func main() {
 	if !isInit {
 		err := fmt.Errorf("a process other than PID 1 takes the arguments launch <settings> <command>... or run <configuration> <cgroup>")
 		if len(os.Args) > 3 && os.Args[1] == "launch" {
+			reportDescriptor := takeReportDescriptor()
 			var settings launchSettings
 			if err = json.Unmarshal([]byte(os.Args[2]), &settings); err == nil {
 				err = launch(settings, os.Args[3:])
+			}
+			if reportDescriptor != nil {
+				syscall.Write(*reportDescriptor, []byte(err.Error()))
 			}
 		}
 		fmt.Fprintln(os.Stderr, "launch:", err)

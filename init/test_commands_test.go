@@ -125,6 +125,18 @@ var testCommands map[string]func(arguments []string)
 // The map is built in init because the test commands name each other through startDetachedTestCommand.
 func init() {
 	testCommands = map[string]func(arguments []string){
+		// report-descriptors prints whether the report variable is set and the pipes that are open from 3 on.
+		"report-descriptors": func(arguments []string) {
+			var open []int
+			for descriptor := 3; descriptor < 100; descriptor++ {
+				var status syscall.Stat_t
+				if syscall.Fstat(descriptor, &status) == nil && status.Mode&syscall.S_IFMT == syscall.S_IFIFO {
+					open = append(open, descriptor)
+				}
+			}
+			_, set := os.LookupEnv(reportVariable)
+			write(arguments[0], fmt.Sprintln(set, open))
+		},
 		// set-up-machine gives the test binary the namespaces' root of a machine and then becomes the binary that its
 		// first argument names, under an environment as a kernel command line can give.
 		"set-up-machine": func(arguments []string) {
