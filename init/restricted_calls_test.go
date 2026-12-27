@@ -240,7 +240,7 @@ func TestConfigurationRefusesInvalidTasksMaxSocketsAndBindPorts(t *testing.T) {
 }
 
 func launchRestrictedCommand(t *testing.T, settings string, arguments ...string) string {
-	output, err := launchedOutput(t, settings, append([]string{"restricted-command"}, arguments...)...)
+	output, err := launchedOutput(t, settings, "restricted-command", arguments...)
 	if err != nil {
 		t.Errorf("the launch with %s: %v %s", settings, err, output)
 	}

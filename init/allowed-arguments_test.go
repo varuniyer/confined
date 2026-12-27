@@ -90,7 +90,7 @@ func TestLaunchedProcessMakesCallsWithTheListedArgumentsAlone(t *testing.T) {
 		settings = append(settings, `{`+list+`, "user_number": 1001, "group_number": 1001}`, `{`+list+`, "capabilities": ["CAP_SYS_ADMIN"]}`)
 	}
 	for _, setting := range settings {
-		if output, err := launchedOutput(t, setting, calls...); err != nil || output != "0\n1\n0\n1\n" {
+		if output, err := launchedOutput(t, setting, "test-command", calls...); err != nil || output != "0\n1\n0\n1\n" {
 			t.Errorf("%s under %.90s the process printed %q %v", runtime.GOARCH, setting, output, err)
 		}
 	}

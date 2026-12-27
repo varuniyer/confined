@@ -72,8 +72,9 @@ func init() {
 	}
 }
 
-func launchedOutput(t *testing.T, settings string, arguments ...string) (string, error) {
-	output, err := exec.Command(os.Args[0], append([]string{"launch", settings, os.Args[0], "test-command"}, arguments...)...).CombinedOutput()
+// launchedOutput launches the test binary, whose first argument names the kind of command that it runs.
+func launchedOutput(t *testing.T, settings, kind string, arguments ...string) (string, error) {
+	output, err := exec.Command(os.Args[0], append([]string{"launch", settings, os.Args[0], kind}, arguments...)...).CombinedOutput()
 	return string(output), err
 }
 
@@ -118,15 +119,15 @@ func TestLaunchedProcessReachesTheSocketsOfListedDirectoriesAlone(t *testing.T) 
 		`{"connect_unix_paths": []}`:                                denied + denied + denied + denied,
 		`{}`:                                                        permitted + permitted + permitted + permitted,
 	} {
-		if output, err := launchedOutput(t, settings, sockets...); err != nil || output != expected {
+		if output, err := launchedOutput(t, settings, "test-command", sockets...); err != nil || output != expected {
 			t.Errorf("under %s the process printed %q %v in place of %q", settings, output, err, expected)
 		}
 	}
 	writable := t.TempDir()
-	if output, err := launchedOutput(t, `{"write_paths": ["`+writable+`"]}`, "connect-own-socket", writable+"/own"); err != nil || output != "<nil>\n" {
+	if output, err := launchedOutput(t, `{"write_paths": ["`+writable+`"]}`, "test-command", "connect-own-socket", writable+"/own"); err != nil || output != "<nil>\n" {
 		t.Errorf("a connection to a socket of the domain itself gave %q %v", output, err)
 	}
-	if output, err := launchedOutput(t, `{"connect_unix_paths": ["`+allowed+`/stream"]}`, sockets...); err == nil || !strings.Contains(output, "lists directories") {
+	if output, err := launchedOutput(t, `{"connect_unix_paths": ["`+allowed+`/stream"]}`, "test-command", sockets...); err == nil || !strings.Contains(output, "lists directories") {
 		t.Errorf("a socket in place of a directory gave %q %v", output, err)
 	}
 }
@@ -136,7 +137,7 @@ func TestLaunchedProcessWritesBelowAListedRootDirectory(t *testing.T) {
 		t.Skip("a new mount namespace takes user 0")
 	}
 	settings := `{"read_paths": ["/"], "write_paths": ["/"], "execute_paths": ["/"]}`
-	if output, err := launchedOutput(t, settings, "connect-own-socket", t.TempDir()+"/own"); err != nil || output != "<nil>\n" {
+	if output, err := launchedOutput(t, settings, "test-command", "connect-own-socket", t.TempDir()+"/own"); err != nil || output != "<nil>\n" {
 		t.Errorf("a socket made below the listed root directory gave %q %v", output, err)
 	}
 }
@@ -164,7 +165,7 @@ func TestLaunchedProcessWithAPathListUsesItsListedDevicesAlone(t *testing.T) {
 		`{"read_paths": ["/etc", "/dev/urandom"]}`: "permission denied\n",
 		`{"read_paths": ["/etc"]}`:                 "no such file or directory\n",
 	} {
-		if output, err := launchedOutput(t, settings, ioctls...); err != nil || output != expected {
+		if output, err := launchedOutput(t, settings, "test-command", ioctls...); err != nil || output != expected {
 			t.Errorf("under %s the process printed %q %v in place of %q", settings, output, err, expected)
 		}
 	}
@@ -219,11 +220,11 @@ func TestLaunchedProcessMakesTheListedIoctlsAlone(t *testing.T) {
 		if strings.Contains(settings, "read_paths") && os.Getuid() != 0 {
 			continue
 		}
-		if output, err := launchedOutput(t, settings, ioctls...); err != nil || output != "errno 0\noperation not permitted\n" {
+		if output, err := launchedOutput(t, settings, "test-command", ioctls...); err != nil || output != "errno 0\noperation not permitted\n" {
 			t.Errorf("under %.80s the process printed %q %v", settings, output, err)
 		}
 	}
-	if output, err := launchedOutput(t, `{"allowed_ioctls": []}`, ioctls...); err != nil || output != "operation not permitted\noperation not permitted\n" {
+	if output, err := launchedOutput(t, `{"allowed_ioctls": []}`, "test-command", ioctls...); err != nil || output != "operation not permitted\noperation not permitted\n" {
 		t.Errorf("under an empty list the process printed %q %v", output, err)
 	}
 }
