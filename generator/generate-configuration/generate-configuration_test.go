@@ -92,3 +92,26 @@ func TestConfigurationRefusesARepeatedKey(t *testing.T) {
 		t.Errorf("want a refusal of the repeated key, got %v", err)
 	}
 }
+
+func TestArgumentRulesLeaveOutUnrestrictedArguments(t *testing.T) {
+	list := `argument madvise advice=4
+argument madvise advice=8
+argument mmap flags=2
+argument mmap flags=32
+argument mmap prot=1
+argument prctl option=15
+argument setsockopt level=1 optname=2
+argument setsockopt level=1 optname=6
+argument setsockopt level=6 optname=1
+argument setsockopt level=6
+argument fcntl cmd=1
+unrestricted setsockopt optname in example.f: a value
+unrestricted mmap prot in example.g: a value
+unrestricted fcntl cmd in example.h: a value
+`
+	merged, warnings, err := mergeArguments(json.RawMessage(`{"fcntl": [{"cmd": ["F_GETFD"]}]}`), list)
+	expected := `{"fcntl":[{"cmd":["F_GETFD"]}],"madvise":[{"advice":[4,8]}],"mmap":[{"flags":[34]}],"prctl":[{"option":[15]}],"setsockopt":[{"level":[1],"optname":[2,6]},{"level":[6]}]}`
+	if err != nil || string(merged) != expected || len(warnings) != 2 {
+		t.Errorf("got %s, %q, %v", merged, warnings, err)
+	}
+}
