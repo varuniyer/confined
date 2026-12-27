@@ -45,6 +45,10 @@ func TestMain(testSuite *testing.M) {
 		fmt.Fprintf(os.Stderr, "in the subreaper's place: %v, %v\n", errOpen, errConnect)
 		time.Sleep(time.Minute)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "reach" {
+		reach(os.Args[2:])
+		os.Exit(0)
+	}
 	// The test binary under this argument connects to the address and stays.
 	if len(os.Args) > 2 && os.Args[1] == "connect-and-stay" {
 		net.Dial("tcp4", os.Args[2])
