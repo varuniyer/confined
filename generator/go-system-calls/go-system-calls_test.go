@@ -104,3 +104,35 @@ func TestFilterLeavesOutTheNewFunctionOfAPoolThatNothingTakesFrom(t *testing.T) 
 		t.Fatalf("the filter holds %d or lacks %d: %v", syncFileRange, getppid, allowed)
 	}
 }
+
+// The values are the kernel's: the levels 1 and 6, the names SO_KEEPALIVE 9 and TCP_NODELAY 1, and the
+// protections PROT_READ 1 and PROT_WRITE 2.
+func TestArgumentsAreTracedToTheirConstants(t *testing.T) {
+	commands := buildCommands(t)
+	for _, architecture := range []string{"arm64", "amd64"} {
+		operations := exec.Command(filepath.Join(commands, "go-system-calls"), "./testdata/arguments")
+		operations.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+architecture)
+		printed, err := operations.Output()
+		if err != nil {
+			t.Fatalf("go-system-calls: %v", err)
+		}
+		lines := strings.Split(string(printed), "\n")
+		for _, expected := range []string{"argument prctl option=3", "argument prctl option=7", "argument setsockopt level=6 optname=1",
+			"argument setsockopt level=1 optname=9", "argument setsockopt level=1", "argument mprotect prot=1", "argument mprotect prot=3"} {
+			if !slices.Contains(lines, expected) {
+				t.Errorf("%s: the list lacks %q", architecture, expected)
+			}
+		}
+		for _, call := range []string{"setsockopt optname", "madvise advice"} {
+			if !slices.ContainsFunc(lines, func(line string) bool {
+				return strings.HasPrefix(line, "unrestricted "+call+" in ") && strings.Contains(line, "arguments")
+			}) {
+				t.Errorf("%s: the list lacks an unrestricted line for %s of the program:\n%s", architecture, call, printed)
+			}
+		}
+		// A combination of one call's level with another's name would widen the pairs.
+		if slices.Contains(lines, "argument setsockopt level=6 optname=9") {
+			t.Errorf("%s: the list pairs a level with another call's name", architecture)
+		}
+	}
+}

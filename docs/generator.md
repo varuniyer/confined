@@ -35,6 +35,12 @@ go-system-calls . -data-directory > server.list
 
 Where a branch compares one of these arguments, `os.Args[i]`, with a string constant, `go-system-calls` follows the branch that the argument takes, so a command such as `hash` stays out of the list of a service whose arguments start another command. It follows every branch on an argument past the listed ones, such as one that an `arguments_file` adds, and every branch of a program that writes `os.Args`.
 
+## The arguments of a Go program's calls
+
+`go-system-calls` also follows each argument that `allowed_arguments` limits back to constants: through parameters to every caller, through function values, local variables, and bitwise ors, and in the runtime's functions, which assembly calls. It prints each combination of values on an `argument` line, and on an `unrestricted` line each argument that it cannot follow on some path, with the value that stopped it.
+
+The `mmap` arguments of every program that uses the runtime's `getrandom` stay unrestricted, because the kernel states them as the program runs, as do the `clone` flags of a program that can execute another program.
+
 ## A configuration with generated settings
 
 `generate-configuration` prints a configuration with each service's derived settings in place:

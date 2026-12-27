@@ -40,6 +40,12 @@ func ByNumber(program *ssa.Program) map[int64]string {
 	return systemCallNames
 }
 
+// LowercaseName returns the name that allowed_arguments and the architecture's number table give a system call, from its
+// SYS_ constant or that name itself.
+func LowercaseName(constantName string) string {
+	return strings.ToLower(strings.TrimPrefix(constantName, "SYS_"))
+}
+
 // Stores returns every store to a package variable, or to an element of the slice that it holds.
 func Stores(functions map[*ssa.Function]bool) map[*ssa.Global][]*ssa.Store {
 	stores := map[*ssa.Global][]*ssa.Store{}

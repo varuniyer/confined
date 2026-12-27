@@ -1,6 +1,6 @@
-// The go-system-calls command prints the system calls and ioctl requests that a Go program's main function
-// can reach and the system calls that the runtime's assembly defines, as the "syscall", "ioctl", and
-// "unresolved" lines that allowed-system-calls reads. A number computed as the program runs is unresolved.
+// The go-system-calls command prints the system calls that a Go program's main function and the runtime's assembly
+// can make, its ioctl requests, and the arguments of the calls that allowed_arguments limits, as the "syscall", "ioctl",
+// "argument", "unrestricted", and "unresolved" (a computed number) lines.
 package main
 
 import (
@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"go/constant"
 	"go/types"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -123,6 +125,7 @@ func main() {
 		}
 	}
 	resolver := newValueResolver(program, functions, roots, linked)
+	argumentLines := resolver.argumentsOfCalls(systemCallNames, stores)
 	for function := range reachable {
 		for _, block := range function.Blocks {
 			for _, instruction := range block.Instrs {
@@ -176,6 +179,11 @@ func main() {
 						name = systemCallNames[systemCallNumber]
 					}
 					systemCalls[name] = true
+					call := systemcallnames.LowercaseName(name)
+					// The calls of runtimeCalls show the arguments of the runtime's assembly.
+					if allowedArguments[call] != nil && !slices.Contains(slices.Collect(maps.Values(runtimeCalls)), call) {
+						resolver.addArgumentLines(argumentLines, call, nil, nil)
+					}
 				}
 			}
 		}
@@ -185,6 +193,9 @@ func main() {
 		for item := range items {
 			lines = append(lines, prefix+" "+item)
 		}
+	}
+	for line := range argumentLines {
+		lines = append(lines, line)
 	}
 	sort.Strings(lines)
 	fmt.Println(strings.Join(lines, "\n"))

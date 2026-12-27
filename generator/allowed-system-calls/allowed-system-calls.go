@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"confined/generator/systemcallnames"
 	"confined/generator/systemcallnumbers"
 
 	// The import keeps the module that generate.go reads among go.mod's requirements.
@@ -37,7 +38,7 @@ func run(architecture string, listPaths []string) error {
 			fields := strings.Fields(lines.Text())
 			if len(fields) == 2 && fields[0] == "syscall" {
 				numberOrName := fields[1]
-				systemCallNumber, known := architectureNumbers[strings.ToLower(strings.TrimPrefix(numberOrName, "SYS_"))]
+				systemCallNumber, known := architectureNumbers[systemcallnames.LowercaseName(numberOrName)]
 				if parsed, err := strconv.ParseInt(numberOrName, 10, 32); err == nil {
 					systemCallNumber, known = parsed, true
 				}

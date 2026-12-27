@@ -9,12 +9,34 @@ import (
 	"slices"
 	"strings"
 
+	"confined/generator/systemcallnames"
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/callgraph/rta"
 	"golang.org/x/tools/go/callgraph/vta"
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/types/typeutil"
 )
+
+// allowedArguments holds each call whose arguments allowed_arguments limits, as groups of arguments that are read
+// together, each argument at its index among the call's.
+var allowedArguments = map[string][][]argument{
+	"prctl":      {{{"option", 0}}},
+	"fcntl":      {{{"cmd", 1}}},
+	"clone":      {{{"flags", 0}}},
+	"setsockopt": {{{"level", 1}, {"optname", 2}}},
+	"getsockopt": {{{"level", 1}, {"optname", 2}}},
+	"mmap":       {{{"prot", 2}}, {{"flags", 3}}},
+	"mprotect":   {{{"prot", 2}}},
+	"madvise":    {{{"advice", 2}}},
+}
+
+type argument struct {
+	name  string
+	index int
+}
+
+// runtimeCalls names the runtime's assembly functions that make a limited call with their own arguments.
+var runtimeCalls = map[string]string{"runtime.sysMmap": "mmap", "runtime.madvise": "madvise", "runtime.clone": "clone"}
 
 // A valueResolver follows values back to constants through the program's calls. linkedDeclarations maps a function
 // to its //go:linkname declarations, whose calls pass it values too.
@@ -70,6 +92,52 @@ func newValueResolver(program *ssa.Program, functions map[*ssa.Function]bool, ro
 		}
 	}
 	return resolver
+}
+
+// argumentsOfCalls returns the "argument" and "unrestricted" lines of every limited call of the runnable functions.
+func (r *valueResolver) argumentsOfCalls(systemCallNames map[int64]string, stores map[*ssa.Global][]*ssa.Store) map[string]bool {
+	lines := map[string]bool{}
+	var heldAsValue []string
+	for function := range r.runnable {
+		for _, block := range function.Blocks {
+			for _, instruction := range block.Instrs {
+				call, isCall := instruction.(ssa.CallInstruction)
+				// A raw system call function that the program holds as a value takes arguments that only the holder of the value passes.
+				for _, operand := range instruction.Operands(nil) {
+					if held, is := (*operand).(*ssa.Function); is && systemcallnames.IsRaw(held) && (!isCall || operand != &call.Common().Value) {
+						heldAsValue = append(heldAsValue, held.String()+" held as a value in "+function.String())
+					}
+				}
+				if !isCall {
+					continue
+				}
+				callee := call.Common().StaticCallee()
+				if callee == nil || len(call.Common().Args) == 0 {
+					continue
+				}
+				arguments := call.Common().Args
+				if wrapped, is := runtimeCalls[callee.String()]; is {
+					r.addArgumentLines(lines, wrapped, arguments, function)
+				}
+				if !systemcallnames.IsRaw(callee) {
+					continue
+				}
+				if value, isConstant := systemcallnames.Number(arguments[0], stores).(*ssa.Const); isConstant {
+					r.addArgumentLines(lines, systemcallnames.LowercaseName(systemCallNames[value.Int64()]), arguments[1:], function)
+				}
+			}
+		}
+	}
+	if len(heldAsValue) > 0 {
+		for call, groups := range allowedArguments {
+			for _, group := range groups {
+				for _, item := range group {
+					lines[fmt.Sprintf("unrestricted %s %s in the program: %s", call, item.name, slices.Min(heldAsValue))] = true
+				}
+			}
+		}
+	}
+	return lines
 }
 
 // A number is what one value holds on one path, unresolved where the analysis cannot follow it there.
@@ -333,4 +401,42 @@ func (r *valueResolver) describe(value ssa.Value) string {
 		description += fmt.Sprintf(" at %s:%d", filepath.Base(position.Filename), position.Line)
 	}
 	return description
+}
+
+// addArgumentLines adds to lines the "argument" lines of the call that passes these arguments, numbered as the
+// system call's. Where resolve leaves an argument unresolved, the analysis has no full list of its values, so the
+// service takes every value, and the line says "unrestricted", apart from the "unresolved" lines of numbers.
+func (r *valueResolver) addArgumentLines(lines map[string]bool, call string, arguments []ssa.Value, caller *ssa.Function) {
+	for _, group := range allowedArguments[call] {
+		var values []ssa.Value
+		for _, item := range group {
+			if item.index < len(arguments) {
+				values = append(values, arguments[item.index])
+			}
+		}
+		combinations, unresolved := [][]number(nil), map[int]string{}
+		if len(values) == len(group) {
+			combinations, unresolved = r.resolve(values)
+		} else {
+			for index := range group {
+				unresolved[index] = "a call without the argument"
+			}
+		}
+		for index, description := range unresolved {
+			lines[fmt.Sprintf("unrestricted %s %s in %s: %s", call, group[index].name, caller, description)] = true
+		}
+		// A line names the leading arguments that a path knows.
+		for _, numbers := range combinations {
+			line := "argument " + call
+			for index, held := range numbers {
+				if !held.known {
+					break
+				}
+				line += fmt.Sprintf(" %s=%d", group[index].name, uint32(held.bits))
+			}
+			if line != "argument "+call {
+				lines[line] = true
+			}
+		}
+	}
 }
