@@ -28,7 +28,7 @@ Under an SELinux policy, the domain of the init needs `mounton` on the types of 
 
 ## Private devices
 
-The process's `/dev` holds `null`, `zero`, `full`, `random`, `urandom`, `tty`, a `pts` and a `shm` of its own, and the links `fd`, `stdin`, `stdout`, `stderr`, and `ptmx`. `devices` lists more paths below `/dev`, such as `/dev/ptp0`, each of which appears under that path. A listed device that is missing at the start fails the start. A process with `read_paths`, `write_paths`, or `execute_paths` holds the devices that those lists name, and ignores `devices`.
+The process's `/dev` holds `null`, `zero`, `full`, `random`, `urandom`, `tty`, a `pts` and a `shm` of its own, and the links `fd`, `stdin`, `stdout`, `stderr`, and `ptmx`. `devices` lists more paths below `/dev`, such as `/dev/ptp0`, each of which appears under that path. A listed device that is missing at the start fails the start. A process with `read_paths`, `write_paths`, or `execute_paths` holds the devices that those lists and `devices` name. Each entry of `devices` permits it to read, write, and make `ioctl` requests on the device, or on the devices below a listed directory. A device that only a path list names takes the reads and writes of that list alone.
 
 A mount that a process makes in its mount namespace ends with the process. The [subreaper](privilege-drop.md), and a process whose list names `CAP_SYS_ADMIN`, therefore keep the mount namespace of the init, with its `/proc`, `/sys`, and `/dev`: the latter could unmount them, and it mounts filesystems for the machine. A step that mounts a filesystem lists the capability.
 

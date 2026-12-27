@@ -125,6 +125,21 @@ var testCommands map[string]func(arguments []string)
 // The map is built in init because the test commands name each other through startDetachedTestCommand.
 func init() {
 	testCommands = map[string]func(arguments []string){
+		// device-ioctls opens the device for reading and writing and prints each request's error.
+		"device-ioctls": func(arguments []string) {
+			device, err := syscall.Open(arguments[0], syscall.O_RDWR, 0)
+			if err != nil {
+				fmt.Println(err)
+				return
+			}
+			for _, argument := range arguments[1:] {
+				request, err := strconv.ParseUint(argument, 0, 32)
+				must(err)
+				var result [64]byte
+				_, _, errno := syscall.RawSyscall(syscall.SYS_IOCTL, uintptr(device), uintptr(request), uintptr(unsafe.Pointer(&result)))
+				fmt.Println(errno)
+			}
+		},
 		// report-descriptors prints whether the report variable is set and the pipes that are open from 3 on.
 		"report-descriptors": func(arguments []string) {
 			var open []int

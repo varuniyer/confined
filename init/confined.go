@@ -1379,10 +1379,11 @@ func launch(settings launchSettings, command []string) error {
 		}
 		syscall.Close(*settings.NetworkNamespaceDescriptor)
 	}
+	devices := settings.listedDevices()
 	capabilityBits := listedCapabilities(settings.Capabilities)
 	protects, privateDevices := mountDefaults(settings.defaultSettings, capabilityBits, settings.listsPaths())
 	if settings.ImageRoot != nil {
-		if err := enterImageRoot(*settings.ImageRoot, settings.listedDevices()); err != nil {
+		if err := enterImageRoot(*settings.ImageRoot, devices); err != nil {
 			return fmt.Errorf("the image's root: %w", err)
 		}
 		path, err := exec.LookPath(command[0])
@@ -1398,7 +1399,7 @@ func launch(settings launchSettings, command []string) error {
 		}
 		if err == nil && privateDevices {
 			var openedDevices []tree
-			if openedDevices, err = openDevices(settings.listedDevices()); err == nil {
+			if openedDevices, err = openDevices(devices); err == nil {
 				err = mountDevices(openedDevices)
 			}
 		}
@@ -1439,6 +1440,7 @@ func launch(settings launchSettings, command []string) error {
 				readPaths = append(readPaths, *list...)
 			}
 		}
+		readPaths = append(readPaths, devices...)
 		if settings.ConnectUnixPaths != nil {
 			readPaths = append(readPaths, *settings.ConnectUnixPaths...)
 		}
@@ -1568,10 +1570,16 @@ func launch(settings launchSettings, command []string) error {
 		}
 		// Each list's accesses are LANDLOCK_ACCESS_FS bits: EXECUTE 1, WRITE_FILE 2, READ_FILE 4, READ_DIR 8, REMOVE_DIR
 		// 16, REMOVE_FILE 32, MAKE_DIR 128, MAKE_REG 256, MAKE_SOCK 512, MAKE_FIFO 1024, MAKE_SYM 4096, REFER 8192, TRUNCATE 16384.
+		// A device takes WRITE_FILE, READ_FILE, READ_DIR where the entry is a directory, and IOCTL_DEV 32768.
+		// The domain takes a rule for a device only where it handles the accesses of files.
+		if !restrictsFiles {
+			devices = nil
+		}
 		for _, list := range []struct {
 			paths  *[]string
 			access uint64
 		}{
+			{&devices, 2 | 4 | 8 | 32768},
 			{settings.ConnectUnixPaths, socketAccess},
 			{settings.ReadPaths, 4 | 8},
 			{settings.WritePaths, 2 | 4 | 8 | 16 | 32 | 128 | 256 | 512 | 1024 | 4096 | 8192 | 16384},
