@@ -643,6 +643,9 @@ func TestLaunchRefusesListenUnderAnEmptyListOfPortsToBind(t *testing.T) {
 	}
 }
 
+// memfdCreate is the number of memfd_create.
+var memfdCreate = map[string]uintptr{"arm64": 279, "amd64": 319}[runtime.GOARCH]
+
 // executableMemory returns one line for each of three requests, with the kernel's answer to it.
 func executableMemory() string {
 	_, mapped := syscall.Mmap(-1, 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE|syscall.PROT_EXEC, syscall.MAP_PRIVATE|syscall.MAP_ANON)
@@ -652,7 +655,7 @@ func executableMemory() string {
 	}
 	// The call is memfd_create, and the file's one page is mapped executable after the write.
 	name := [6]byte{'m', 'e', 'm', 'f', 'd'}
-	descriptor, _, errno := syscall.Syscall(map[string]uintptr{"arm64": 279, "amd64": 319}[runtime.GOARCH], uintptr(unsafe.Pointer(&name)), 0, 0)
+	descriptor, _, errno := syscall.Syscall(memfdCreate, uintptr(unsafe.Pointer(&name)), 0, 0)
 	var fromFile error = errno
 	if errno == 0 {
 		if _, fromFile = syscall.Write(int(descriptor), make([]byte, 4096)); fromFile == nil {
@@ -820,7 +823,7 @@ func TestKernelEndsAServiceThatFillsMoreMemoryThanItsMemoryMax(t *testing.T) {
 	if err != nil || !strings.HasPrefix(string(logged), blockPassedOver+"confined: filling: ended with status -1\n") {
 		t.Errorf("the init logged %q %v", logged, err)
 	}
-	if events, err := os.ReadFile(directory + "/events"); err != nil || string(events) != "oom_kill 1\n" {
+	if events, err := os.ReadFile(directory + "/events"); err != nil || !strings.HasPrefix(string(events), "oom_kill ") || string(events) == "oom_kill 0\n" {
 		t.Errorf("memory.events of the service holds %q %v", events, err)
 	}
 }

@@ -179,6 +179,7 @@ type service struct {
 	Restart          bool            `json:"restart"`
 	EverySeconds     *int            `json:"every_seconds"`
 	MemoryMax        *string         `json:"memory_max"`
+	TasksMax         *int            `json:"tasks_max"`
 	OwnedDirectories []string        `json:"owned_directories"`
 	Destinations     *[]string       `json:"destinations"`
 	userAndGroup
@@ -461,6 +462,7 @@ var kernelBuildOption = map[string]string{
 	"dev.tty.legacy_tiocsti":                    "CONFIG_TTY",
 	"vm.unprivileged_userfaultfd":               "CONFIG_USERFAULTFD",
 	"vm.mmap_rnd_bits":                          "CONFIG_HAVE_ARCH_MMAP_RND_BITS",
+	"vm.memfd_noexec":                           "CONFIG_MEMFD_CREATE",
 	"net.core.bpf_jit_harden":                   "CONFIG_BPF_JIT",
 	"net.mptcp.enabled":                         "CONFIG_MPTCP",
 	"net.ipv6.conf.all.accept_redirects":        "CONFIG_IPV6",
@@ -494,6 +496,8 @@ var kernelSettings = []kernelSetting{
 	{name: "dev.tty.legacy_tiocsti", value: "0"},
 	{name: "vm.unprivileged_userfaultfd", value: "0"},
 	{name: "vm.mmap_rnd_bits", value: "33", highestAccepted: true},
+	// Under 2, memfd_create refuses MFD_EXEC, and every memory file is non-executable.
+	{name: "vm.memfd_noexec", value: "2"},
 	{name: "net.core.bpf_jit_harden", value: "2"},
 	{name: "net.mptcp.enabled", value: "0"},
 	// A write that changes ip_forward resets the other settings of net.ipv4.conf, so it comes ahead of them.
@@ -766,6 +770,9 @@ func (settings configuration) refusal() error {
 		}
 		if configuredService.MemoryMax != nil && !regexp.MustCompile(`^(max|[0-9]+[KMGTPE]?)$`).MatchString(*configuredService.MemoryMax) {
 			return fmt.Errorf("%s: memory_max holds max or a number of bytes with at most one suffix of K, M, G, T, P, and E, unlike %q", configuredService.Name, *configuredService.MemoryMax)
+		}
+		if configuredService.TasksMax != nil && *configuredService.TasksMax < 1 {
+			return fmt.Errorf("%s: tasks_max is 1 or more", configuredService.Name)
 		}
 		for _, entry := range configuredService.Listen {
 			protocol, address, _ := strings.Cut(entry, ":")
@@ -1804,7 +1811,7 @@ func startHelper(name string, command []string, settings launchSettings, network
 			_, err = blockMetadata(cgroup, nil)
 		}
 		if err == nil {
-			pid, done, report, err = start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", swapLimit: "0", "pids.max": "256"}, true, false, 0)
+			pid, done, report, err = start(name, command, nil, files, &cgroup, map[string]string{"memory.max": "256M", swapLimit: "0", "memory.oom.group": "1", "pids.max": "256"}, true, false, 0)
 		}
 		if err == nil {
 			if err = verify(pid, service{Name: name, userAndGroup: settings.userAndGroup, confinement: settings.confinement}, cgroup, networkNamespace, report); err != nil {
@@ -2064,7 +2071,10 @@ func supervise(configuredService service, started chan<- error) {
 		var report *os.File
 		began := time.Now()
 		if err == nil {
-			limits := map[string]string{"pids.max": "4096"}
+			limits := map[string]string{"memory.oom.group": "1", "pids.max": "4096"}
+			if configuredService.TasksMax != nil {
+				limits["pids.max"] = strconv.Itoa(*configuredService.TasksMax)
+			}
 			if configuredService.MemoryMax != nil {
 				limits["memory.max"], limits[swapLimit] = *configuredService.MemoryMax, "0"
 			}

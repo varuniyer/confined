@@ -193,7 +193,7 @@ func (g generator) configuration(path string) ([]byte, []string, error) {
 		}
 		confinement := maps.Clone(service)
 		for _, setting := range []string{"arguments_file", "command", "environment", "every_seconds", "memory_max",
-			"name", "restart", "unlimited_log", "wait"} {
+			"name", "restart", "tasks_max", "unlimited_log", "wait"} {
 			delete(confinement, setting)
 		}
 		encoded, err := json.Marshal(confinement)
