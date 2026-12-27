@@ -62,7 +62,7 @@ func enterImageRoot(root imageRoot, devices []string) error {
 			return fmt.Errorf("%s: %w", bind.Source, err)
 		}
 		if !bind.Writable {
-			if err := trees[index].makeReadOnly(); err != nil {
+			if err := trees[index].makeReadOnlyPrivate(); err != nil {
 				return err
 			}
 		}

@@ -465,6 +465,30 @@ func init() {
 				fmt.Println("refused")
 			}
 		},
+		// chmod-a-later-mount launches change-after-mount over a shared tree and mounts below its read path once it runs.
+		"chmod-a-later-mount": func(arguments []string) {
+			readDirectory, writeDirectory := arguments[0], arguments[1]
+			must(syscall.Mount("tmpfs", readDirectory, "tmpfs", 0, ""))
+			must(syscall.Mount("", readDirectory, "", syscall.MS_SHARED, ""))
+			must(os.Mkdir(readDirectory+"/later", 0o755))
+			settings := `{"read_paths": ["` + readDirectory + `", "/etc"], "write_paths": ["` + writeDirectory + `"], "execute_paths": ["/usr"]}`
+			launched := exec.Command(os.Args[0], "launch", settings, os.Args[0], "test-command", "change-after-mount", readDirectory+"/later/file", writeDirectory)
+			launched.Stdout, launched.Stderr = os.Stdout, os.Stderr
+			must(launched.Start())
+			await(func() bool { _, err := os.Stat(writeDirectory + "/started"); return err == nil })
+			must(syscall.Mount("tmpfs", readDirectory+"/later", "tmpfs", 0, ""))
+			write(readDirectory+"/later/file", "content\n")
+			touch(writeDirectory + "/mounted")
+			must(launched.Wait())
+			status, err := os.Stat(readDirectory + "/later/file")
+			must(err)
+			fmt.Println(status.Mode().Perm())
+		},
+		"change-after-mount": func(arguments []string) {
+			touch(arguments[1] + "/started")
+			await(func() bool { _, err := os.Stat(arguments[1] + "/mounted"); return err == nil })
+			fmt.Println(os.Chmod(arguments[0], 0o600))
+		},
 		"count-sleeps": func([]string) {
 			all, err := filepath.Glob("/proc/[0-9]*")
 			must(err)

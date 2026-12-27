@@ -37,9 +37,10 @@ func openTree(path string, writable bool) (tree, error) {
 	return tree{path, descriptor, status.IsDir(), writable}, nil
 }
 
-func (mounted tree) makeReadOnly() error {
-	// The call is mount_setattr with AT_EMPTY_PATH and AT_RECURSIVE, and the attribute is MOUNT_ATTR_RDONLY.
-	attributes := [4]uint64{1}
+// A later mount below a slave tree would arrive writable, so a read-only tree is private and receives none.
+func (mounted tree) makeReadOnlyPrivate() error {
+	// The call is mount_setattr with AT_EMPTY_PATH and AT_RECURSIVE. The words set MOUNT_ATTR_RDONLY and MS_PRIVATE.
+	attributes := [4]uint64{1, 0, syscall.MS_PRIVATE}
 	if _, _, errno := syscall.Syscall6(442, mounted.descriptor, uintptr(unsafe.Pointer(&emptyPath[0])), 0x1000|0x8000, uintptr(unsafe.Pointer(&attributes)), unsafe.Sizeof(attributes), 0); errno != 0 {
 		return fmt.Errorf("%s: mount_setattr: %w", mounted.path, errno)
 	}
@@ -171,7 +172,7 @@ func enterMinimalRoot(command string, readPaths, writePaths []string) error {
 			return other.writable && (mounted.path == other.path || strings.HasPrefix(mounted.path, other.path+"/"))
 		})
 		if !writableParent {
-			if err := mounted.makeReadOnly(); err != nil {
+			if err := mounted.makeReadOnlyPrivate(); err != nil {
 				return err
 			}
 		}

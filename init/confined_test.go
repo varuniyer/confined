@@ -902,6 +902,19 @@ func TestProcessWithAPathListHasARootOfThoseListsAlone(t *testing.T) {
 	}
 }
 
+// mount_setattr changes the mounts that exist, so this test mounts below a read path after the launch.
+func TestAMountMadeLaterBelowAReadPathStaysOutOfTheRoot(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("a new mount namespace takes user 0")
+	}
+	command := exec.Command(os.Args[0], "test-command", "chmod-a-later-mount", t.TempDir(), t.TempDir())
+	command.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
+	output, err := command.CombinedOutput()
+	if err != nil || !strings.HasSuffix(string(output), "no such file or directory\n-rw-r--r--\n") {
+		t.Errorf("the process and its caller printed %q %v", output, err)
+	}
+}
+
 func TestLaunchedProcessMakesTheListedSocketsAlone(t *testing.T) {
 	// The second settings hold no call list, so the filter holds the socket rule alone.
 	for _, list := range []string{`"allowed_system_calls": [` + everySystemCall + `], `, ""} {

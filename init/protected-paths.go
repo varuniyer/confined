@@ -36,7 +36,7 @@ func protectPaths() error {
 			continue
 		}
 		if err == nil {
-			err = mounted.makeReadOnly()
+			err = mounted.makeReadOnlyPrivate()
 		}
 		if err == nil {
 			err = mounted.moveTo(path)
