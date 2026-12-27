@@ -122,6 +122,7 @@ func main() {
 			reachable = rta.Analyze(roots, false).Reachable
 		}
 	}
+	resolver := newValueResolver(program, functions, roots, linked)
 	for function := range reachable {
 		for _, block := range function.Blocks {
 			for _, instruction := range block.Instrs {
@@ -146,9 +147,14 @@ func main() {
 					}
 					systemCalls[name] = true
 					if name == "SYS_IOCTL" && len(arguments) > 2 {
-						if request, isConstant := arguments[2].(*ssa.Const); isConstant {
-							requests[fmt.Sprintf("%#x ", request.Int64())+strings.Join(requestNames[request.Int64()], "|")] = true
-						} else {
+						combinations, unresolvedParts := resolver.resolve(arguments[2:3])
+						for _, numbers := range combinations {
+							if numbers[0].known {
+								request := int64(numbers[0].bits)
+								requests[fmt.Sprintf("%#x ", request)+strings.Join(requestNames[request], "|")] = true
+							}
+						}
+						if len(unresolvedParts) > 0 {
 							unresolved["ioctl request in "+function.String()] = true
 						}
 					}
