@@ -1228,11 +1228,12 @@ func perform(index int, configuredStep step) error {
 type architectureNumbers struct {
 	architecture, clone, clone3, unshare, setns, ioctl, socket, execve, write, exitGroup, personality uint32
 	listen, mmap, mprotect, pkeyMprotect, shmat                                                       uint32
+	prlimit64                                                                                         uint32
 }
 
 var systemCallNumbers = map[string]architectureNumbers{
-	"arm64": {personality: 92, architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94, listen: 201, mmap: 222, mprotect: 226, pkeyMprotect: 288, shmat: 196},
-	"amd64": {personality: 135, architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231, listen: 50, mmap: 9, mprotect: 10, pkeyMprotect: 329, shmat: 30},
+	"arm64": {personality: 92, architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94, listen: 201, mmap: 222, mprotect: 226, pkeyMprotect: 288, shmat: 196, prlimit64: 261},
+	"amd64": {personality: 135, architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231, listen: 50, mmap: 9, mprotect: 10, pkeyMprotect: 329, shmat: 30, prlimit64: 302},
 }
 
 // A socketKind is a name of the allowed_sockets setting. Without socketType, every type and protocol of the
@@ -1619,6 +1620,12 @@ func launch(settings launchSettings, command []string) error {
 	if settings.AllowedIoctls != nil {
 		if err := installFilter(ioctlFilter(*settings.AllowedIoctls, callNumbers)); err != nil {
 			return fmt.Errorf("the filter of allowed_ioctls: %w", err)
+		}
+	}
+	// This filter precedes the last one, whose list can refuse the calls that install it.
+	if !settings.disabled(otherProcessLimitsBlockDefault) {
+		if err := installFilter(otherProcessLimitsFilter(callNumbers)); err != nil {
+			return fmt.Errorf("the filter of other processes' limits: %w", err)
 		}
 	}
 	if installsFilter(settings.confinement, byDefault) || refuseListen || refuseExecutableMappings {

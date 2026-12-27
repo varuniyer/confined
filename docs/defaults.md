@@ -20,6 +20,12 @@ It answers "Function not implemented" for a call whose number is past 471, `rseq
 
 A statically linked command also goes without new executable memory: `mmap`, `mprotect`, and `pkey_mprotect` with `PROT_EXEC`, and `shmat` with `SHM_EXEC`, fail with "Operation not permitted". [Memory-deny-write-execute](init-start.md) passes a file mapped twice, writable and then executable, such as a memory file of `memfd_create`, and this default closes that route. The kernel maps a static program whole, so the program itself asks for no such mapping. The programs that it executes inherit the refusal, so a static command that runs a dynamically linked program, whose loader maps libraries, disables the default. A dynamically linked command and a script go without this default.
 
+## Other processes' limits
+
+`prlimit64` with a process number other than 0 fails with "Operation not permitted", so a process reads and sets its own resource limits alone, by the number 0, which C libraries and Go pass. Without this default, a process changes the limits of every process of its user, PID 1 included for user 0, because Landlock and no-new-privileges leave the call open. A program that sets another process's limits, such as a container runtime, disables the default. The default holds beside an `allowed_system_calls` list and without the system call filter.
+
+`setpriority`, `sched_setaffinity`, `sched_setscheduler`, and `ioprio_set` pass under every default and reach the other processes of a user. C libraries call the two `sched` calls with a thread's number, such as in `pthread_setaffinity_np`, and a seccomp filter cannot tell a thread of the caller from another process. A [user of its own](service-user-and-group.md) keeps a service's processes out of another service's reach.
+
 ## Protected paths
 
 In a process's mount namespace, the paths of the machine's kernel settings and `/sys`, with the filesystems below it, are read-only. The files that show the machine's memory, keys, firmware, and hardware are masked, a file by `/dev/null` and a directory by an empty one. [`init/protected-paths.go`](../init/protected-paths.go) lists both.
@@ -47,6 +53,7 @@ PID 1 attaches the program before each start to the cgroup of each service and h
 - `private_devices` keeps the init's `/dev`.
 - `metadata_block` lets the process reach the metadata addresses.
 - `executable_mapping_block` lets a statically linked command make executable mappings.
+- `other_process_limits_block` lets the process call `prlimit64` on another process.
 
 A step that writes kernel settings, and a service that sets the clock through a device, state what they need:
 

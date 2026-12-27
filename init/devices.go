@@ -29,7 +29,8 @@ var (
 	privateDevicesDefault   = defaultName("private_devices")
 	metadataBlockDefault    = defaultName("metadata_block")
 
-	executableMappingBlockDefault = defaultName("executable_mapping_block")
+	executableMappingBlockDefault  = defaultName("executable_mapping_block")
+	otherProcessLimitsBlockDefault = defaultName("other_process_limits_block")
 )
 
 func defaultName(name string) string {
