@@ -189,6 +189,28 @@ func init() {
 			}
 			write(arguments[0], string(content))
 		},
+		"fill-disk": func(arguments []string) {
+			file, err := os.Create(arguments[0] + "/fill")
+			must(err)
+			for range 4 {
+				if _, err = file.Write(make([]byte, 1<<20)); err != nil {
+					fmt.Println(err)
+					return
+				}
+			}
+			fmt.Println("wrote 4 MiB")
+		},
+		"fill-inodes": func(arguments []string) {
+			for number := range 100 {
+				file, err := os.Create(arguments[0] + "/" + strconv.Itoa(number))
+				if err != nil {
+					fmt.Println(err)
+					return
+				}
+				file.Close()
+			}
+			fmt.Println("made 100 files")
+		},
 		"copy-and-touch": func(arguments []string) {
 			write(arguments[1], string(read(arguments[0])))
 			touch(arguments[2])

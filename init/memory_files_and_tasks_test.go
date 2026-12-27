@@ -64,7 +64,7 @@ func init() {
 
 func TestConfigurationRefusesWhatTheNewSettingsCannotHold(t *testing.T) {
 	for content, expected := range map[string]string{
-		`{"services": [{"name": "a", "command": ["/bin/true"], "tasks_max": 0}]}`: "a: tasks_max is 1 or more",
+		`{"services": [{"name": "a", "command": ["/bin/true"], "tasks_max": 0}]}`: `a: tasks_max is "max" or a number of 1 or more`,
 		`{"services": [{"name": "a", "command": ["/bin/true"], "tasks_max": 1}]}`: "",
 	} {
 		loaded = configuration{}

@@ -170,19 +170,22 @@ type privateNetworkNamespace struct {
 // The init restarts the machine when a started service runs under an SELinux context other than the one
 // it names. It makes each owned directory and gives it to the service's user and group alone.
 type service struct {
-	Name             string          `json:"name"`
-	Command          []string        `json:"command"`
-	ArgumentsFile    *string         `json:"arguments_file"`
-	Environment      []string        `json:"environment"`
-	Listen           []string        `json:"listen"`
-	LimitedListen    []limitedListen `json:"limited_listen"`
-	Wait             bool            `json:"wait"`
-	Restart          bool            `json:"restart"`
-	EverySeconds     *int            `json:"every_seconds"`
-	MemoryMax        *string         `json:"memory_max"`
-	TasksMax         *int            `json:"tasks_max"`
-	OwnedDirectories []string        `json:"owned_directories"`
-	Destinations     *[]string       `json:"destinations"`
+	Name             string            `json:"name"`
+	Command          []string          `json:"command"`
+	ArgumentsFile    *string           `json:"arguments_file"`
+	Environment      []string          `json:"environment"`
+	Listen           []string          `json:"listen"`
+	LimitedListen    []limitedListen   `json:"limited_listen"`
+	Wait             bool              `json:"wait"`
+	Restart          bool              `json:"restart"`
+	EverySeconds     *int              `json:"every_seconds"`
+	MemoryMax        *string           `json:"memory_max"`
+	TasksMax         *jsontext.Value   `json:"tasks_max"`
+	CPUMax           *string           `json:"cpu_max"`
+	OwnedDirectories []string          `json:"owned_directories"`
+	IOMax            map[string]string `json:"io_max"`
+	DiskMax          *string           `json:"disk_max"`
+	Destinations     *[]string         `json:"destinations"`
 	userAndGroup
 	Capabilities *[]string `json:"capabilities"`
 	confinement
@@ -574,7 +577,7 @@ func releaseInReverse(releases []func()) {
 }
 
 // enableControllers moves the processes into the init cgroup below cgroup, because a cgroup with processes of its
-// own enables no controller, and enables the memory, pids, and cpu controllers for the cgroups below cgroup.
+// own enables no controller, and enables the memory, pids, cpu, and, for an io_max, io controllers below cgroup.
 func enableControllers(cgroup string, processes []string) error {
 	leaf := cgroup + "/" + filepath.Base(initCgroup)
 	if err := os.MkdirAll(leaf, 0o755); err != nil {
@@ -583,7 +586,12 @@ func enableControllers(cgroup string, processes []string) error {
 	for _, process := range processes {
 		os.WriteFile(leaf+"/cgroup.procs", []byte(process), 0)
 	}
-	return os.WriteFile(cgroup+"/cgroup.subtree_control", []byte("+memory +pids +cpu"), 0)
+	controllers := "+memory +pids +cpu"
+	// Only a configuration with an io_max needs the controller, which a delegated cgroup may lack.
+	if slices.ContainsFunc(loaded.Services, func(configuredService service) bool { return len(configuredService.IOMax) > 0 }) {
+		controllers += " +io"
+	}
+	return os.WriteFile(cgroup+"/cgroup.subtree_control", []byte(controllers), 0)
 }
 
 // The init runs as user 0. A launch image of another user comes from a test or a run of the binary by
@@ -773,11 +781,14 @@ func (settings configuration) refusal() error {
 		if configuredService.ImageRoot != nil && (configuredService.disabled(protectedPathsDefault) || configuredService.disabled(privateDevicesDefault)) {
 			return fmt.Errorf("%s: an image_root always holds its own /proc, /sys, and /dev", configuredService.Name)
 		}
-		if configuredService.MemoryMax != nil && !regexp.MustCompile(`^(max|[0-9]+[KMGTPE]?)$`).MatchString(*configuredService.MemoryMax) {
+		if configuredService.MemoryMax != nil && !byteLimit.MatchString(*configuredService.MemoryMax) {
 			return fmt.Errorf("%s: memory_max holds max or a number of bytes with at most one suffix of K, M, G, T, P, and E, unlike %q", configuredService.Name, *configuredService.MemoryMax)
 		}
-		if configuredService.TasksMax != nil && *configuredService.TasksMax < 1 {
-			return fmt.Errorf("%s: tasks_max is 1 or more", configuredService.Name)
+		if configuredService.TasksMax != nil && !regexp.MustCompile(`^("max"|[1-9][0-9]*)$`).Match(*configuredService.TasksMax) {
+			return fmt.Errorf("%s: tasks_max is \"max\" or a number of 1 or more", configuredService.Name)
+		}
+		if err := resourceLimitsRefusal(configuredService); err != nil {
+			return fmt.Errorf("%s: %w", configuredService.Name, err)
 		}
 		for _, entry := range configuredService.Listen {
 			protocol, address, _ := strings.Cut(entry, ":")
@@ -2107,6 +2118,9 @@ func supervise(configuredService service, started chan<- error) {
 			if err == nil {
 				err = syscall.Fchmod(descriptor, 0o700)
 			}
+			if err == nil && configuredService.DiskMax != nil {
+				err = limitDisk(descriptor, *configuredService.UserNumber, *configuredService.DiskMax)
+			}
 			syscall.Close(descriptor)
 			if err != nil {
 				return fmt.Errorf("%s: %w", directory, err)
@@ -2139,12 +2153,16 @@ func supervise(configuredService service, started chan<- error) {
 		var report *os.File
 		began := time.Now()
 		if err == nil {
+			// Under memory.oom.group, a kill for want of memory ends every process of the cgroup.
 			limits := map[string]string{"memory.oom.group": "1", "pids.max": "4096"}
 			if configuredService.TasksMax != nil {
-				limits["pids.max"] = strconv.Itoa(*configuredService.TasksMax)
+				limits["pids.max"] = strings.Trim(string(*configuredService.TasksMax), `"`)
 			}
 			if configuredService.MemoryMax != nil {
 				limits["memory.max"], limits[swapLimit] = *configuredService.MemoryMax, "0"
+			}
+			if configuredService.CPUMax != nil {
+				limits["cpu.max"] = *configuredService.CPUMax
 			}
 			// Each start reads the arguments file again, one argument from each line.
 			arguments := slices.Clone(command)
@@ -2160,6 +2178,9 @@ func supervise(configuredService service, started chan<- error) {
 			}
 			if err == nil {
 				err = limitDestinations(configuredService, cgroup)
+			}
+			if err == nil {
+				err = limitIO(cgroup, configuredService.IOMax)
 			}
 			if err == nil && configuredService.PrivateNetworkNamespace == nil && !configuredService.disabled(metadataBlockDefault) {
 				_, err = blockMetadata(cgroup, allowed)
@@ -2333,7 +2354,7 @@ func main() {
 		// The kernel refuses to move its own threads, which run only in the cgroup of a whole machine.
 		processes, _ := os.ReadFile("/sys/fs/cgroup/cgroup.procs")
 		if err := enableControllers(cgroupRoot, append(strings.Fields(string(processes)), "1")); err != nil {
-			logLine("failed", "enabling the memory, pids, and cpu controllers: "+err.Error())
+			logLine("failed", "enabling the cgroup controllers: "+err.Error())
 			stop(syscall.LINUX_REBOOT_CMD_RESTART)
 		}
 	}
