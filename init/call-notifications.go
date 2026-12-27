@@ -20,9 +20,9 @@ func notifiesListens(lists confinement) bool {
 	return lists.BindTCPPorts != nil && len(*lists.BindTCPPorts) > 0 && !slices.Contains(*lists.BindTCPPorts, 0) && permitsTCPSocket(lists)
 }
 
-// receiveListenNotifications returns the files with one more, over which each launch image sends the listener of its
+// receiveCallNotifications returns the files with one more, over which each launch image sends the listener of its
 // filter, and answers the calls of each listener. It is a function, because its goroutine outlives the call.
-func receiveListenNotifications(ports []int, files []*os.File) ([]*os.File, error) {
+func receiveCallNotifications(ports []int, files []*os.File) ([]*os.File, error) {
 	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return files, err
@@ -52,7 +52,7 @@ func receiveListenNotifications(ports []int, files []*os.File) ([]*os.File, erro
 			}
 		}
 	}()
-	return append(files, os.NewFile(uintptr(pair[1]), "listen notifications")), nil
+	return append(files, os.NewFile(uintptr(pair[1]), "call notifications")), nil
 }
 
 // listenFilter hands each listen to the holder of the filter's listener and refuses io_uring_setup, whose
@@ -66,7 +66,7 @@ func listenFilter(callNumbers architectureNumbers) []syscall.SockFilter {
 }
 
 // installListenFilter installs the listen filter and sends its listener over the descriptor. It is the launch image's
-// end of the socket whose other end receiveListenNotifications reads.
+// end of the socket whose other end receiveCallNotifications reads.
 func installListenFilter(descriptor int, callNumbers architectureNumbers) error {
 	filter := listenFilter(callNumbers)
 	// The call is seccomp with SECCOMP_SET_MODE_FILTER. Its flags are NEW_LISTENER and WAIT_KILLABLE_RECV,

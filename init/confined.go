@@ -137,10 +137,10 @@ type launchSettings struct {
 	userAndGroup
 	Capabilities *[]string `json:"capabilities"`
 	confinement
-	NetworkNamespaceDescriptor   *int       `json:"network_namespace_descriptor"`
-	ListenNotificationDescriptor *int       `json:"listen_notification_descriptor"`
-	OutsideDomains               bool       `json:"outside_domains"`
-	ImageRoot                    *imageRoot `json:"image_root"`
+	NetworkNamespaceDescriptor *int       `json:"network_namespace_descriptor"`
+	NotificationDescriptor     *int       `json:"notification_descriptor"`
+	OutsideDomains             bool       `json:"outside_domains"`
+	ImageRoot                  *imageRoot `json:"image_root"`
 	defaultSettings
 	opensCommandAlone bool
 }
@@ -1710,7 +1710,7 @@ func launch(settings launchSettings, command []string) error {
 	}
 	byDefault := !settings.disabled(systemCallFilterDefault)
 	// A list of ports to bind without a socket for its notifications refuses each listen.
-	refuseListen := !settings.OutsideDomains && (refusesListen(settings.confinement) || notifiesListens(settings.confinement) && settings.ListenNotificationDescriptor == nil)
+	refuseListen := !settings.OutsideDomains && (refusesListen(settings.confinement) || notifiesListens(settings.confinement) && settings.NotificationDescriptor == nil)
 	// The ioctl filter precedes the other one, which can refuse the prctl that installs a filter.
 	if settings.AllowedIoctls != nil {
 		if err := installFilter(ioctlFilter(*settings.AllowedIoctls, callNumbers)); err != nil {
@@ -1723,8 +1723,8 @@ func launch(settings launchSettings, command []string) error {
 			return fmt.Errorf("the filter of other processes' limits: %w", err)
 		}
 	}
-	if settings.ListenNotificationDescriptor != nil {
-		if err := installListenFilter(*settings.ListenNotificationDescriptor, callNumbers); err != nil {
+	if settings.NotificationDescriptor != nil {
+		if err := installListenFilter(*settings.NotificationDescriptor, callNumbers); err != nil {
 			return fmt.Errorf("reporting listens: %w", err)
 		}
 	}
@@ -1871,10 +1871,10 @@ func throughLaunch(command []string, files []*os.File, settings launchSettings, 
 	// A failure to make the notifications' socket fails closed here: the launch image refuses each listen, and the
 	// process reports that refusal as its own error.
 	if !settings.OutsideDomains && notifiesListens(settings.confinement) {
-		if received, err := receiveListenNotifications(*settings.BindTCPPorts, files); err == nil {
+		if received, err := receiveCallNotifications(*settings.BindTCPPorts, files); err == nil {
 			files = received
 			descriptor := 2 + len(files)
-			settings.ListenNotificationDescriptor = &descriptor
+			settings.NotificationDescriptor = &descriptor
 		}
 	}
 	encoded, _ := json.Marshal(settings)
