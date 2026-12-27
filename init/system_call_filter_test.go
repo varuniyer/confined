@@ -259,9 +259,9 @@ func TestDefaultSystemCallFilter(t *testing.T) {
 
 // The generator's table holds the number that each architecture gives a name.
 func TestRefusedCallNumbersMatchTheGeneratorsTable(t *testing.T) {
-	content, err := os.ReadFile("../generator/allowed-system-calls/numbers.go")
+	content, err := os.ReadFile("../generator/systemcallnumbers/numbers.go")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	for architecture := range systemCallNumbers {
 		_, table, _ := strings.Cut(string(content), `"`+architecture+`": {`)

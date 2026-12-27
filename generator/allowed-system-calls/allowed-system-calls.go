@@ -1,4 +1,4 @@
-//go:generate go run generate.go
+//go:generate go run -C ../systemcallnumbers generate.go
 
 // The allowed-system-calls command turns lists of system calls into the allowed_system_calls entry of a service,
 // as a JSON object on standard output, with names resolved to the numbers of the architecture in the first
@@ -14,12 +14,14 @@ import (
 	"strconv"
 	"strings"
 
+	"confined/generator/systemcallnumbers"
+
 	// The import keeps the module that generate.go reads among go.mod's requirements.
 	_ "golang.org/x/sys/unix"
 )
 
 func run(architecture string, listPaths []string) error {
-	architectureNumbers, known := systemCallNumbersByName[architecture]
+	architectureNumbers, known := systemcallnumbers.ByName[architecture]
 	if !known {
 		return fmt.Errorf("numbers.go holds no architecture named %s", architecture)
 	}
