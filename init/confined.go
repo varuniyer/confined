@@ -1227,19 +1227,18 @@ func perform(index int, configuredStep step) error {
 	return syscall.Exec(configuredStep.SwitchRoot.NewInit, []string{configuredStep.SwitchRoot.NewInit}, []string{pathAssignment})
 }
 
-// architectureNumbers holds an architecture's seccomp value and the numbers of the system calls that the
+// architectureNumbers holds an architecture's audit value and the numbers of the system calls that the
 // filters name, of which the default filter alone names personality. A test compares setns with setnsNumber,
 // which the generator reads for the launch image's own setns call.
 type architectureNumbers struct {
 	architecture, clone, clone3, unshare, setns, ioctl, socket, execve, write, exitGroup, personality uint32
 	listen, mmap, mprotect, pkeyMprotect, shmat                                                       uint32
 	socketpair, prlimit64                                                                             uint32
-	seccomp                                                                                           uintptr
 }
 
 var systemCallNumbers = map[string]architectureNumbers{
-	"arm64": {personality: 92, architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94, listen: 201, mmap: 222, mprotect: 226, pkeyMprotect: 288, shmat: 196, socketpair: 199, prlimit64: 261, seccomp: 277},
-	"amd64": {personality: 135, architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231, listen: 50, mmap: 9, mprotect: 10, pkeyMprotect: 329, shmat: 30, socketpair: 53, prlimit64: 302, seccomp: 317},
+	"arm64": {personality: 92, architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94, listen: 201, mmap: 222, mprotect: 226, pkeyMprotect: 288, shmat: 196, socketpair: 199, prlimit64: 261},
+	"amd64": {personality: 135, architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231, listen: 50, mmap: 9, mprotect: 10, pkeyMprotect: 329, shmat: 30, socketpair: 53, prlimit64: 302},
 }
 
 // A socketKind is a name of the allowed_sockets setting. Without socketType, every type and protocol of the

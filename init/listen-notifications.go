@@ -71,7 +71,7 @@ func installListenFilter(descriptor int, callNumbers architectureNumbers) error 
 	filter := listenFilter(callNumbers)
 	// The call is seccomp with SECCOMP_SET_MODE_FILTER. Its flags are NEW_LISTENER and WAIT_KILLABLE_RECV,
 	// under which a non-fatal signal leaves a received call waiting for its answer.
-	listener, _, errno := syscall.RawSyscall(callNumbers.seccomp, 1, 1<<3|1<<5, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]})))
+	listener, _, errno := syscall.RawSyscall(seccompNumber, 1, 1<<3|1<<5, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]})))
 	if errno != 0 {
 		return errno
 	}
