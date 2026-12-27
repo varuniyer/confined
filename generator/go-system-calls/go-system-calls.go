@@ -88,8 +88,10 @@ func main() {
 
 	systemCalls, requests, unresolved := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var lines []string
-	// Emptying the New function of an untaken pool can leave another pool untaken, so the analysis repeats.
+	// Emptying the New function of an untaken pool can leave another pool untaken, so the analysis repeats. It
+	// also repeats where a reached //go:linkname declaration stands for a function that nothing else calls.
 	newFunctions := packagepools.NewFunctions(functions)
+	linked := linkedFunctions(program, loaded)
 	reachable := rta.Analyze(roots, false).Reachable
 	for emptied := true; emptied; {
 		taken := map[ssa.Value]bool{}
@@ -108,6 +110,12 @@ func main() {
 		for function, pool := range newFunctions {
 			if !taken[pool] && function.Blocks != nil {
 				function.Blocks, emptied = nil, true
+			}
+		}
+		for declaration, target := range linked {
+			_, declared := reachable[declaration]
+			if _, known := reachable[target]; declared && !known {
+				roots, emptied = append(roots, target), true
 			}
 		}
 		if emptied {
