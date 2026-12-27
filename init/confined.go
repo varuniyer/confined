@@ -1228,16 +1228,17 @@ func perform(index int, configuredStep step) error {
 type architectureNumbers struct {
 	architecture, clone, clone3, unshare, setns, ioctl, socket, execve, write, exitGroup, personality uint32
 	listen, mmap, mprotect, pkeyMprotect, shmat                                                       uint32
-	prlimit64                                                                                         uint32
+	socketpair, prlimit64                                                                             uint32
 }
 
 var systemCallNumbers = map[string]architectureNumbers{
-	"arm64": {personality: 92, architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94, listen: 201, mmap: 222, mprotect: 226, pkeyMprotect: 288, shmat: 196, prlimit64: 261},
-	"amd64": {personality: 135, architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231, listen: 50, mmap: 9, mprotect: 10, pkeyMprotect: 329, shmat: 30, prlimit64: 302},
+	"arm64": {personality: 92, architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94, listen: 201, mmap: 222, mprotect: 226, pkeyMprotect: 288, shmat: 196, socketpair: 199, prlimit64: 261},
+	"amd64": {personality: 135, architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231, listen: 50, mmap: 9, mprotect: 10, pkeyMprotect: 329, shmat: 30, socketpair: 53, prlimit64: 302},
 }
 
 // A socketKind is a name of the allowed_sockets setting. Without socketType, every type and protocol of the
-// family match. With it, the protocol is 0 or the named one, which keeps out MPTCP, SCTP, and ICMP sockets.
+// family match, and a netlink name with a protocol matches that protocol alone. With socketType, the protocol is
+// 0 or the named one, which keeps out MPTCP, SCTP, and ICMP sockets.
 type socketKind struct {
 	name                         string
 	family, socketType, protocol uint32
@@ -1250,6 +1251,24 @@ var socketKinds = []socketKind{
 	{"tcp6", syscall.AF_INET6, syscall.SOCK_STREAM, syscall.IPPROTO_TCP},
 	{"udp4", syscall.AF_INET, syscall.SOCK_DGRAM, syscall.IPPROTO_UDP},
 	{"udp6", syscall.AF_INET6, syscall.SOCK_DGRAM, syscall.IPPROTO_UDP},
+	{name: "netlink:route", family: syscall.AF_NETLINK, protocol: 0},
+	{name: "netlink:usersock", family: syscall.AF_NETLINK, protocol: 2},
+	{name: "netlink:sock_diag", family: syscall.AF_NETLINK, protocol: 4},
+	{name: "netlink:nflog", family: syscall.AF_NETLINK, protocol: 5},
+	{name: "netlink:xfrm", family: syscall.AF_NETLINK, protocol: 6},
+	{name: "netlink:selinux", family: syscall.AF_NETLINK, protocol: 7},
+	{name: "netlink:iscsi", family: syscall.AF_NETLINK, protocol: 8},
+	{name: "netlink:audit", family: syscall.AF_NETLINK, protocol: 9},
+	{name: "netlink:fib_lookup", family: syscall.AF_NETLINK, protocol: 10},
+	{name: "netlink:connector", family: syscall.AF_NETLINK, protocol: 11},
+	{name: "netlink:netfilter", family: syscall.AF_NETLINK, protocol: 12},
+	{name: "netlink:kobject_uevent", family: syscall.AF_NETLINK, protocol: 15},
+	{name: "netlink:generic", family: syscall.AF_NETLINK, protocol: 16},
+	{name: "netlink:scsitransport", family: syscall.AF_NETLINK, protocol: 18},
+	{name: "netlink:ecryptfs", family: syscall.AF_NETLINK, protocol: 19},
+	{name: "netlink:rdma", family: syscall.AF_NETLINK, protocol: 20},
+	{name: "netlink:crypto", family: syscall.AF_NETLINK, protocol: 21},
+	{name: "netlink:smc", family: syscall.AF_NETLINK, protocol: 22},
 }
 
 // installsFilter reports whether a process gets a filter, which one without lists and without byDefault goes without.
@@ -1308,7 +1327,7 @@ func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectur
 			syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 40}, refuse, loadNumber)...)
 	}
 	// socket takes its family, its type with flags above the low four bits, and its protocol. A match allows the call.
-	var socketRule []syscall.SockFilter
+	var socketRule, pairRule []syscall.SockFilter
 	if sockets != nil {
 		var instructions []syscall.SockFilter
 		for _, kind := range socketKinds {
@@ -1316,6 +1335,9 @@ func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectur
 				continue
 			}
 			match := []syscall.SockFilter{allow}
+			if kind.family == syscall.AF_NETLINK && kind.name != "netlink" {
+				match = []syscall.SockFilter{{Code: loadWord, K: 32}, {Code: jumpEqual, Jf: 1, K: kind.protocol}, allow}
+			}
 			if kind.socketType != 0 {
 				match = []syscall.SockFilter{{Code: loadWord, K: 24}, {Code: 0x54, K: 0xf}, {Code: jumpEqual, Jf: 4, K: kind.socketType},
 					{Code: loadWord, K: 32}, {Code: jumpEqual, Jt: 1, K: 0}, {Code: jumpEqual, Jf: 1, K: kind.protocol}, allow}
@@ -1323,7 +1345,15 @@ func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectur
 			instructions = append(instructions, syscall.SockFilter{Code: loadWord, K: 16}, syscall.SockFilter{Code: jumpEqual, Jf: uint8(len(match)), K: kind.family})
 			instructions = append(instructions, match...)
 		}
-		socketRule = rule(callNumbers.socket, append(instructions, refuse)...)
+		instructions = append(instructions, refuse)
+		socketRule = rule(callNumbers.socket, instructions...)
+		// A pair of connected Unix streams or sequenced packets reaches only its partner, so it passes ahead of
+		// the socket rule.
+		pairRule = rule(callNumbers.socketpair, append([]syscall.SockFilter{
+			{Code: loadWord, K: 16}, {Code: jumpEqual, Jf: 5, K: syscall.AF_UNIX},
+			{Code: loadWord, K: 24}, {Code: 0x54, K: 0xf}, {Code: jumpEqual, Jt: 1, K: syscall.SOCK_STREAM}, {Code: jumpEqual, Jf: 1, K: syscall.SOCK_SEQPACKET},
+			allow,
+		}, instructions...)...)
 	}
 	missing := syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.ENOSYS)}
 	namespaces := append(rule(callNumbers.clone, withoutNamespace...), rule(callNumbers.unshare, withoutNamespace...)...)
@@ -1356,13 +1386,17 @@ func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectur
 				refuse)...)
 		}
 		filter = append(filter, socketRule...)
+		filter = append(filter, pairRule...)
 		return append(filter, allow)
 	}
 	filter = append(filter, namespaces...)
 	filter = append(filter, terminalInput...)
-	// The socket rule allows the call, so it stands only where the list holds socket.
+	// The socket rules allow their calls, so each stands only where the list holds its call.
 	if slices.Contains(*allowed, int(callNumbers.socket)) {
 		filter = append(filter, socketRule...)
+	}
+	if slices.Contains(*allowed, int(callNumbers.socketpair)) {
+		filter = append(filter, pairRule...)
 	}
 	// With write and exit_group, an image whose execve failed reports the error and ends.
 	for _, systemCallNumber := range append(*allowed, int(callNumbers.execve), int(callNumbers.write), int(callNumbers.exitGroup)) {
