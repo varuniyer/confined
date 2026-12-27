@@ -52,7 +52,10 @@ func TestMain(testSuite *testing.M) {
 	if filepath.Base(os.Args[0]) == "subreaper" {
 		_, errOpen := os.Open("/etc/confined.json")
 		_, errConnect := net.Dial("tcp", "127.0.0.1:1")
-		fmt.Fprintf(os.Stderr, "in the subreaper's place: %v, %v\nin the subreaper's place, %s\n", errOpen, errConnect, mdweFlags())
+		_, errDatagram := net.Dial("udp", "127.0.0.1:1")
+		_, errUnix := net.Dial("unix", "/run/absent")
+		_, _, errIoctl := syscall.Syscall(syscall.SYS_IOCTL, 2, 0x5401, uintptr(unsafe.Pointer(&[64]byte{})))
+		fmt.Fprintf(os.Stderr, "in the subreaper's place: %v, %v, %v, %v, %v\nin the subreaper's place, %s\n", errOpen, errConnect, errDatagram, errUnix, errIoctl, mdweFlags())
 		time.Sleep(time.Minute)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "reach" {
@@ -1066,7 +1069,7 @@ func TestInitPassesOverAnAbsentKernelSettingOfABuildOption(t *testing.T) {
 	}
 }
 
-func TestSubreaperOpensNoFileAndNoTCPConnection(t *testing.T) {
+func TestSubreaperOpensNoFileNoSocketAndNoIoctl(t *testing.T) {
 	own, err := os.ReadFile(os.Args[0])
 	if err != nil {
 		t.Fatal(err)
@@ -1086,7 +1089,7 @@ func TestSubreaperOpensNoFileAndNoTCPConnection(t *testing.T) {
 	directory := performAsPID1(t, commands+"/init", `{"services": [{"name": "first", "command": `+testCommandList("await-subreaper-line")+`}],
 		"drop_privileges": {"user_number": 990, "group_number": 990}}`)
 	logged, err := os.ReadFile(directory + "/logged")
-	if err != nil || string(logged) != blockPassedOver+"confined: services: all started\nin the subreaper's place: open /etc/confined.json: permission denied, dial tcp 127.0.0.1:1: connect: permission denied\nin the subreaper's place, flags 1 0\n" {
+	if err != nil || string(logged) != blockPassedOver+"confined: services: all started\nin the subreaper's place: open /etc/confined.json: permission denied, dial tcp 127.0.0.1:1: socket: operation not permitted, dial udp 127.0.0.1:1: socket: operation not permitted, dial unix /run/absent: socket: operation not permitted, operation not permitted\nin the subreaper's place, flags 1 0\n" {
 		t.Errorf("the init logged %q %v", logged, err)
 	}
 }

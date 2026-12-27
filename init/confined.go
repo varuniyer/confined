@@ -690,7 +690,7 @@ func (settings configuration) refusal() error {
 		return fmt.Errorf("drop_privileges: the table holds a path list, and the subreaper reaches its own file alone")
 	}
 	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && dropPrivilegesSettings.AllowedSockets != nil {
-		return fmt.Errorf("drop_privileges: the table holds allowed_sockets, and the reaper makes no socket")
+		return fmt.Errorf("drop_privileges: the table holds allowed_sockets, and the subreaper makes no socket")
 	}
 	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ConnectUnixPaths != nil || dropPrivilegesSettings.AllowedIoctls != nil) {
 		return fmt.Errorf("drop_privileges: the table holds connect_unix_paths or allowed_ioctls, and the sockets and ioctls of the subreaper are those of its own program")
@@ -2522,7 +2522,8 @@ func main() {
 	if err == nil {
 		// The subreaper starts through a launch image too, which sets the flag that PID 1 keeps to itself.
 		command, _ = throughLaunch(command, nil, launchSettings{userAndGroup: loaded.DropPrivileges.userAndGroup, OpensCommandAlone: true,
-			confinement: confinement{AllowedSystemCalls: loaded.DropPrivileges.AllowedSystemCalls, ConnectTCPPorts: &[]int{}, BindTCPPorts: &[]int{}}}, nil, nil)
+			confinement: confinement{AllowedSystemCalls: loaded.DropPrivileges.AllowedSystemCalls, ConnectTCPPorts: &[]int{}, BindTCPPorts: &[]int{}, ConnectUDPPorts: &[]int{},
+				BindUDPPorts: &[]int{}, AllowedSockets: &[]string{}, AllowedIoctls: &[]uint32{}, ConnectUnixPaths: &[]string{}}}, nil, nil)
 		err = syscall.Exec(command[0], command, os.Environ())
 	}
 	logLine("failed", err.Error())
