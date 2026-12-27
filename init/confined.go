@@ -133,18 +133,19 @@ func setsNoNewPrivileges(identity userAndGroup, capabilities *[]string, appliedC
 		appliedConfinement != (confinement{}) && !(outsideDomains && listedCapabilities(capabilities)&sysAdmin != 0)
 }
 
-// launchSettings is what the init passes to its launch image: the cgroup, user, capabilities, confinement, and
-// namespaces of the process. OutsideDomains leaves out the signal and abstract socket scopes of its Landlock domain,
-// for a service that states it and for every step. OpensCommandAlone marks the subreaper, whose one file is its command.
+// launchSettings is what the init passes to its launch image. OutsideDomains leaves out the Landlock scopes, as for a
+// step, and OpensCommandAlone marks the subreaper. ForceExecutableMappingBlock applies executable_mapping_block to a
+// command of any linkage that does not disable it, where without the field it holds for a static command alone.
 type launchSettings struct {
 	Cgroup *string `json:"cgroup"`
 	userAndGroup
 	Capabilities *[]string `json:"capabilities"`
 	confinement
-	NetworkNamespaceDescriptor *int       `json:"network_namespace_descriptor"`
-	NotificationDescriptor     *int       `json:"notification_descriptor"`
-	OutsideDomains             bool       `json:"outside_domains"`
-	ImageRoot                  *imageRoot `json:"image_root"`
+	NetworkNamespaceDescriptor  *int       `json:"network_namespace_descriptor"`
+	NotificationDescriptor      *int       `json:"notification_descriptor"`
+	OutsideDomains              bool       `json:"outside_domains"`
+	ImageRoot                   *imageRoot `json:"image_root"`
+	ForceExecutableMappingBlock bool       `json:"force_executable_mapping_block"`
 	defaultSettings
 	OpensCommandAlone bool `json:"opens_command_alone"`
 }
@@ -1574,7 +1575,7 @@ func launch(settings launchSettings, command []string) error {
 		}
 	}
 	// The command is read here, ahead of the user change and the Landlock domain, which can keep it from reading.
-	refuseExecutableMappings := !settings.disabled(executableMappingBlockDefault) && staticallyLinked(command[0])
+	refuseExecutableMappings := !settings.disabled(executableMappingBlockDefault) && (settings.ForceExecutableMappingBlock || staticallyLinked(command[0]))
 	// The groups of the process that started the init would otherwise reach each service and helper.
 	if groups, err := syscall.Getgroups(); privileged && (err != nil || len(groups) > 0) {
 		if err := syscall.Setgroups(nil); err != nil {
@@ -1772,6 +1773,10 @@ func launch(settings launchSettings, command []string) error {
 }
 
 var errNeverExecuted = fmt.Errorf("the launch image never executed the command")
+
+// skipDenyByDefault keeps the init from denying what a service leaves out. The tests of other settings set it,
+// because their services state only what they test.
+var skipDenyByDefault bool
 
 // verify stops the machine and stays in its call when the kernel reports a started service otherwise than
 // its configuration, and it kills a launch image that still runs and returns errNeverExecuted. It
@@ -2219,7 +2224,7 @@ func supervise(configuredService service, started chan<- error) {
 					command = resolvedCommand(command)
 				}
 				// Every service starts through the launch image, which makes its Landlock domain unless it is outside_domains.
-				command, files = throughLaunch(command, files, launchSettings{userAndGroup: configuredService.userAndGroup, Capabilities: configuredService.Capabilities, confinement: configuredService.confinement, OutsideDomains: configuredService.OutsideDomains, ImageRoot: configuredService.ImageRoot, defaultSettings: configuredService.defaultSettings}, networkNamespace, &cgroup)
+				command, files = throughLaunch(command, files, launchSettings{userAndGroup: configuredService.userAndGroup, Capabilities: configuredService.Capabilities, confinement: configuredService.confinement, OutsideDomains: configuredService.OutsideDomains, ImageRoot: configuredService.ImageRoot, ForceExecutableMappingBlock: !skipDenyByDefault && !configuredService.OutsideDomains, defaultSettings: configuredService.defaultSettings}, networkNamespace, &cgroup)
 			} else {
 				releaseInReverse(releases)
 				for _, file := range files {

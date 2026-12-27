@@ -18,7 +18,7 @@ It answers "Function not implemented" for a call whose number is past 471, `rseq
 
 ## Executable mappings
 
-A statically linked command also goes without new executable memory: `mmap`, `mprotect`, and `pkey_mprotect` with `PROT_EXEC`, and `shmat` with `SHM_EXEC`, fail with "Operation not permitted". [Memory-deny-write-execute](init-start.md) passes a file mapped twice, writable and then executable, such as a memory file of `memfd_create`, and this default closes that route. The kernel maps a static program whole, so the program itself asks for no such mapping. The programs that it executes inherit the refusal, so a static command that runs a dynamically linked program, whose loader maps libraries, disables the default. A dynamically linked command and a script go without this default.
+A service without `outside_domains` also goes without new executable memory, whatever its command's linkage, and so does a statically linked step or helper: `mmap`, `mprotect`, and `pkey_mprotect` with `PROT_EXEC`, and `shmat` with `SHM_EXEC`, fail with "Operation not permitted". [Memory-deny-write-execute](init-start.md#writable-and-executable-memory) passes a file mapped twice, writable and then executable, such as a memory file of `memfd_create`, and this default closes that route. The kernel maps a static program whole, so the program itself asks for no such mapping. The programs that it executes inherit the refusal. A dynamically linked program maps libraries through a loader, so a service without `outside_domains` disables the default to run one, as its command or as a child. A dynamically linked step or helper keeps the mappings it makes.
 
 ## Other processes' limits
 
@@ -58,7 +58,7 @@ PID 1 attaches the program before each start to the cgroup of each service and h
 - `protected_paths` keeps `/proc` and `/sys` as the init sees them.
 - `private_devices` keeps the init's `/dev`.
 - `metadata_block` lets the process reach the metadata addresses.
-- `executable_mapping_block` lets a statically linked command make executable mappings.
+- `executable_mapping_block` lets the command make [executable mappings](#executable-mappings).
 - `writable_executable_memory_block` lets the command make [writable and executable memory](init-start.md#writable-and-executable-memory), beside `executable_mapping_block`.
 - `other_process_limits_block` lets the process call `prlimit64` on another process.
 - `other_process_scheduling_block` lets the process change the priority and scheduling of processes outside its cgroup.

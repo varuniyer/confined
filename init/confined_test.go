@@ -34,6 +34,7 @@ const blockPassedOver = "confined: metadata block: passed over, because the kern
 // The test binary becomes the init as PID 1, where the test command that performAsPID1 starts executes it, as the
 // launch image, and as each test command that a configuration names.
 func TestMain(testSuite *testing.M) {
+	skipDenyByDefault = true
 	if len(os.Args) > 2 && os.Args[1] == "test-command" {
 		testCommands[os.Args[2]](os.Args[3:])
 		os.Exit(0)
