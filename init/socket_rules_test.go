@@ -63,13 +63,13 @@ func TestSystemCallFilterChecksSocketpairsAndNetlinkProtocols(t *testing.T) {
 		{[]string{"unix"}, callNumbers.socketpair, syscall.AF_UNIX, syscall.SOCK_DGRAM, 0, allowed},
 	} {
 		for _, calls := range []*[]int{&list, nil} {
-			filter := systemCallFilter(calls, &call.sockets, callNumbers, 0, true, false, false)
+			filter := systemCallFilter(calls, &call.sockets, nil, callNumbers, 0, true, false, false)
 			if result := filterResult(t, filter, callNumbers.architecture, call.number, call.family, call.socketType, call.protocol); result != call.expected {
 				t.Errorf("%v: call %d(%d, %d, %d) gave %#x with the list %v", call.sockets, call.number, call.family, call.socketType, call.protocol, result, calls != nil)
 			}
 		}
 	}
-	if result := filterResult(t, systemCallFilter(&[]int{int(callNumbers.socket)}, &every, callNumbers, 0, true, false, false), callNumbers.architecture, callNumbers.socketpair, syscall.AF_UNIX, syscall.SOCK_STREAM, 0); result != notPermitted {
+	if result := filterResult(t, systemCallFilter(&[]int{int(callNumbers.socket)}, &every, nil, callNumbers, 0, true, false, false), callNumbers.architecture, callNumbers.socketpair, syscall.AF_UNIX, syscall.SOCK_STREAM, 0); result != notPermitted {
 		t.Errorf("an unlisted socketpair gave %#x", result)
 	}
 }

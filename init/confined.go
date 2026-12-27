@@ -67,21 +67,22 @@ type step struct {
 	defaultSettings
 }
 
-// The launch image of the init applies a confinement to itself before it becomes the service. The system
-// calls are numbers of the machine's architecture. A port list permits TCP on those ports alone, and
-// any path list gives the process a root of the listed paths and the command, under a Landlock domain.
+// The launch image applies a confinement to itself before it becomes the service. System calls are numbers of the
+// machine's architecture, and a port list permits TCP on those ports alone. A path list gives the process a root of
+// those paths and the command, under a Landlock domain.
 type confinement struct {
-	AllowedSystemCalls *[]int    `json:"allowed_system_calls"`
-	ConnectTCPPorts    *[]int    `json:"connect_tcp_ports"`
-	BindTCPPorts       *[]int    `json:"bind_tcp_ports"`
-	ConnectUDPPorts    *[]int    `json:"connect_udp_ports"`
-	BindUDPPorts       *[]int    `json:"bind_udp_ports"`
-	ReadPaths          *[]string `json:"read_paths"`
-	WritePaths         *[]string `json:"write_paths"`
-	ExecutePaths       *[]string `json:"execute_paths"`
-	AllowedSockets     *[]string `json:"allowed_sockets"`
-	ConnectUnixPaths   *[]string `json:"connect_unix_paths"`
-	AllowedIoctls      *[]uint32 `json:"allowed_ioctls"`
+	AllowedSystemCalls *[]int         `json:"allowed_system_calls"`
+	ConnectTCPPorts    *[]int         `json:"connect_tcp_ports"`
+	BindTCPPorts       *[]int         `json:"bind_tcp_ports"`
+	ConnectUDPPorts    *[]int         `json:"connect_udp_ports"`
+	BindUDPPorts       *[]int         `json:"bind_udp_ports"`
+	ReadPaths          *[]string      `json:"read_paths"`
+	WritePaths         *[]string      `json:"write_paths"`
+	ExecutePaths       *[]string      `json:"execute_paths"`
+	AllowedSockets     *[]string      `json:"allowed_sockets"`
+	ConnectUnixPaths   *[]string      `json:"connect_unix_paths"`
+	AllowedIoctls      *[]uint32      `json:"allowed_ioctls"`
+	AllowedArguments   *argumentRules `json:"allowed_arguments"`
 }
 
 // listsPaths reports whether the settings name a path list, which gives the process a root of its own.
@@ -694,6 +695,9 @@ func (settings configuration) refusal() error {
 	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ConnectUnixPaths != nil || dropPrivilegesSettings.AllowedIoctls != nil) {
 		return fmt.Errorf("drop_privileges: the table holds connect_unix_paths or allowed_ioctls, and the sockets and ioctls of the subreaper are those of its own program")
 	}
+	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && dropPrivilegesSettings.AllowedArguments != nil {
+		return fmt.Errorf("drop_privileges: the table holds allowed_arguments, and the subreaper takes no argument rules")
+	}
 	// users names the holder of each user_number that is taken. The services join it after their own loop,
 	// because two services can share a user, and each helper joins it at its own check.
 	users, serviceUsers := map[int]string{}, map[int]string{}
@@ -728,6 +732,11 @@ func (settings configuration) refusal() error {
 				if systemCallNumber < 0 || systemCallNumber > math.MaxInt32 {
 					return fmt.Errorf("%s: the system call number %d is outside 0 to %d", confinementEntry.name, systemCallNumber, math.MaxInt32)
 				}
+			}
+		}
+		if confinementEntry.AllowedArguments != nil {
+			if err := confinementEntry.AllowedArguments.refusal(); err != nil {
+				return fmt.Errorf("%s: %w", confinementEntry.name, err)
 			}
 		}
 		if confinementEntry.AllowedSockets != nil {
@@ -1314,7 +1323,7 @@ var socketKinds = []socketKind{
 
 // installsFilter reports whether a process gets a filter, which one without lists and without byDefault goes without.
 func installsFilter(lists confinement, byDefault bool) bool {
-	return lists.AllowedSystemCalls != nil || lists.AllowedSockets != nil || lists.AllowedIoctls != nil || byDefault
+	return lists.AllowedSystemCalls != nil || lists.AllowedSockets != nil || lists.AllowedIoctls != nil || lists.AllowedArguments != nil || byDefault
 }
 
 // refusesListen reports whether the lists permit no TCP port to bind and permit a TCP socket. Landlock passes
@@ -1337,7 +1346,7 @@ func staticallyLinked(path string) bool {
 // systemCallFilter returns the seccomp program of an allowed_system_calls list and an allowed_sockets list, each
 // nil without its setting. Fixed and socket rules come ahead of the list, so they hold for a call that the list
 // names. Without the list, byDefault adds the default filter of a process with the capabilities.
-func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectureNumbers, capabilityBits uint64, byDefault, refuseListen, refuseExecutableMappings bool) []syscall.SockFilter {
+func systemCallFilter(allowed *[]int, sockets *[]string, arguments *argumentRules, callNumbers architectureNumbers, capabilityBits uint64, byDefault, refuseListen, refuseExecutableMappings bool) []syscall.SockFilter {
 	// The kernel's data holds the call's number at offset 0, the architecture at 4, and the low word of
 	// argument i at 16+8*i. The kernel reads the flags of clone and the request of ioctl from that word.
 	loadNumber := syscall.SockFilter{Code: loadWord, K: 0}
@@ -1359,6 +1368,17 @@ func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectur
 			{callNumbers.mprotect, syscall.PROT_EXEC}, {callNumbers.pkeyMprotect, syscall.PROT_EXEC}, {callNumbers.shmat, 0x8000}} {
 			filter = append(filter, rule(mapping.number, syscall.SockFilter{Code: loadWord, K: 32},
 				syscall.SockFilter{Code: 0x45, Jf: 1, K: mapping.flag}, refuse, loadNumber)...)
+		}
+	}
+	if arguments != nil {
+		// Call 425 is io_uring_setup, whose rings set socket options and advise memory past seccomp. refusedCalls
+		// refuses it for the default filter and allowed_sockets alone, so the argument rules refuse it here.
+		filter = append(filter, rule(425, refuse)...)
+		filter = append(filter, arguments.filterRules(callNumbers.architecture)...)
+		// The flags of clone3 are in memory, which a filter cannot read. A filter without a list or the default filter
+		// holds no other rule for the call.
+		if _, ruled := (*arguments)["clone"]; ruled {
+			filter = append(filter, rule(callNumbers.clone3, syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.ENOSYS)})...)
 		}
 	}
 	// AF_ALG (38) reaches the kernel's cryptography, and AF_VSOCK (40) reaches the host of a virtual machine.
@@ -1709,7 +1729,7 @@ func launch(settings launchSettings, command []string) error {
 		}
 	}
 	if installsFilter(settings.confinement, byDefault) || refuseListen || refuseExecutableMappings {
-		filter := systemCallFilter(settings.AllowedSystemCalls, settings.AllowedSockets, callNumbers, capabilityBits, byDefault, refuseListen, refuseExecutableMappings)
+		filter := systemCallFilter(settings.AllowedSystemCalls, settings.AllowedSockets, settings.AllowedArguments, callNumbers, capabilityBits, byDefault, refuseListen, refuseExecutableMappings)
 		if err := installFilter(filter); err != nil {
 			return err
 		}

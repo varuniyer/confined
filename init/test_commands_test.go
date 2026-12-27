@@ -152,6 +152,20 @@ func init() {
 			_, set := os.LookupEnv(reportVariable)
 			write(arguments[0], fmt.Sprintln(set, open))
 		},
+		// system-calls makes each call that an argument states and prints its error. A call is a number and up to three
+		// arguments.
+		"system-calls": func(arguments []string) {
+			for _, argument := range arguments {
+				var words [4]uintptr
+				for index, field := range strings.Split(argument, ",") {
+					word, err := strconv.ParseUint(field, 0, 64)
+					must(err)
+					words[index] = uintptr(word)
+				}
+				_, _, errno := syscall.RawSyscall(words[0], words[1], words[2], words[3])
+				fmt.Println(int(errno))
+			}
+		},
 		// set-up-machine gives the test binary the namespaces' root of a machine and then becomes the binary that its
 		// first argument names, under an environment as a kernel command line can give.
 		"set-up-machine": func(arguments []string) {
