@@ -1,8 +1,6 @@
 # The generator
 
-The generator derives the most constrained settings and SELinux policy under which a given program still does its work. For each program the generator reads the source, finds every operation the program can perform on the kernel, and writes the program's confinement: the settings the init applies when it starts the service, and an SELinux module (`.te` and `.fc`). A small configuration for each program supplies the facts its source lacks: the path of its binary, its directories and what each is for, its ports, and any feature the binary contains that the program should be denied.
-
-The first analyzer covers Go programs.
+The generator reads the source of a Go program and derives the system calls that it can make and the numeric arguments that it passes them, for the [settings](service-settings.md) `allowed_system_calls` and `allowed_arguments`.
 
 ## The system call filter of a Go program
 
@@ -37,7 +35,7 @@ Where a branch compares one of these arguments, `os.Args[i]`, with a string cons
 
 ## The arguments of a Go program's calls
 
-`go-system-calls` also follows each argument that `allowed_arguments` limits back to constants: through parameters to every caller, through function values, local variables, and bitwise ors, and in the runtime's functions, which assembly calls. It prints each combination of values on an `argument` line, and on an `unrestricted` line each argument that it cannot follow on some path, with the value that stopped it.
+`go-system-calls` also follows each argument that `allowed_arguments` limits back to constants: through parameters to every caller, through function values, local variables, and bitwise ors, and in the runtime's functions, which assembly calls. It prints each combination of values on an `argument` line, and on an `unrestricted` line each argument that it cannot follow on some path, with the value that stopped it. `generate-configuration` then leaves that argument unrestricted, so the service keeps every value that the analysis lacks. Of `level` and `optname`, an unrestricted `level` leaves the whole call unrestricted, and an unrestricted `optname` leaves unrestricted the names of the levels that it comes with.
 
 The `mmap` arguments of every program that uses the runtime's `getrandom` stay unrestricted, because the kernel states them as the program runs, as do the `clone` flags of a program that can execute another program.
 
@@ -52,10 +50,12 @@ generate-configuration confined.json > generated.json
 In the file it reads, a service holds a `generate` table where a derived setting would stand:
 
 ```
-"generate": {"main_package_directory": "sources/server", "settings": ["allowed_system_calls"]}
+"generate": {"main_package_directory": "sources/server", "settings": ["allowed_system_calls", "allowed_arguments"]}
 ```
 
-`settings` names what to derive: `allowed_system_calls`, from `go-system-calls` under the service's `command` and `allowed-system-calls`. The file states each capability itself. `main_package_directory` is relative to the configuration's directory. A table with a `system_call_list_file` in its place takes a list that `go-system-calls` printed where the program was compiled, under that build's Go release and tags. The command fails on a setting that it cannot derive, on a setting that the service also states, and on a system call whose number the program computes. A service whose program executes another program also needs that program's system calls, because the child inherits the filter, and the command reads the service's own program alone. It runs `go-system-calls` and `allowed-system-calls` from its own directory, so build all three into one:
+`settings` names what to derive: `allowed_system_calls`, from `go-system-calls` under the service's `command` and `allowed-system-calls`, and `allowed_arguments`, from the same list. `main_package_directory` is relative to the configuration's directory. A table with a `system_call_list_file` in its place takes a list that `go-system-calls` printed where the program was compiled, under that build's Go release and tags. The command fails on a setting that it cannot derive, on a system call whose number the program computes, and on a setting that the service also states, apart from `allowed_arguments`. A service can state the rules of a call whose arguments the command leaves unrestricted, and those rules take the place of any that it derived for the call. The command warns of each unrestricted argument.
+
+The file states each capability itself, such as `CAP_SYS_TIME` of a program that sets the clock. A service whose program executes another program also needs that program's system calls and arguments, because the child inherits the filter, and the command reads the service's own program alone. It runs `go-system-calls` and `allowed-system-calls` from its own directory, so build all three into one:
 
 ```
 (cd generator && CGO_ENABLED=0 go build -o ../build/ ./go-system-calls ./allowed-system-calls ./generate-configuration)

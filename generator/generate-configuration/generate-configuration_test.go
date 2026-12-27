@@ -35,14 +35,15 @@ func write(t *testing.T, configuration string) (generator, string) {
 // The numbers are arm64's: sync_file_range is 84 and getppid 173.
 func TestConfigurationHoldsTheSettingsOfTheRunsThatTheCommandStarts(t *testing.T) {
 	g, path := write(t, `{"steps": [], "services": [{"name": "parent", "command": ["/usr/libexec/parent", "serve"],
-		"generate": {"main_package_directory": "go-system-calls/testdata/two-commands", "settings": ["allowed_system_calls"]}}]}`)
+		"generate": {"main_package_directory": "go-system-calls/testdata/two-commands", "settings": ["allowed_system_calls", "allowed_arguments"]}}]}`)
 	encoded, _, err := g.configuration(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var generated struct {
 		Services []struct {
-			AllowedSystemCalls []int `json:"allowed_system_calls"`
+			AllowedSystemCalls []int                            `json:"allowed_system_calls"`
+			AllowedArguments   map[string][]map[string][]uint64 `json:"allowed_arguments"`
 		} `json:"services"`
 	}
 	if err := json.Unmarshal(encoded, &generated); err != nil {
@@ -51,6 +52,9 @@ func TestConfigurationHoldsTheSettingsOfTheRunsThatTheCommandStarts(t *testing.T
 	service := generated.Services[0]
 	if slices.Contains(service.AllowedSystemCalls, 84) || !slices.Contains(service.AllowedSystemCalls, 173) {
 		t.Errorf("the filter holds the call of sync or lacks the call of serve: %v", service.AllowedSystemCalls)
+	}
+	if flags := service.AllowedArguments["clone"]; len(flags) != 1 || len(flags[0]["flags"]) != 1 {
+		t.Errorf("the configuration holds other than one clone mask: %v", service.AllowedArguments)
 	}
 	if strings.Contains(string(encoded), "generate") {
 		t.Errorf("the configuration keeps a generate table:\n%s", encoded)
@@ -62,6 +66,7 @@ func TestConfigurationRefusesWhatItCannotDerive(t *testing.T) {
 		"both stated and generated": `"allowed_system_calls": [1], "generate": {"main_package_directory": "go-system-calls/testdata/two-commands", "settings": ["allowed_system_calls"]}`,
 		"derives no setting":        `"generate": {"main_package_directory": "go-system-calls/testdata/two-commands", "settings": ["read_paths"]}`,
 		"the analysis lacks":        `"generate": {"system_call_list_file": "generate-configuration/testdata/variable-number.list", "settings": ["allowed_system_calls"]}`,
+		"of clone is both":          `"allowed_arguments": {"clone": [{"flags": [1]}]}, "generate": {"main_package_directory": "go-system-calls/testdata/two-commands", "settings": ["allowed_arguments"]}`,
 	} {
 		g, path := write(t, `{"services": [{"name": "refused", "command": ["/usr/libexec/refused"], `+service+`}]}`)
 		if _, _, err := g.configuration(path); err == nil || !strings.Contains(err.Error(), reason) {

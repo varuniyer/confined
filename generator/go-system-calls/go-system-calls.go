@@ -1,6 +1,6 @@
 // The go-system-calls command prints the system calls that a Go program's main function and the runtime's assembly
 // can make, its ioctl requests, and the arguments of the calls that allowed_arguments limits, as the "syscall", "ioctl",
-// "argument", "unrestricted", and "unresolved" (a computed number) lines.
+// "argument", "unrestricted", and "unresolved" (a computed number) lines that generate-configuration reads.
 package main
 
 import (
