@@ -136,9 +136,10 @@ type launchSettings struct {
 	userAndGroup
 	Capabilities *[]string `json:"capabilities"`
 	confinement
-	NetworkNamespaceDescriptor *int       `json:"network_namespace_descriptor"`
-	OutsideDomains             bool       `json:"outside_domains"`
-	ImageRoot                  *imageRoot `json:"image_root"`
+	NetworkNamespaceDescriptor   *int       `json:"network_namespace_descriptor"`
+	ListenNotificationDescriptor *int       `json:"listen_notification_descriptor"`
+	OutsideDomains               bool       `json:"outside_domains"`
+	ImageRoot                    *imageRoot `json:"image_root"`
 	defaultSettings
 	opensCommandAlone bool
 }
@@ -711,6 +712,10 @@ func (settings configuration) refusal() error {
 				}
 			}
 		}
+		// PID 1 answers each listen of such a process, which only an init that keeps its privileges can do.
+		if settings.DropPrivileges != nil && notifiesListens(confinementEntry.confinement) {
+			return fmt.Errorf("%s: a bind_tcp_ports list that names ports without port 0 needs an init that keeps its privileges", confinementEntry.name)
+		}
 		for _, list := range []*[]string{confinementEntry.ReadPaths, confinementEntry.WritePaths, confinementEntry.ExecutePaths, confinementEntry.ConnectUnixPaths} {
 			if list != nil {
 				for _, path := range *list {
@@ -1229,11 +1234,12 @@ type architectureNumbers struct {
 	architecture, clone, clone3, unshare, setns, ioctl, socket, execve, write, exitGroup, personality uint32
 	listen, mmap, mprotect, pkeyMprotect, shmat                                                       uint32
 	socketpair, prlimit64                                                                             uint32
+	seccomp                                                                                           uintptr
 }
 
 var systemCallNumbers = map[string]architectureNumbers{
-	"arm64": {personality: 92, architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94, listen: 201, mmap: 222, mprotect: 226, pkeyMprotect: 288, shmat: 196, socketpair: 199, prlimit64: 261},
-	"amd64": {personality: 135, architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231, listen: 50, mmap: 9, mprotect: 10, pkeyMprotect: 329, shmat: 30, socketpair: 53, prlimit64: 302},
+	"arm64": {personality: 92, architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94, listen: 201, mmap: 222, mprotect: 226, pkeyMprotect: 288, shmat: 196, socketpair: 199, prlimit64: 261, seccomp: 277},
+	"amd64": {personality: 135, architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231, listen: 50, mmap: 9, mprotect: 10, pkeyMprotect: 329, shmat: 30, socketpair: 53, prlimit64: 302, seccomp: 317},
 }
 
 // A socketKind is a name of the allowed_sockets setting. Without socketType, every type and protocol of the
@@ -1279,8 +1285,7 @@ func installsFilter(lists confinement, byDefault bool) bool {
 // refusesListen reports whether the lists permit no TCP port to bind and permit a TCP socket. Landlock passes
 // a listen on an unbound socket, which gives the socket a port of the kernel's choice.
 func refusesListen(lists confinement) bool {
-	return lists.BindTCPPorts != nil && len(*lists.BindTCPPorts) == 0 && (lists.AllowedSockets == nil ||
-		slices.Contains(*lists.AllowedSockets, "tcp4") || slices.Contains(*lists.AllowedSockets, "tcp6"))
+	return lists.BindTCPPorts != nil && len(*lists.BindTCPPorts) == 0 && permitsTCPSocket(lists)
 }
 
 // staticallyLinked reports whether the file is an ELF program without an interpreter, which the kernel maps
@@ -1649,17 +1654,23 @@ func launch(settings launchSettings, command []string) error {
 		return fmt.Errorf("no system call numbers for %s", runtime.GOARCH)
 	}
 	byDefault := !settings.disabled(systemCallFilterDefault)
-	refuseListen := !settings.OutsideDomains && refusesListen(settings.confinement)
+	// A list of ports to bind without a socket for its notifications refuses each listen.
+	refuseListen := !settings.OutsideDomains && (refusesListen(settings.confinement) || notifiesListens(settings.confinement) && settings.ListenNotificationDescriptor == nil)
 	// The ioctl filter precedes the other one, which can refuse the prctl that installs a filter.
 	if settings.AllowedIoctls != nil {
 		if err := installFilter(ioctlFilter(*settings.AllowedIoctls, callNumbers)); err != nil {
 			return fmt.Errorf("the filter of allowed_ioctls: %w", err)
 		}
 	}
-	// This filter precedes the last one, whose list can refuse the calls that install it.
+	// These two filters precede the last one, whose list can refuse the calls that install a filter.
 	if !settings.disabled(otherProcessLimitsBlockDefault) {
 		if err := installFilter(otherProcessLimitsFilter(callNumbers)); err != nil {
 			return fmt.Errorf("the filter of other processes' limits: %w", err)
+		}
+	}
+	if settings.ListenNotificationDescriptor != nil {
+		if err := installListenFilter(*settings.ListenNotificationDescriptor, callNumbers); err != nil {
+			return fmt.Errorf("reporting listens: %w", err)
 		}
 	}
 	if installsFilter(settings.confinement, byDefault) || refuseListen || refuseExecutableMappings {
@@ -1801,6 +1812,15 @@ func throughLaunch(command []string, files []*os.File, settings launchSettings, 
 		files = append(files, networkNamespace)
 		descriptor := 2 + len(files)
 		settings.NetworkNamespaceDescriptor = &descriptor
+	}
+	// A failure to make the notifications' socket fails closed here: the launch image refuses each listen, and the
+	// process reports that refusal as its own error.
+	if !settings.OutsideDomains && notifiesListens(settings.confinement) {
+		if received, err := receiveListenNotifications(*settings.BindTCPPorts, files); err == nil {
+			files = received
+			descriptor := 2 + len(files)
+			settings.ListenNotificationDescriptor = &descriptor
+		}
 	}
 	encoded, _ := json.Marshal(settings)
 	return append([]string{"/proc/self/exe", "launch", string(encoded)}, command...), files

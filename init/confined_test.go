@@ -617,8 +617,9 @@ func TestInitDoublesThePauseOfAHelperThatKeepsFailing(t *testing.T) {
 	}
 }
 
-// The empty list of ports to bind refuses a listen on an unbound socket, which would take a port of the kernel's choice.
-func TestLaunchRefusesListenUnderAnEmptyListOfPortsToBind(t *testing.T) {
+// A list of ports to bind refuses a listen on an unbound socket, which would take a port of the kernel's choice,
+// and a launch without a socket for listen notifications refuses each one.
+func TestLaunchRefusesListenUnderAListOfPortsToBind(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("dropping capabilities takes user 0")
 	}
@@ -633,7 +634,7 @@ func TestLaunchRefusesListenUnderAnEmptyListOfPortsToBind(t *testing.T) {
 	}
 	for settings, expected := range map[string]string{
 		`{"bind_tcp_ports": []}`:      "operation not permitted\n",
-		`{"bind_tcp_ports": [48321]}`: "<nil>\n",
+		`{"bind_tcp_ports": [48321]}`: "operation not permitted\n",
 	} {
 		launched := exec.Command(os.Args[0], "launch", settings, os.Args[0], "listen-unbound")
 		launched.Stderr = os.Stderr
