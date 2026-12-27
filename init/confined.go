@@ -81,6 +81,7 @@ type confinement struct {
 	ExecutePaths       *[]string `json:"execute_paths"`
 	AllowedSockets     *[]string `json:"allowed_sockets"`
 	ConnectUnixPaths   *[]string `json:"connect_unix_paths"`
+	AllowedIoctls      *[]uint32 `json:"allowed_ioctls"`
 }
 
 // listsPaths reports whether the settings name a path list, which gives the process a root of its own.
@@ -654,8 +655,8 @@ func (settings configuration) refusal() error {
 	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && dropPrivilegesSettings.AllowedSockets != nil {
 		return fmt.Errorf("drop_privileges: the table holds allowed_sockets, and the reaper makes no socket")
 	}
-	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ConnectUnixPaths != nil) {
-		return fmt.Errorf("drop_privileges: the table holds connect_unix_paths, and the sockets of the subreaper are those of its own domain")
+	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ConnectUnixPaths != nil || dropPrivilegesSettings.AllowedIoctls != nil) {
+		return fmt.Errorf("drop_privileges: the table holds connect_unix_paths or allowed_ioctls, and the sockets and ioctls of the subreaper are those of its own program")
 	}
 	// users names the holder of each user_number that is taken. The services join it after their own loop,
 	// because two services can share a user, and each helper joins it at its own check.
@@ -1236,7 +1237,7 @@ var socketKinds = []socketKind{
 
 // installsFilter reports whether a process gets a filter, which one without lists and without byDefault goes without.
 func installsFilter(lists confinement, byDefault bool) bool {
-	return lists.AllowedSystemCalls != nil || lists.AllowedSockets != nil || byDefault
+	return lists.AllowedSystemCalls != nil || lists.AllowedSockets != nil || lists.AllowedIoctls != nil || byDefault
 }
 
 // refusesListen reports whether the lists permit no TCP port to bind and permit a TCP socket. Landlock passes
@@ -1261,13 +1262,9 @@ func staticallyLinked(path string) bool {
 // nil without its setting. Fixed and socket rules come ahead of the list, so they hold for a call that the list
 // names. Without the list, byDefault adds the default filter of a process with the capabilities.
 func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectureNumbers, capabilityBits uint64, byDefault, refuseListen, refuseExecutableMappings bool) []syscall.SockFilter {
-	// The return value 0x00050000 is SECCOMP_RET_ERRNO, which fails the call with the error in its low bits.
-	const loadWord, jumpEqual, returnValue, failWith = 0x20, 0x15, 0x06, 0x00050000
-	allow := syscall.SockFilter{Code: returnValue, K: 0x7fff0000} // SECCOMP_RET_ALLOW
 	// The kernel's data holds the call's number at offset 0, the architecture at 4, and the low word of
 	// argument i at 16+8*i. The kernel reads the flags of clone and the request of ioctl from that word.
 	loadNumber := syscall.SockFilter{Code: loadWord, K: 0}
-	refuse := syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.EPERM)}
 	// A rule's instructions run for its call alone, and one that ends in loadNumber goes on to the list.
 	rule := func(systemCallNumber uint32, instructions ...syscall.SockFilter) []syscall.SockFilter {
 		return append([]syscall.SockFilter{{Code: jumpEqual, Jf: uint8(len(instructions)), K: systemCallNumber}}, instructions...)
@@ -1275,12 +1272,7 @@ func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectur
 	// The mask holds CLONE_NEWTIME, CLONE_NEWNS, CLONE_NEWCGROUP, CLONE_NEWUTS, CLONE_NEWIPC,
 	// CLONE_NEWUSER, CLONE_NEWPID, and CLONE_NEWNET, and the code 0x45 jumps where a bit of it is set.
 	withoutNamespace := []syscall.SockFilter{{Code: loadWord, K: 16}, {Code: 0x45, Jf: 1, K: 0x7e020080}, refuse, loadNumber}
-	filter := []syscall.SockFilter{
-		{Code: loadWord, K: 4},
-		{Code: jumpEqual, Jt: 1, K: callNumbers.architecture},
-		{Code: returnValue, K: 0x80000000}, // SECCOMP_RET_KILL_PROCESS
-		loadNumber,
-	}
+	filter := filterPrologue(callNumbers)
 	if refuseListen {
 		filter = append(filter, rule(callNumbers.listen, refuse)...)
 	}
@@ -1320,11 +1312,10 @@ func systemCallFilter(allowed *[]int, sockets *[]string, callNumbers architectur
 	namespaces := append(rule(callNumbers.clone, withoutNamespace...), rule(callNumbers.unshare, withoutNamespace...)...)
 	namespaces = append(namespaces, rule(callNumbers.setns, refuse)...)
 	namespaces = append(namespaces, rule(callNumbers.clone3, missing)...)
-	// TIOCSTI and TIOCLINUX put input into a terminal.
-	terminalInput := rule(callNumbers.ioctl, syscall.SockFilter{Code: loadWord, K: 24}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: 0x5412}, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x541c}, refuse, loadNumber)
+	terminalInput := rule(callNumbers.ioctl, syscall.SockFilter{Code: loadWord, K: 24}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: terminalInputRequests[0]}, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: terminalInputRequests[1]}, refuse, loadNumber)
 	if allowed == nil {
-		// Without a list every other call passes, so the filter refuses x32 calls, whose numbers hold bit 30.
-		filter = append(filter, syscall.SockFilter{Code: 0x45, Jf: 1, K: 0x40000000}, refuse)
+		// Without a list every other call passes, so the filter refuses x32 calls.
+		filter = append(filter, refuseX32...)
 		// The rings of io_uring make sockets past a socket rule, and bpf changes the packet filter.
 		for _, refused := range refusedCalls {
 			if number, known := refused.numbers[callNumbers.architecture]; known && (sockets != nil && (refused.name == "io_uring_setup" || refused.name == "bpf") || byDefault && refused.permittedBy&capabilityBits == 0) {
@@ -1608,11 +1599,16 @@ func launch(settings launchSettings, command []string) error {
 	}
 	byDefault := !settings.disabled(systemCallFilterDefault)
 	refuseListen := !settings.OutsideDomains && refusesListen(settings.confinement)
+	// The ioctl filter precedes the other one, which can refuse the prctl that installs a filter.
+	if settings.AllowedIoctls != nil {
+		if err := installFilter(ioctlFilter(*settings.AllowedIoctls, callNumbers)); err != nil {
+			return fmt.Errorf("the filter of allowed_ioctls: %w", err)
+		}
+	}
 	if installsFilter(settings.confinement, byDefault) || refuseListen || refuseExecutableMappings {
 		filter := systemCallFilter(settings.AllowedSystemCalls, settings.AllowedSockets, callNumbers, capabilityBits, byDefault, refuseListen, refuseExecutableMappings)
-		// The prctl call is PR_SET_SECCOMP with SECCOMP_MODE_FILTER.
-		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 22, 2, uintptr(unsafe.Pointer(&syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}))); errno != 0 {
-			return errno
+		if err := installFilter(filter); err != nil {
+			return err
 		}
 	}
 	if !noNewPrivileges {

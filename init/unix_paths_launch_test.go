@@ -103,9 +103,12 @@ func TestConnectUnixPathsFailsOnAnOlderKernel(t *testing.T) {
 
 func TestRefusedFileSettings(t *testing.T) {
 	for content, expected := range map[string]string{
-		`{"services": [{"name": "a", "command": ["/bin/true"], "connect_unix_paths": ["run"]}]}`:  "other than an absolute path",
-		`{"drop_privileges": {"user_number": 1, "group_number": 1, "connect_unix_paths": []}}`:    "connect_unix_paths",
-		`{"services": [{"name": "a", "command": ["/bin/true"], "connect_unix_paths": ["/run"]}]}`: "",
+		`{"services": [{"name": "a", "command": ["/bin/true"], "connect_unix_paths": ["run"]}]}`:                 "other than an absolute path",
+		`{"services": [{"name": "a", "command": ["/bin/true"], "allowed_ioctls": [4294967296]}]}`:                "uint32",
+		`{"services": [{"name": "a", "command": ["/bin/true"], "outside_domains": true, "allowed_ioctls": []}]}`: "outside_domains",
+		`{"services": [{"name": "a", "command": ["/bin/true"], "allowed_ioctls": [0, 4294967295]}]}`:             "",
+		`{"drop_privileges": {"user_number": 1, "group_number": 1, "connect_unix_paths": []}}`:                   "connect_unix_paths",
+		`{"services": [{"name": "a", "command": ["/bin/true"], "connect_unix_paths": ["/run"]}]}`:                "",
 	} {
 		var settings configuration
 		err := jsonv2.Unmarshal([]byte(content), &settings)
