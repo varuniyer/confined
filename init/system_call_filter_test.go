@@ -30,6 +30,8 @@ func filterResult(t *testing.T, filter []syscall.SockFilter, architecture, syste
 			accumulator = binary.LittleEndian.Uint32(data[instruction.K:])
 		case 0x54:
 			accumulator &= instruction.K
+		case 0x05:
+			position += int(instruction.K)
 		case 0x15, 0x25, 0x45:
 			if instruction.Code == 0x15 && accumulator == instruction.K || instruction.Code == 0x25 && accumulator > instruction.K || instruction.Code == 0x45 && accumulator&instruction.K != 0 {
 				position += int(instruction.Jt)
@@ -257,19 +259,25 @@ func TestDefaultSystemCallFilter(t *testing.T) {
 	}
 }
 
-// The generator's table holds the number that each architecture gives a name.
-func TestRefusedCallNumbersMatchTheGeneratorsTable(t *testing.T) {
+// generatorNumbers reads each architecture's table of numbers.go, which ends at its first closing brace line.
+func generatorNumbers(t *testing.T, architecture string) map[string]int {
 	content, err := os.ReadFile("../generator/systemcallnumbers/numbers.go")
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, table, _ := strings.Cut(string(content), `"`+architecture+`": {`)
+	table, _, _ = strings.Cut(table, "\n\t},")
+	numbers := map[string]int{}
+	for _, match := range regexp.MustCompile(`"(\w+)":\s+(\d+)`).FindAllStringSubmatch(table, -1) {
+		numbers[match[1]], _ = strconv.Atoi(match[2])
+	}
+	return numbers
+}
+
+// The generator's table holds the number that each architecture gives a name.
+func TestRefusedCallNumbersMatchTheGeneratorsTable(t *testing.T) {
 	for architecture := range systemCallNumbers {
-		_, table, _ := strings.Cut(string(content), `"`+architecture+`": {`)
-		table, _, _ = strings.Cut(table, "\n\t},")
-		numbers := map[string]int{}
-		for _, match := range regexp.MustCompile(`"(\w+)":\s+(\d+)`).FindAllStringSubmatch(table, -1) {
-			numbers[match[1]], _ = strconv.Atoi(match[2])
-		}
+		numbers := generatorNumbers(t, architecture)
 		for _, refused := range refusedCalls {
 			expected, known := numbers[refused.name]
 			if number, has := refused.numbers[systemCallNumbers[architecture].architecture]; has != known || known && int(number) != expected {
