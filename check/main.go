@@ -23,7 +23,6 @@ func main() {
 		case len(os.Args) == 2 && os.Args[1] == "write-system-call-lists":
 			return writeSystemCallLists()
 		}
-		// Any other argument, like the checkout of confined that each repository's check receives, is ignored.
 		return checkAll()
 	})
 }
