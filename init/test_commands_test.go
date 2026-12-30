@@ -307,6 +307,15 @@ func init() {
 			must(err)
 			fmt.Println(syscall.SetsockoptInt(socket, 263, 20, 1))
 		},
+		"send-from-the-passed-and-a-new-socket": func(arguments []string) {
+			address, err := net.ResolveUDPAddr("udp4", arguments[0])
+			must(err)
+			destination := &syscall.SockaddrInet4{Port: address.Port, Addr: [4]byte(address.IP.To4())}
+			fmt.Println("the passed socket sent:", syscall.Sendto(3, []byte("passed"), 0, destination))
+			socket, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
+			must(err)
+			fmt.Println("a new socket sent:", syscall.Sendto(socket, []byte("new"), 0, destination))
+		},
 		// The sleep holds the output of its caller open after the caller ends.
 		"leave-sleep": func([]string) {
 			command := exec.Command("/usr/bin/sleep", "300")

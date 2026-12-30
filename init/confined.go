@@ -636,6 +636,7 @@ func releaseInReverse(releases []func()) {
 
 // enableControllers moves the processes into the init cgroup below cgroup, because a cgroup with processes of its
 // own enables no controller, and enables the memory, pids, cpu, and, for an io_max, io controllers below cgroup.
+// The init cgroup takes the metadata block for the sockets that the init makes and a service sends on.
 func enableControllers(cgroup string, processes []string) error {
 	leaf := cgroup + "/" + filepath.Base(initCgroup)
 	if err := os.MkdirAll(leaf, 0o755); err != nil {
@@ -649,7 +650,11 @@ func enableControllers(cgroup string, processes []string) error {
 	if slices.ContainsFunc(loaded.Services, func(configuredService service) bool { return len(configuredService.IOMax) > 0 }) {
 		controllers += " +io"
 	}
-	return os.WriteFile(cgroup+"/cgroup.subtree_control", []byte(controllers), 0)
+	if err := os.WriteFile(cgroup+"/cgroup.subtree_control", []byte(controllers), 0); err != nil {
+		return err
+	}
+	_, err := blockMetadata(leaf, nil)
+	return err
 }
 
 // The init runs as user 0. A launch image of another user comes from a test or a run of the binary by
@@ -1262,7 +1267,9 @@ func perform(index int, configuredStep step) error {
 		return mount(device, configuredStep.Partition.filesystem)
 	case len(configuredStep.RunCommand) > 0:
 		var cgroup *string
-		if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err == nil && !configuredStep.disabled(metadataBlockDefault) {
+		if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err != nil && !configuredStep.disabled(metadataBlockDefault) {
+			logLine("metadata block", fmt.Sprintf("passed over for step %d, because /sys/fs/cgroup holds no cgroup2", index))
+		} else if !configuredStep.disabled(metadataBlockDefault) {
 			path := serviceCgroup(stepCgroupName)
 			blocked, err := blockMetadata(path, nil)
 			if err != nil {

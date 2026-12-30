@@ -80,6 +80,25 @@ func TestRunKeepsAServiceFromTheInstanceMetadataAddress(t *testing.T) {
 	}
 }
 
+// A socket of listen keeps the cgroup of the init, whose metadata block holds for a service that disables its own.
+func TestRunKeepsTheSocketsOfListenFromTheInstanceMetadataAddress(t *testing.T) {
+	if os.Getuid() != 0 || inUserNamespace() {
+		t.Skip("adding an address takes user 0 in the first user namespace")
+	}
+	address := "169.254.169.254:8773"
+	addAddress(t, net.ParseIP("169.254.169.254"))
+	receiver, err := net.ListenPacket("udp4", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+	output, err := runBuild(t, `{"services": [{"name": "sender", "command": `+testCommandList("send-from-the-passed-and-a-new-socket", address)+`, "wait": true,
+		"listen": ["udp:8774"], "disabled_defaults": ["metadata_block"]}]}`)
+	if err != nil || !strings.Contains(output, "sender: the passed socket sent: operation not permitted\n") || !strings.Contains(output, "sender: a new socket sent: <nil>\n") {
+		t.Errorf("run gave %v and logged %q", err, output)
+	}
+}
+
 func TestRunGivesAServiceInAnImagesRootItsDefaults(t *testing.T) {
 	image, results := t.TempDir(), t.TempDir()
 	own, err := os.Executable()

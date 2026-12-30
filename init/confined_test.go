@@ -1041,6 +1041,16 @@ func TestEachServiceAndHelperRunsInAnInterprocessCommunicationNamespaceOfItsOwn(
 	}
 }
 
+func TestInitLogsAStepThatRunsWithoutTheMetadataBlockForWantOfCgroup2(t *testing.T) {
+	directory := performAsPID1(t, os.Args[0], `{"steps": [{"mount": {"source": "tmpfs", "target": "/sys/fs/cgroup", "filesystem": "tmpfs"}},
+		{"run_command": ["/bin/true"], "disabled_defaults": ["metadata_block"]}, {"run_command": ["/bin/touch", "done"]}]}`)
+	logged, err := os.ReadFile(directory + "/logged")
+	// The second step disables the block, so the init logs a line for the third alone.
+	if err != nil || !strings.HasPrefix(string(logged), "confined: metadata block: passed over for step 2, because /sys/fs/cgroup holds no cgroup2\n") || strings.Count(string(logged), "metadata block") != 1 {
+		t.Errorf("the init logged %q %v", logged, err)
+	}
+}
+
 func TestInitWritesTheKernelSettingsBeforeTheFirstCommandAndLocksModulesAfterTheLast(t *testing.T) {
 	// The step reads the core pattern that the init wrote and leaves a pattern that names a command.
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("record-settings-and-replace-core-pattern")+`, "disabled_defaults": ["protected_paths"]}], "services": [
