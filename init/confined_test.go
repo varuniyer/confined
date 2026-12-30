@@ -232,6 +232,9 @@ func TestMain(testSuite *testing.M) {
 // there. The test resets it to nil in a cleanup, so no later test runs it.
 var whileRunning func(directory string)
 
+// initProcessNumber is the number that the init of performAsPID1 has outside its PID namespace.
+var initProcessNumber int
+
 // performAsPID1 runs a copy of the test binary as PID 1 of new PID and mount namespaces, with the configuration at
 // /etc/confined.json, under umask 0 and an environment as a kernel command line can give. It returns the
 // init's working directory once a step or a service of the configuration has made done there.
@@ -278,6 +281,7 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 	if err := initCommand.Start(); err != nil {
 		t.Fatal(err)
 	}
+	initProcessNumber = initCommand.Process.Pid
 	t.Cleanup(func() {
 		initCommand.Process.Kill()
 		initCommand.Wait()
@@ -1145,6 +1149,24 @@ func TestInitFailsWithoutTheLockOnModulesOfAKernelThatLoadsModules(t *testing.T)
 	directory := performAsPID1(t, os.Args[0], withoutTheLockOnModules, "test-command", "answering", strconv.Itoa(syscall.SYS_INIT_MODULE), "1", os.Args[0])
 	if logged, err := os.ReadFile(directory + "/logged"); err != nil || !strings.HasSuffix(string(logged), failure) {
 		t.Errorf("the init logged %q %v", logged, err)
+	}
+}
+
+// A user namespace at its limit of network namespaces answers unshare with error 28, "no space left on device".
+func TestInitKeepsItsStandardInputWhereAPrivateNetworkNamespaceFails(t *testing.T) {
+	var input string
+	var err error
+	whileRunning = func(directory string) {
+		if logged, _ := os.ReadFile(directory + "/logged"); strings.Contains(string(logged), "private network namespace: no space left on device\n") {
+			input, err = os.Readlink("/proc/" + strconv.Itoa(initProcessNumber) + "/fd/0")
+			os.WriteFile(directory+"/done", nil, 0o644)
+		}
+	}
+	t.Cleanup(func() { whileRunning = nil })
+	performAsPID1(t, os.Args[0], `{"services": [{"name": "isolated", "command": ["/bin/sleep", "60"], "private_network_namespace": {}}]}`,
+		"test-command", "answering", strconv.Itoa(syscall.SYS_UNSHARE), "28", os.Args[0])
+	if err != nil || input != os.DevNull {
+		t.Errorf("descriptor 0 of the init is %q %v", input, err)
 	}
 }
 
