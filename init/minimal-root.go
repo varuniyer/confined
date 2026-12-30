@@ -117,6 +117,14 @@ func enterMinimalRoot(command string, readPaths, writePaths []string) error {
 					resolved = next
 					continue
 				}
+				// The owner of a directory replaces its entries, and a directory like /tmp takes the links of every user.
+				var directory syscall.Stat_t
+				if err := syscall.Lstat(resolved, &directory); err != nil {
+					return "", err
+				}
+				if owner := status.Sys().(*syscall.Stat_t).Uid; owner != 0 || directory.Uid != 0 {
+					return "", fmt.Errorf("%s is a symbolic link of user %d in a directory of user %d", next, owner, directory.Uid)
+				}
 				target, err := os.Readlink(next)
 				if err != nil {
 					return "", err

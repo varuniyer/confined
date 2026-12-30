@@ -947,6 +947,41 @@ func TestProcessWithAPathListHasARootOfThoseListsAlone(t *testing.T) {
 	}
 }
 
+func TestLaunchRefusesAListedPathThroughALinkInADirectoryOfAnotherUser(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("a new mount namespace takes user 0")
+	}
+	target, directory, shared := t.TempDir(), t.TempDir(), t.TempDir()
+	link, ownLink := directory+"/link", shared+"/link"
+	for _, path := range []string{link, ownLink} {
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(target+"/below", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(directory, 2001, 2001); err != nil {
+		t.Fatal(err)
+	}
+	// A user makes a link of its own in a directory of user 0 that every user writes, like /tmp.
+	if err := os.Lchown(ownLink, 2001, 2001); err != nil {
+		t.Fatal(err)
+	}
+	for listed, expected := range map[string]string{
+		`"read_paths": ["` + link + `"]`:           link + " is a symbolic link of user 0 in a directory of user 2001\n",
+		`"write_paths": ["` + link + `/below"]`:    link + " is a symbolic link of user 0 in a directory of user 2001\n",
+		`"read_paths": ["` + ownLink + `"]`:        ownLink + " is a symbolic link of user 2001 in a directory of user 0\n",
+		`"write_paths": ["` + ownLink + `/below"]`: ownLink + " is a symbolic link of user 2001 in a directory of user 0\n",
+	} {
+		output, err := exec.Command(os.Args[0], "launch", `{`+listed+`, "execute_paths": ["/usr"]}`, os.Args[0], "test-command", "write", target+"/ran", "").CombinedOutput()
+		_, statErr := os.Stat(target + "/ran")
+		if err == nil || !strings.HasSuffix(string(output), expected) || statErr == nil {
+			t.Errorf("under %s the launch printed %q %v, and the command's file gave %v", listed, output, err, statErr)
+		}
+	}
+}
+
 // mount_setattr changes the mounts that exist, so this test mounts below a read path after the launch.
 func TestAMountMadeLaterBelowAReadPathStaysOutOfTheRoot(t *testing.T) {
 	if os.Getuid() != 0 {
