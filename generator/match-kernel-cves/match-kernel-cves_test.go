@@ -119,6 +119,23 @@ func TestServicesAllowCallsByNameAndByNumber(t *testing.T) {
 	}
 }
 
+// A service that the init passes a packet socket runs the code of net/packet/ holding only its listen entry (see
+// docs/service-settings.md).
+func TestAPassedPacketSocketReachesThePacketCodeWithoutTheCapability(t *testing.T) {
+	services, filesystems, err := readConfiguration([]byte(`{"services": [
+		{"name": "passed", "listen": ["packet:ipv4:udp:68"], "capabilities": ["CAP_NET_ADMIN"], "allowed_sockets": ["netlink:route"], "allowed_system_calls": ["bind"]},
+		{"name": "made", "capabilities": ["CAP_NET_RAW"], "allowed_sockets": ["packet:ipv4"], "allowed_system_calls": ["socket"]},
+		{"name": "refused", "allowed_sockets": ["packet:ipv4"], "allowed_system_calls": ["socket"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, want := range [][]string{{"remove listen packet:ipv4:udp:68"}, {"remove allowed_sockets packet:ipv4", "remove CAP_NET_RAW from capabilities"}, nil} {
+		if removals, reached := services[index].reach(*rows[slices.IndexFunc(rows, func(tableRow row) bool { return tableRow.prefix == "net/packet/" })].access, "arm64", filesystems); reached != (want != nil) || !slices.Equal(removals, want) {
+			t.Errorf("%s: reached %v with the removals %q, want %q", services[index].Name, reached, removals, want)
+		}
+	}
+}
+
 // Every name of the table's rows stands for something, so that a misspelled one is caught.
 func TestTableNames(t *testing.T) {
 	prefixes := map[string]bool{}

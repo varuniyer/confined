@@ -124,22 +124,23 @@ func (s service) allowedCalls(architecture string, names []string) []string {
 	return allowed
 }
 
-// socketSettings returns the settings that give the service one of the named sockets.
-func (s service) socketSettings(architecture string, names []string) []string {
-	var settings []string
+// socketSettings returns the settings that give the service one of the named sockets, and whether a packet entry
+// of listen is among them, whose socket the init makes.
+func (s service) socketSettings(architecture string, names []string) (settings []string, holdsPacketSocket bool) {
 	for _, entry := range s.Listen {
 		protocol, _, _ := strings.Cut(entry, ":")
-		// The init listens on every address of both IP versions.
+		// The init listens on every address of both IP versions, and a packet entry is a packet:ipv4 socket.
 		if protocol != "unix" && (slices.Contains(names, protocol+"4") || slices.Contains(names, protocol+"6")) ||
-			protocol == "unix" && slices.Contains(names, "unix") {
+			protocol == "unix" && slices.Contains(names, "unix") || protocol == "packet" && slices.Contains(names, "packet:ipv4") {
 			settings = append(settings, "listen "+entry)
+			holdsPacketSocket = holdsPacketSocket || protocol == "packet"
 		}
 	}
 	if len(s.LimitedListen) > 0 && slices.Contains(names, "tcp4") {
 		settings = append(settings, "limited_listen")
 	}
 	if len(s.allowedCalls(architecture, []string{"socket"})) == 0 {
-		return settings
+		return settings, holdsPacketSocket
 	}
 	any := s.AllowedSockets.any || s.OutsideDomains
 	for _, name := range names {
@@ -166,7 +167,7 @@ func (s service) socketSettings(architecture string, names []string) []string {
 			}
 		}
 	}
-	return settings
+	return settings, holdsPacketSocket
 }
 
 func within(path, directory string) bool {
@@ -229,10 +230,12 @@ func (s service) reach(needed access, architecture string, filesystems map[strin
 	}) {
 		return nil, false
 	}
-	if needed.sockets != nil && !require(s.socketSettings(architecture, needed.sockets), func(found string) string { return "remove " + found }) {
+	sockets, holdsPacketSocket := s.socketSettings(architecture, needed.sockets)
+	if needed.sockets != nil && !require(sockets, func(found string) string { return "remove " + found }) {
 		return nil, false
 	}
-	if needed.capabilities != nil && !require(s.heldCapabilities(needed.capabilities), func(found string) string { return "remove " + found + " from capabilities" }) {
+	// A packet entry of listen supplies the row's socket, so the row asks the service only for its listen entry.
+	if needed.capabilities != nil && !holdsPacketSocket && !require(s.heldCapabilities(needed.capabilities), func(found string) string { return "remove " + found + " from capabilities" }) {
 		return nil, false
 	}
 	if needed.filesystem != nil && !require(s.pathsOn(*needed.filesystem, filesystems), func(found string) string {
