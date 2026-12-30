@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"signed-go-build/githubrelease"
 )
 
 // work and temporary are on the scratch volume, which the run formats. systemPath holds the image's commands.
@@ -194,6 +196,25 @@ func (current runTags) key(name string) string {
 	return "runs/" + current.runID + "/" + current.phase + "/" + name
 }
 
+func recordStatus(current runTags, state, description string) error {
+	var commit, repository, tokenParameter string
+	for name, value := range map[string]*string{"Commit": &commit, "GitHubRepository": &repository, "GitHubTokenParameter": &tokenParameter} {
+		var err error
+		if *value, err = tag(name); err != nil {
+			return err
+		}
+	}
+	var held struct{ Parameters []struct{ Value string } }
+	if err := current.caller.call("ssm", "AmazonSSM.GetParameters", map[string]any{"Names": []string{tokenParameter}, "WithDecryption": true}, &held); err != nil {
+		return err
+	}
+	if len(held.Parameters) == 0 {
+		fmt.Println("ci: Parameter Store lacks the GitHub token, so the run skips its status")
+		return nil
+	}
+	return githubrelease.Client{Token: held.Parameters[0].Value, HTTPClient: httpClient}.CreateCommitStatus(repository, commit, state, "CI", description)
+}
+
 func perform(current runTags) error {
 	// The boot test of a new image needs only the record that ci runs under its confined.
 	if current.phase == "boot" {
@@ -210,6 +231,9 @@ func perform(current runTags) error {
 		return fmt.Errorf("the Commit tag holds %q", commit)
 	}
 	fmt.Println("ci: the", current.phase, "phase runs commit", commit)
+	if current.phase == "status" {
+		return recordStatus(current, "failure", "The run "+current.runID+" failed. The stack's log bucket holds its logs.")
+	}
 	source := work + "/source"
 	if err := os.Mkdir(source, 0o755); err != nil {
 		return err
@@ -236,7 +260,13 @@ func perform(current runTags) error {
 	case "check":
 		return check(source, goRoot)
 	case "build":
-		return build(current, source, goRoot)
+		if err := build(current, source, goRoot); err != nil {
+			return err
+		}
+		if err := recordStatus(current, "success", "The check passed, and the run built the next CI image."); err != nil {
+			fmt.Println("ci:", err)
+		}
+		return nil
 	}
 	return fmt.Errorf("the Phase tag holds %q", current.phase)
 }

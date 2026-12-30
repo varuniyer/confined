@@ -10,6 +10,13 @@ Parameters:
   InstanceType:
     Type: String
     Default: m9g.xlarge
+  GitHubRepository:
+    Type: String
+    Description: The GitHub repository that shows each run's status, as OWNER/REPO.
+  GitHubTokenParameter:
+    Type: String
+    Default: /signed-go-build/github-token
+    Description: The Parameter Store parameter that holds the GitHub token.
   VpcId:
     Type: AWS::EC2::VPC::Id
     Description: The default VPC, whose default subnets the instances start in.
@@ -92,7 +99,12 @@ Resources:
                   - !Sub arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:signed-go-build
               - Effect: Allow
                 Action: s3:PutObject
-                Resource: !Sub ${LogBucket.Arn}/runs/*/build/*
+                Resource:
+                  - !Sub ${LogBucket.Arn}/runs/*/build/*
+                  - !Sub ${LogBucket.Arn}/runs/*/status/*
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GitHubTokenParameter}
               - Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub ${LogBucket.Arn}/runs/*/boot/passed
@@ -278,6 +290,11 @@ Resources:
             Parameters: {phase: build, template: !Ref BuildTemplate, image.$: $.run.image, waits: 0}
             ResultPath: $.run
             Next: RunInstance
+          PrepareStatus:
+            Type: Pass
+            Parameters: {phase: status, template: !Ref BuildTemplate, image.$: $.run.image, waits: 0}
+            ResultPath: $.run
+            Next: RunInstance
           RunInstance:
             Type: Task
             Resource: arn:aws:states:::aws-sdk:ec2:runInstances
@@ -297,6 +314,8 @@ Resources:
                     - {Key: Phase, Value.$: $.run.phase}
                     - {Key: Bucket, Value: !Ref LogBucket}
                     - {Key: BootTemplate, Value: !Ref BootTemplate}
+                    - {Key: GitHubRepository, Value: !Ref GitHubRepository}
+                    - {Key: GitHubTokenParameter, Value: !Ref GitHubTokenParameter}
             ResultPath: $.ignored
             Next: Wait
           Wait:
@@ -353,6 +372,7 @@ Resources:
                   - {Variable: $.run.phase, StringEquals: check}
                   - {Not: {Variable: $.run.image, StringEqualsPath: $.previous.id}}
                 Next: PrepareFallback
+              - {Variable: $.run.phase, StringEquals: build, Next: PrepareStatus}
             Default: RunFailed
           ReadVerdict:
             Type: Task
@@ -362,12 +382,19 @@ Resources:
               Key.$: States.Format('runs/{}/{}/passed', $$.Execution.Name, $.run.phase)
             ResultPath: $.ignored
             Catch:
-              - {ErrorEquals: [States.ALL], Next: RunFailed}
+              - {ErrorEquals: [States.ALL], ResultPath: $.ignored, Next: ChooseStatus}
             Next: ChoosePhase
+          # A status phase reports a failed run, so the run fails with or without the phase's pass.
+          ChooseStatus:
+            Type: Choice
+            Choices:
+              - {Variable: $.run.phase, StringEquals: status, Next: RunFailed}
+            Default: PrepareStatus
           ChoosePhase:
             Type: Choice
             Choices:
               - {Variable: $.run.phase, StringEquals: check, Next: PrepareBuild}
+              - {Variable: $.run.phase, StringEquals: status, Next: RunFailed}
             Default: RunPassed
           RunPassed:
             Type: Succeed

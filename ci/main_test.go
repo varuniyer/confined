@@ -65,6 +65,42 @@ func TestPerformRefusesACommitTagThatIsNoCommit(t *testing.T) {
 	}
 }
 
+func TestTheStatusPhaseRecordsAFailureUnderTheStoredToken(t *testing.T) {
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	for _, holdsToken := range []bool{true, false} {
+		var posted, authorization string
+		answerWith(t, func(writer http.ResponseWriter, request *http.Request) {
+			switch {
+			case answerMetadata(writer, request, map[string]string{"tags/instance/Commit": commit, "tags/instance/GitHubRepository": "o/r", "tags/instance/GitHubTokenParameter": "/p"}):
+			case request.Method == http.MethodPut && request.URL.String() == "https://b.s3.us-east-2.amazonaws.com/runs/r/status/booted":
+			case request.Header.Get("X-Amz-Target") == "AmazonSSM.GetParameters":
+				asked, _ := io.ReadAll(request.Body)
+				if string(asked) != `{"Names":["/p"],"WithDecryption":true}` {
+					t.Errorf("The run asked Parameter Store for %s.", asked)
+				}
+				writer.Write([]byte(map[bool]string{true: `{"Parameters": [{"Value": "secret"}]}`, false: `{"Parameters": []}`}[holdsToken]))
+			case request.Method == http.MethodPost && request.URL.String() == "https://api.github.com/repos/o/r/statuses/"+commit:
+				body, _ := io.ReadAll(request.Body)
+				posted, authorization = string(body), request.Header.Get("Authorization")
+				writer.WriteHeader(http.StatusCreated)
+			default:
+				t.Errorf("The run sent %s %s.", request.Method, request.URL)
+				writer.WriteHeader(http.StatusNotFound)
+			}
+		})
+		if err := perform(runTags{caller: awsCaller{"us-east-2"}, phase: "status", runID: "r", bucket: "b"}); err != nil {
+			t.Fatal(err)
+		}
+		want := `{"context":"CI","description":"The run r failed. The stack's log bucket holds its logs.","state":"failure"}`
+		if holdsToken && (posted != want || authorization != "Bearer secret") {
+			t.Errorf("The run posted %s under %q.", posted, authorization)
+		}
+		if !holdsToken && posted != "" {
+			t.Errorf("A run without a token posted %s.", posted)
+		}
+	}
+}
+
 func TestWriteBlobKeepsEveryFileInTheDirectory(t *testing.T) {
 	directory, outside := t.TempDir(), t.TempDir()
 	for _, name := range []string{"../escaped", "/escaped", "a//b"} {
