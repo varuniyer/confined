@@ -39,7 +39,7 @@ You need Go, a Linux machine with systemd, and `/etc/subuid` and `/etc/subgid` e
 - [How the init starts](docs/init-start.md) covers the umask, the configuration's path, the environment, the `execute_again` step, the steps' output, the kernel settings, and how the init stops the machine.
 - [The configuration's steps](docs/steps.md) covers the members of `/etc/confined.json` and each step.
 - [The defaults](docs/defaults.md) covers what every service and step gets without a setting, and how to go without it.
-- [A service's settings](docs/service-settings.md) covers each setting of a service, its connection limiters, its private network namespace, and its confinement.
+- [A service's settings](docs/service-settings.md) covers each setting of a service, its connection limiters, its private network namespace, the network namespaces of the configuration, and its confinement.
 - [The run mode](docs/run.md) covers running services once on a running machine and in an image's root.
 - [The packet filter](docs/packet-filter.md) covers the `packet_filter` table: the inbound port allowlist, the limits on a source, and the restricted addresses.
 - [Destinations](docs/destinations.md) covers the `destinations` setting: the addresses and ports that a service may connect and send to.
