@@ -1,6 +1,6 @@
 // The generate-configuration command prints the configuration in the file that its argument names, with the
-// settings of each service's "generate" table derived from the program's source in place of the table. It runs
-// go-system-calls and allowed-system-calls from its own directory.
+// settings of each "generate" table of a service or a run_command step derived from the program's source in place
+// of the table. It runs go-system-calls and allowed-system-calls from its own directory.
 package main
 
 import (
@@ -18,16 +18,19 @@ import (
 )
 
 // A generate table names the settings to derive and the program to derive them from: a main package's directory,
-// or a list that go-system-calls printed. Both paths are relative to the configuration's.
+// or a list that go-system-calls printed. Both paths are relative to the configuration's. never_called names
+// functions of the main package that the command's runs skip.
 type generateTable struct {
 	Settings             []string `json:"settings"`
 	MainPackageDirectory *string  `json:"main_package_directory"`
 	SystemCallListFile   *string  `json:"system_call_list_file"`
+	NeverCalled          []string `json:"never_called"`
 }
 
 // These functions pass the number that their caller gives them to the kernel, and the analysis reads that
 // number at each call of them.
-var forwardingFunctions = []string{"runtime.runPerThreadSyscall", "syscall.RawSyscall", "syscall.RawSyscall6", "syscall.Syscall", "syscall.Syscall6"}
+var forwardingFunctions = []string{"runtime.runPerThreadSyscall", "runtime.syscall_runtime_doAllThreadsSyscall", "syscall.RawSyscall", "syscall.RawSyscall6",
+	"syscall.Syscall", "syscall.Syscall6"}
 
 // A generator runs the commands in commandDirectory on the programs that lie under programDirectory.
 type generator struct{ commandDirectory, programDirectory string }
@@ -52,7 +55,11 @@ func (g generator) systemCallList(table generateTable, programArguments []string
 	if table.SystemCallListFile != nil {
 		list, err = os.ReadFile(filepath.Join(g.programDirectory, *table.SystemCallListFile))
 	} else {
-		list, err = g.run(filepath.Join(g.programDirectory, *table.MainPackageDirectory), "go-system-calls", append([]string{"."}, programArguments...)...)
+		arguments := append([]string{"."}, programArguments...)
+		if len(table.NeverCalled) > 0 {
+			arguments = append([]string{"-never-called", strings.Join(table.NeverCalled, ",")}, arguments...)
+		}
+		list, err = g.run(filepath.Join(g.programDirectory, *table.MainPackageDirectory), "go-system-calls", arguments...)
 	}
 	if err != nil {
 		return nil, err
@@ -97,68 +104,70 @@ func (g generator) allowedSystemCalls(list []byte) (any, error) {
 	return entry["allowed_system_calls"], err
 }
 
-// generate replaces the service's generate table with the settings that it names. A setting that the service
-// already states stops the run, so each setting comes from one place, apart from allowed_arguments, which mergeArguments joins.
-func (g generator) generate(service map[string]json.RawMessage) ([]string, error) {
-	encoded, listed := service["generate"]
+// generate replaces the generate table of a service or a run_command step with the settings that it names.
+// commandKey names the member that holds the entry's command. A setting that the entry already states stops the
+// run, so each setting comes from one place, apart from allowed_arguments, which mergeArguments joins.
+func (g generator) generate(entry map[string]json.RawMessage, commandKey string) error {
+	encoded, listed := entry["generate"]
 	if !listed {
-		return nil, nil
+		return nil
 	}
-	delete(service, "generate")
+	delete(entry, "generate")
 	var table generateTable
 	decoder := json.NewDecoder(bytes.NewReader(encoded))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&table); err != nil {
-		return nil, err
+		return err
 	}
 	if len(table.Settings) == 0 || (table.MainPackageDirectory == nil) == (table.SystemCallListFile == nil) {
-		return nil, fmt.Errorf("a generate table holds settings and one of main_package_directory and system_call_list_file")
+		return fmt.Errorf("a generate table holds settings and one of main_package_directory and system_call_list_file")
+	}
+	if len(table.NeverCalled) > 0 && table.MainPackageDirectory == nil {
+		return fmt.Errorf("never_called stands with main_package_directory, whose analysis it directs")
 	}
 	var command []string
-	if err := json.Unmarshal(service["command"], &command); err != nil || len(command) == 0 {
-		return nil, fmt.Errorf("the service states no command")
+	if err := json.Unmarshal(entry[commandKey], &command); err != nil || len(command) == 0 {
+		return fmt.Errorf("the generate table needs a %s beside it", commandKey)
 	}
 	var list []byte
-	var warnings []string
 	for _, setting := range table.Settings {
 		if setting != "allowed_system_calls" && setting != "allowed_arguments" {
-			return nil, fmt.Errorf("the generator derives no setting named %s", setting)
+			return fmt.Errorf("the generator derives no setting named %s", setting)
 		}
-		// The service can state some calls' arguments beside the generated ones.
-		if _, stated := service[setting]; stated && setting != "allowed_arguments" {
-			return nil, fmt.Errorf("%s is both stated and generated", setting)
+		// The entry can state some calls' arguments beside the generated ones.
+		if _, stated := entry[setting]; stated && setting != "allowed_arguments" {
+			return fmt.Errorf("%s is both stated and generated", setting)
 		}
 		if list == nil {
 			var err error
 			if list, err = g.systemCallList(table, command[1:]); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		if setting == "allowed_arguments" {
-			merged, mergeWarnings, err := mergeArguments(service[setting], string(list))
+			merged, err := mergeArguments(entry[setting], string(list))
 			if err != nil {
-				return nil, err
+				return err
 			}
-			warnings = mergeWarnings
 			if merged != nil {
-				service[setting] = merged
+				entry[setting] = merged
 			}
 			continue
 		}
 		value, err := g.allowedSystemCalls(list)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if service[setting], err = json.Marshal(value); err != nil {
-			return nil, err
+		if entry[setting], err = json.Marshal(value); err != nil {
+			return err
 		}
 	}
-	return warnings, nil
+	return nil
 }
 
 // configuration returns the configuration in the file with every generate table replaced. It passes every other
 // member on as it is, for the init to accept or refuse, and fails on a repeated key, which printing would drop. It
-// warns of unrestricted arguments and of services that need files of their own.
+// warns of services that need files of their own.
 func (g generator) configuration(path string) ([]byte, []string, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -168,23 +177,33 @@ func (g generator) configuration(path string) ([]byte, []string, error) {
 	if err := jsonv2.Unmarshal(content, &members); err != nil {
 		return nil, nil, err
 	}
+	if encoded, listed := members["steps"]; listed {
+		var steps []map[string]json.RawMessage
+		if err := jsonv2.Unmarshal(encoded, &steps); err != nil {
+			return nil, nil, fmt.Errorf("steps: %w", err)
+		}
+		for index, step := range steps {
+			if err := g.generate(step, "run_command"); err != nil {
+				return nil, nil, fmt.Errorf("step %d: %w", index, err)
+			}
+		}
+		if members["steps"], err = json.Marshal(steps); err != nil {
+			return nil, nil, err
+		}
+	}
 	var services []map[string]json.RawMessage
 	if err := jsonv2.Unmarshal(members["services"], &services); err != nil {
 		return nil, nil, fmt.Errorf("services: %w", err)
 	}
-	var warnings []string
 	for _, service := range services {
-		serviceWarnings, err := g.generate(service)
-		if err != nil {
+		if err := g.generate(service, "command"); err != nil {
 			return nil, nil, fmt.Errorf("the service %s: %w", service["name"], err)
-		}
-		for _, warning := range serviceWarnings {
-			warnings = append(warnings, fmt.Sprintf("the service %s: %s", service["name"], warning))
 		}
 	}
 	if members["services"], err = json.Marshal(services); err != nil {
 		return nil, nil, err
 	}
+	var warnings []string
 	// Every setting counts toward a service's confinement apart from those that say how the init runs it, so
 	// a setting that the init gains counts too.
 	first := map[string]int{}

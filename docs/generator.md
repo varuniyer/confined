@@ -50,25 +50,27 @@ Where a branch compares one of these arguments, `os.Args[i]`, with a string cons
 
 ## The arguments of a Go program's calls
 
-`go-system-calls` also follows each argument that `allowed_arguments` limits back to constants: through parameters to every caller, through function values, local variables, and bitwise ors, and in the runtime's functions, which assembly calls. It prints each combination of values on an `argument` line, and on an `unrestricted` line each argument that it cannot follow on some path, with the value that stopped it. An argument of a function that reflection, assembly, or an unfollowed function value can call is unrestricted, because the analysis lacks the values of those calls. Each argument of a limited call in the list has a line of one of the two types. `generate-configuration` fails on an `unrestricted` line unless the configuration states that call's rules (see [A configuration with generated settings](#a-configuration-with-generated-settings)).
+`go-system-calls` also follows each argument that `allowed_arguments` limits back to constants: through parameters to every caller, through function values, local variables, and bitwise ors, and in the runtime's functions, which assembly calls. It prints each combination of values on an `argument` line, and on an `unrestricted` line each argument that it cannot follow on some path, with the value that stopped it. An argument of a function that reflection, assembly, or an unfollowed function value can call is unrestricted, because the analysis lacks the values of those calls. Each argument of a limited call in the list has a line of one of the two types (see [A configuration with generated settings](#a-configuration-with-generated-settings) for what `generate-configuration` does with an `unrestricted` line).
 
-The `mmap` arguments of every program that uses the runtime's `getrandom` stay unrestricted, because the kernel states them as the program runs, as do the `clone` flags of a program that can execute another program.
+The runtime's `getrandom` passes `mmap` the protection and the flags that the kernel's vDSO states as the program runs. Those two arguments therefore stay unrestricted in every program, and `generate-configuration` accepts their lines. The `clone` flags of a program that can execute another program are unrestricted too.
 
 ## A configuration with generated settings
 
-`generate-configuration` prints a configuration with each service's derived settings in place:
+`generate-configuration` prints a configuration with the derived settings of each service and each `run_command` step in place:
 
 ```
 generate-configuration confined.json > generated.json
 ```
 
-In the file it reads, a service holds a `generate` table where a derived setting would stand:
+In the file it reads, a service or a `run_command` step holds a `generate` table where a derived setting would stand:
 
 ```
-"generate": {"main_package_directory": "sources/server", "settings": ["allowed_system_calls", "allowed_arguments"]}
+"generate": {"main_package_directory": "sources/server", "settings": ["allowed_system_calls", "allowed_arguments"], "never_called": ["hashCommand"]}
 ```
 
-`settings` names what to derive: `allowed_system_calls`, from `go-system-calls` under the service's `command` and `allowed-system-calls`, and `allowed_arguments`, from the same list. `main_package_directory` is relative to the configuration's directory. A table with a `system_call_list_file` in its place takes a list that `go-system-calls` printed where the program was compiled, under that build's Go release and tags. The command fails on a setting that it cannot derive, on a system call whose number the program computes, and on a setting that the service also states, apart from `allowed_arguments`. A service can state the rules of a call whose arguments the command leaves unrestricted, and those rules take the place of any that it derived for the call. The command warns of each unrestricted argument.
+`settings` names what to derive: `allowed_system_calls`, from `go-system-calls` under the service's `command` or the step's `run_command` and `allowed-system-calls`, and `allowed_arguments`, from the same list. `main_package_directory` is relative to the configuration's directory. `never_called` beside it lists the functions that `go-system-calls` takes as `-never-called`, and the table can leave it out. A table with a `system_call_list_file` in the directory's place takes a list that `go-system-calls` printed where the program was compiled, under that build's Go release and tags.
+
+The command fails on a setting that it cannot derive, on a system call whose number the program computes, and on a setting that the service or step also states, apart from `allowed_arguments`. It also fails on an unrestricted argument of a call whose rules the service or step leaves out. Stated rules take the place of any that the command derived for the call. The command writes the `flags` and `prot` of `mmap` and `mprotect` as one mask, and the `flags` of `clone` as a list of the derived values, each of which the init compares whole.
 
 The file states each capability itself, such as `CAP_SYS_TIME` of a program that sets the clock. A service whose program executes another program also needs that program's system calls and arguments, because the child inherits the filter, and the command reads the service's own program alone. It runs `go-system-calls` and `allowed-system-calls` from its own directory, so build all three into one:
 
