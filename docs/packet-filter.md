@@ -12,11 +12,11 @@ With a `packet_filter` table in the configuration, PID 1 attaches three eBPF pro
 }
 ```
 
-The programs attach to the interfaces that exist when the init attaches them, after the last step, and an interface that appears later goes unfiltered. They take a kernel of Linux 6.6 or later. The init restarts the machine when it cannot attach them, as inside a user namespace or on a machine with no interface but loopback. It refuses a `packet_filter` table beside a `drop_privileges` table, because PID 1 holds the programs attached.
+The programs attach to the interfaces that exist when the init attaches them, after the last step, and an interface that appears later goes unfiltered. Each interface of [`network_namespaces`](service-settings.md#the-network-namespaces-of-the-configuration) goes unfiltered too, because it lies outside the machine's network. They take a kernel of Linux 6.6 or later. The init restarts the machine when it cannot attach them, as inside a user namespace or on a machine with no interface but loopback. It refuses a `packet_filter` table beside a `drop_privileges` table, because PID 1 holds the programs attached.
 
 ## Inbound packets
 
-The ports that take inbound traffic come from the services (see [A service's settings](service-settings.md)): each `tcp` and `udp` entry of `listen`, the port of each `limited_listen` address, and each port other than 0 of `bind_tcp_ports` and `bind_udp_ports` of a service without a `private_network_namespace`. A service that binds a port itself therefore lists it, and the filter drops packets to a port that no service lists.
+The ports that take inbound traffic come from the services (see [A service's settings](service-settings.md)): each `tcp` and `udp` entry of `listen` without a network namespace, the port of each `limited_listen` address, and each port other than 0 of `bind_tcp_ports` and `bind_udp_ports` of a service without a `private_network_namespace` and a `network_namespace`. A service that binds a port itself therefore lists it, and the filter drops packets to a port that no service lists.
 
 The filter is stateless, so it judges each packet alone.
 
@@ -46,7 +46,7 @@ The filter drops every TCP segment to such a port from another source. A port wi
 
 ## Restricted addresses
 
-[The metadata block](defaults.md#the-metadata-block) covers the instance metadata addresses. `restricted_addresses` lists IPv4 addresses, such as that of a time service, each with the `services` that may send packets to it. The filter drops every packet to the address from a socket of another cgroup, replies to connections that the address opened included, so it fits an address that only answers. It also passes a TCP segment without SYN and payload that comes from no cgroup, as the kernel sends the last ACK of a connection that it holds in its wait state. PID 1 allows a listed service's cgroup before each of its starts, because a cgroup that it removed and made anew, as [after a run](service-settings.md#the-cgroups) and after a launch that never executed its command, has another ID. Each listed name is a service without a `private_network_namespace`, and an empty list blocks every service from the address. A step's processes run outside every listed cgroup, and the steps run before the filter attaches.
+[The metadata block](defaults.md#the-metadata-block) covers the instance metadata addresses. `restricted_addresses` lists IPv4 addresses, such as that of a time service, each with the `services` that may send packets to it. The filter drops every packet to the address from a socket of another cgroup, replies to connections that the address opened included, so it fits an address that only answers. It also passes a TCP segment without SYN and payload that comes from no cgroup, as the kernel sends the last ACK of a connection that it holds in its wait state. PID 1 allows a listed service's cgroup before each of its starts, because a cgroup that it removed and made anew, as [after a run](service-settings.md#the-cgroups) and after a launch that never executed its command, has another ID. Each listed name is a service without a `private_network_namespace` and a `network_namespace`, and an empty list blocks every service from the address. A step's processes run outside every listed cgroup, and the steps run before the filter attaches.
 
 The filter knows a sender by the cgroup of its socket (see [The metadata block](defaults.md#the-metadata-block)). A service's Landlock domain and user keep it in its cgroup (see [The confinement](service-settings.md#the-confinement)).
 

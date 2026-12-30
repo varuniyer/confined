@@ -8,6 +8,7 @@ import (
 	"confined/init/log-copier"
 	"confined/init/loopback"
 	"confined/init/packet-filter"
+	"confined/init/route-netlink"
 	"debug/elf"
 	"encoding/binary"
 	"encoding/json"
@@ -209,6 +210,17 @@ type privateNetworkNamespace struct {
 	Destinations []string `json:"destinations"`
 }
 
+// A network namespace of network_namespaces holds a loopback interface and its listed interfaces.
+type namedNetworkNamespace struct {
+	Name       string               `json:"name"`
+	Interfaces []namespaceInterface `json:"interfaces"`
+}
+
+type namespaceInterface struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
 // The init restarts the machine when a started service runs under an SELinux context other than the one
 // it names. It makes each owned directory and gives it to the service's user and group alone.
 type service struct {
@@ -233,10 +245,37 @@ type service struct {
 	confinement
 	SELinuxContext          *string                  `json:"selinux_context"`
 	PrivateNetworkNamespace *privateNetworkNamespace `json:"private_network_namespace"`
+	NetworkNamespace        *string                  `json:"network_namespace"`
 	OutsideDomains          bool                     `json:"outside_domains"`
 	ImageRoot               *imageRoot               `json:"image_root"`
 	defaultSettings
 	UnlimitedLog bool `json:"unlimited_log"`
+}
+
+// inMachineNetwork reports whether the service runs in the machine's network, outside every network namespace of
+// the configuration.
+func (configuredService service) inMachineNetwork() bool {
+	return configuredService.PrivateNetworkNamespace == nil && configuredService.NetworkNamespace == nil
+}
+
+// portListen is a tcp or udp entry of listen. Its namespace is nil for a socket of the machine's network.
+type portListen struct {
+	protocol  string
+	namespace *string
+	port      int
+}
+
+// parsePortListen returns the parts of the listen entry tcp:<port>, udp:<port>, tcp:<network namespace>:<port>, or
+// udp:<network namespace>:<port>, whose port is from 1 to 65535.
+func parsePortListen(entry string) (portListen, bool) {
+	protocol, address, _ := strings.Cut(entry, ":")
+	listened := portListen{protocol: protocol}
+	if namespace, port, names := strings.Cut(address, ":"); names {
+		listened.namespace, address = &namespace, port
+	}
+	port, err := strconv.ParseUint(address, 10, 16)
+	listened.port = int(port)
+	return listened, (protocol == "tcp" || protocol == "udp") && err == nil && port != 0
 }
 
 // The packet filter drops inbound packets to every port that no service listens on or lists as bound, TCP segments
@@ -270,20 +309,20 @@ type restrictedAddress struct {
 func (settings configuration) inboundPorts() (tcp, udp []int) {
 	for _, configuredService := range settings.Services {
 		for _, entry := range configuredService.Listen {
-			protocol, address, _ := strings.Cut(entry, ":")
-			port, _ := strconv.Atoi(address)
-			switch protocol {
-			case "tcp":
-				tcp = append(tcp, port)
-			case "udp":
-				udp = append(udp, port)
+			if listened, isPort := parsePortListen(entry); isPort && listened.namespace == nil {
+				switch listened.protocol {
+				case "tcp":
+					tcp = append(tcp, listened.port)
+				case "udp":
+					udp = append(udp, listened.port)
+				}
 			}
 		}
 		for _, limitedListener := range configuredService.LimitedListen {
 			address, _ := netip.ParseAddrPort(limitedListener.Address)
 			tcp = append(tcp, int(address.Port()))
 		}
-		if configuredService.PrivateNetworkNamespace != nil {
+		if !configuredService.inMachineNetwork() {
 			continue
 		}
 		// Port 0 stands for an ephemeral port.
@@ -336,7 +375,7 @@ func (settings configuration) packetFilterRefusal() error {
 		}
 		for _, name := range restriction.Services {
 			if !slices.ContainsFunc(settings.Services, func(configuredService service) bool {
-				return configuredService.Name == name && configuredService.PrivateNetworkNamespace == nil
+				return configuredService.Name == name && configuredService.inMachineNetwork()
 			}) {
 				return fmt.Errorf("packet_filter: the restricted address %s names %q, which is no service in the machine's network", restriction.Address, name)
 			}
@@ -705,13 +744,16 @@ func (configuredStep step) actions() []string {
 }
 
 type configuration struct {
-	Steps          []step          `json:"steps"`
-	Services       []service       `json:"services"`
-	DropPrivileges *dropPrivileges `json:"drop_privileges"`
-	PacketFilter   *packetFilter   `json:"packet_filter"`
+	Steps             []step                  `json:"steps"`
+	Services          []service               `json:"services"`
+	DropPrivileges    *dropPrivileges         `json:"drop_privileges"`
+	PacketFilter      *packetFilter           `json:"packet_filter"`
+	NetworkNamespaces []namedNetworkNamespace `json:"network_namespaces"`
 }
 
 var loaded configuration
+
+var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // refusal returns the reason for which the init refuses the configuration, or nil for one that it accepts.
 func (settings configuration) refusal() error {
@@ -840,10 +882,25 @@ func (settings configuration) refusal() error {
 			}
 		}
 	}
+	namespaceNames := map[string]bool{}
+	for index, namespace := range settings.NetworkNamespaces {
+		if !namePattern.MatchString(namespace.Name) || namespaceNames[namespace.Name] {
+			return fmt.Errorf("network namespace %d: a name starts with a letter or a digit, goes on with letters, digits, '.', '_', and '-', and differs from each earlier name, unlike %q", index, namespace.Name)
+		}
+		namespaceNames[namespace.Name] = true
+		// The kernel keeps 15 bytes of an interface's name, and lo is the loopback interface of the namespace.
+		interfaceNames := map[string]bool{"lo": true}
+		for _, networkInterface := range namespace.Interfaces {
+			if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$`).MatchString(networkInterface.Name) || interfaceNames[networkInterface.Name] || networkInterface.Type == "" {
+				return fmt.Errorf("network namespace %s: an interface has a type and a name of 1 to 15 letters, digits, '.', '_', and '-' that starts with a letter or a digit and differs from lo and each earlier name, unlike %q of type %q", namespace.Name, networkInterface.Name, networkInterface.Type)
+			}
+			interfaceNames[networkInterface.Name] = true
+		}
+	}
 	names := map[string]bool{}
 	listened := map[string]bool{}
 	for index, configuredService := range settings.Services {
-		if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`).MatchString(configuredService.Name) {
+		if !namePattern.MatchString(configuredService.Name) {
 			return fmt.Errorf("service %d: a name starts with a letter or a digit and goes on with letters, digits, '.', '_', and '-', unlike %q", index, configuredService.Name)
 		}
 		if configuredService.Name == stepCgroupName {
@@ -887,22 +944,25 @@ func (settings configuration) refusal() error {
 		}
 		for _, entry := range configuredService.Listen {
 			protocol, address, _ := strings.Cut(entry, ":")
-			portNumber, err := strconv.ParseUint(address, 10, 16)
+			port, isPort := parsePortListen(entry)
 			// The kernel's address of a Unix socket holds a path of at most 107 bytes and the byte 0 after it.
 			isPath := protocol == "unix" && filepath.IsAbs(address) && filepath.Clean(address) == address && address != "/" && len(address) <= 107 && !strings.Contains(address, "\x00")
 			// Each packet entry makes a socket of its own, so two can name one port.
 			if _, isPacket := packetListenPort(entry); isPacket {
 				continue
 			}
-			if !isPath && (protocol != "tcp" && protocol != "udp" || err != nil || portNumber == 0) {
-				return fmt.Errorf("%s: the listen entry %q is other than tcp:<port>, udp:<port>, or packet:ipv4:udp:<port> with a port from 1 to 65535, or unix:<path> with an absolute path of at most 107 bytes without '.', '..', and a doubled or last slash", configuredService.Name, entry)
+			if !isPath && (!isPort || port.namespace != nil && !namespaceNames[*port.namespace]) {
+				return fmt.Errorf("%s: the listen entry %q is other than tcp:<port>, udp:<port>, or packet:ipv4:udp:<port> with a port from 1 to 65535, tcp:<network namespace>:<port> or udp:<network namespace>:<port> with a name of network_namespaces, or unix:<path> with an absolute path of at most 107 bytes without '.', '..', and a doubled or last slash", configuredService.Name, entry)
 			}
 			if isPath && strings.HasPrefix(address, "/run/confined/") {
 				return fmt.Errorf("%s: the listen entry %q lies in /run/confined, which holds the sockets of the connection limiters", configuredService.Name, entry)
 			}
 			// Two spellings of one port name one socket.
 			if !isPath {
-				address = strconv.FormatUint(portNumber, 10)
+				address = strconv.Itoa(port.port)
+				if port.namespace != nil {
+					address = *port.namespace + ":" + address
+				}
 			}
 			if listened[protocol+":"+address] {
 				return fmt.Errorf("%s: the listen entry %q names the socket of an earlier entry", configuredService.Name, entry)
@@ -948,6 +1008,9 @@ func (settings configuration) refusal() error {
 				}
 			}
 		}
+		if configuredService.NetworkNamespace != nil && (!namespaceNames[*configuredService.NetworkNamespace] || configuredService.PrivateNetworkNamespace != nil) {
+			return fmt.Errorf("%s: network_namespace holds a name of network_namespaces and stands without private_network_namespace, unlike %q", configuredService.Name, *configuredService.NetworkNamespace)
+		}
 		if configuredService.EverySeconds != nil && *configuredService.EverySeconds < 1 {
 			return fmt.Errorf("%s: every_seconds is 1 or more", configuredService.Name)
 		}
@@ -961,8 +1024,8 @@ func (settings configuration) refusal() error {
 		if configuredService.UnlimitedLog && settings.DropPrivileges != nil {
 			return fmt.Errorf("%s: unlimited_log is set beside drop_privileges", configuredService.Name)
 		}
-		if configuredService.OutsideDomains && (configuredService.userAndGroup != (userAndGroup{}) || configuredService.confinement != (confinement{}) || configuredService.PrivateNetworkNamespace != nil) {
-			return fmt.Errorf("%s: outside_domains is for a service of user 0 without user and group numbers, confinement settings, and private_network_namespace", configuredService.Name)
+		if configuredService.OutsideDomains && (configuredService.userAndGroup != (userAndGroup{}) || configuredService.confinement != (confinement{}) || !configuredService.inMachineNetwork()) {
+			return fmt.Errorf("%s: outside_domains is for a service of user 0 without user and group numbers, confinement settings, private_network_namespace, and network_namespace", configuredService.Name)
 		}
 		for _, directory := range configuredService.OwnedDirectories {
 			if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory || directory == "/" {
@@ -2116,6 +2179,73 @@ func startHelper(name string, command []string, settings launchSettings, network
 	}, nil
 }
 
+// newNetworkNamespace returns the file of a new network namespace, whose loopback interface is up.
+func newNetworkNamespace() (*os.File, error) {
+	var namespace *os.File
+	made := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		err := syscall.Unshare(syscall.CLONE_NEWNET)
+		// A new namespace starts with MPTCP on, and launch refuses a port list wherever this write failed.
+		os.WriteFile("/proc/sys/net/mptcp/enabled", []byte("0"), 0)
+		if err == nil {
+			var socket int
+			if socket, err = syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0); err == nil {
+				err = loopback.BringUp(socket)
+				syscall.Close(socket)
+			}
+		}
+		if err == nil {
+			namespace, err = os.Open("/proc/thread-self/ns/net")
+		}
+		made <- err
+	}()
+	err := <-made
+	return namespace, err
+}
+
+// inNetworkNamespace calls act on a thread that has entered the namespace, so a socket that act makes belongs to
+// the namespace. The goroutine leaves the thread locked, so Go ends the thread with it and runs no other goroutine
+// in the namespace.
+func inNetworkNamespace(namespace *os.File, act func() error) error {
+	acted := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		if _, _, errno := syscall.RawSyscall(setnsNumber, namespace.Fd(), syscall.CLONE_NEWNET, 0); errno != 0 {
+			acted <- fmt.Errorf("setns: %w", errno)
+			return
+		}
+		acted <- act()
+	}()
+	return <-acted
+}
+
+var networkNamespaces = map[string]*os.File{}
+
+// makeNetworkNamespaces makes each namespace of network_namespaces and its interfaces. The kernel makes each
+// interface on a request from the init's network, so an interface that holds a socket keeps it there.
+func makeNetworkNamespaces(namespaces []namedNetworkNamespace) error {
+	for _, namespace := range namespaces {
+		file, err := newNetworkNamespace()
+		if err != nil {
+			return fmt.Errorf("network namespace %s: %w", namespace.Name, err)
+		}
+		networkNamespaces[namespace.Name] = file
+		for _, networkInterface := range namespace.Interfaces {
+			// struct ifinfomsg holds the family, the type, the index, the flags, and the change mask, each 0 for a new
+			// interface. The attribute 28 is IFLA_NET_NS_FD and the attribute 1 inside IFLA_LINKINFO is IFLA_INFO_KIND, two
+			// numbers that Go's syscall package leaves unnamed.
+			body := append(make([]byte, 16), routenetlink.Attribute(syscall.IFLA_IFNAME, append([]byte(networkInterface.Name), 0))...)
+			body = append(body, routenetlink.Attribute(28, binary.NativeEndian.AppendUint32(nil, uint32(file.Fd())))...)
+			body = append(body, routenetlink.Attribute(syscall.IFLA_LINKINFO, routenetlink.Attribute(1, []byte(networkInterface.Type)))...)
+			if err := routenetlink.Request(syscall.RTM_NEWLINK, syscall.NLM_F_CREATE|syscall.NLM_F_EXCL, body); err != nil {
+				return fmt.Errorf("network namespace %s: making the interface %s of type %s: %w", namespace.Name, networkInterface.Name, networkInterface.Type, err)
+			}
+		}
+	}
+	return nil
+}
+
 // supervise sends to started once, after the first start, or after the first run of a service with Wait.
 func supervise(configuredService service, started chan<- error) {
 	cgroup := serviceCgroup(configuredService.Name)
@@ -2125,23 +2255,38 @@ func supervise(configuredService service, started chan<- error) {
 	// attempt starts from nothing. An attempt that succeeds serves every later run of the command.
 	var releases []func()
 	prepare := func() error {
+		if configuredService.NetworkNamespace != nil {
+			networkNamespace = networkNamespaces[*configuredService.NetworkNamespace]
+		}
 		for _, entry := range configuredService.Listen {
 			network, address, _ := strings.Cut(entry, ":")
 			var file *os.File
 			var err error
+			if listened, isPort := parsePortListen(entry); isPort {
+				bind := func() error {
+					var err error
+					if listened.protocol == "udp" {
+						var socket net.PacketConn
+						if socket, err = net.ListenPacket("udp", ":"+strconv.Itoa(listened.port)); err == nil {
+							file, err = socket.(*net.UDPConn).File()
+							socket.Close()
+						}
+					} else {
+						var listener net.Listener
+						if listener, err = net.Listen("tcp", ":"+strconv.Itoa(listened.port)); err == nil {
+							file, err = listener.(*net.TCPListener).File()
+							listener.Close()
+						}
+					}
+					return err
+				}
+				if listened.namespace == nil {
+					err = bind()
+				} else {
+					err = inNetworkNamespace(networkNamespaces[*listened.namespace], bind)
+				}
+			}
 			switch network {
-			case "udp":
-				var socket net.PacketConn
-				if socket, err = net.ListenPacket("udp", ":"+address); err == nil {
-					file, err = socket.(*net.UDPConn).File()
-					socket.Close()
-				}
-			case "tcp":
-				var listener net.Listener
-				if listener, err = net.Listen("tcp", ":"+address); err == nil {
-					file, err = listener.(*net.TCPListener).File()
-					listener.Close()
-				}
 			case "packet":
 				// refusal has checked the entry, so it holds a port.
 				port, _ := packetListenPort(entry)
@@ -2171,37 +2316,23 @@ func supervise(configuredService service, started chan<- error) {
 			files = append(files, file)
 		}
 		if configuredService.PrivateNetworkNamespace != nil {
-			namespaceMade := make(chan error, 1)
 			var proxyListener *os.File
-			// The goroutine's thread enters the new namespace and ends with the goroutine, which never unlocks it.
-			go func() {
-				runtime.LockOSThread()
-				err := syscall.Unshare(syscall.CLONE_NEWNET)
-				// A new namespace starts with MPTCP on, and launch refuses a port list wherever this write failed.
-				os.WriteFile("/proc/sys/net/mptcp/enabled", []byte("0"), 0)
-				// The close of -1 fails, where that of 0 would close the init's standard input.
-				socket := -1
-				if err == nil {
-					socket, err = syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
-				}
-				if err == nil {
-					err = loopback.BringUp(socket)
-				}
-				if err == nil {
-					networkNamespace, err = os.Open("/proc/thread-self/ns/net")
-				}
-				if err == nil && configuredService.PrivateNetworkNamespace.ProxyPort != nil {
-					if err = syscall.Bind(socket, &syscall.SockaddrInet4{Port: *configuredService.PrivateNetworkNamespace.ProxyPort, Addr: [4]byte{127, 0, 0, 1}}); err == nil {
-						err = syscall.Listen(socket, syscall.SOMAXCONN)
+			own, err := os.Executable()
+			var failure error
+			if networkNamespace, failure = newNetworkNamespace(); failure == nil && configuredService.PrivateNetworkNamespace.ProxyPort != nil {
+				failure = inNetworkNamespace(networkNamespace, func() error {
+					socket, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+					if err != nil {
+						return err
 					}
 					proxyListener = os.NewFile(uintptr(socket), "proxy listener")
-				} else {
-					syscall.Close(socket)
-				}
-				namespaceMade <- err
-			}()
-			own, err := os.Executable()
-			if failure := <-namespaceMade; failure != nil {
+					if err := syscall.Bind(socket, &syscall.SockaddrInet4{Port: *configuredService.PrivateNetworkNamespace.ProxyPort, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+						return err
+					}
+					return syscall.Listen(socket, syscall.SOMAXCONN)
+				})
+			}
+			if failure != nil {
 				err = failure
 			}
 			// The namespace ends with its last descriptor, once the goroutine's thread has ended.
@@ -2367,6 +2498,8 @@ func supervise(configuredService service, started chan<- error) {
 			if err == nil {
 				err = limitIO(cgroup, configuredService.IOMax)
 			}
+			// A private network namespace holds its loopback interface alone. A named one can hold an interface that
+			// routes to a metadata address, so its services keep the block.
 			if err == nil && configuredService.PrivateNetworkNamespace == nil && !configuredService.disabled(metadataBlockDefault) {
 				_, err = blockMetadata(cgroup, allowed)
 			}
@@ -2637,6 +2770,10 @@ func main() {
 		go logDrops(filter, loaded.Services)
 	}
 	if err := attachDestinationFilter(loaded); err != nil {
+		logLine("failed", err.Error())
+		stop(syscall.LINUX_REBOOT_CMD_RESTART)
+	}
+	if err := makeNetworkNamespaces(loaded.NetworkNamespaces); err != nil {
 		logLine("failed", err.Error())
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
 	}

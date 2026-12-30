@@ -35,7 +35,7 @@ func run(configurationFile string) int {
 			return err
 		}
 		if len(loaded.Steps) > 0 || loaded.DropPrivileges != nil || loaded.PacketFilter != nil {
-			return fmt.Errorf("run takes a configuration of services alone")
+			return fmt.Errorf("run takes a configuration of services and network_namespaces alone")
 		}
 		for _, configuredService := range loaded.Services {
 			if !configuredService.Wait || configuredService.Restart || configuredService.EverySeconds != nil {
@@ -45,7 +45,10 @@ func run(configurationFile string) int {
 		if err := enableControllers(cgroupRoot, []string{"0"}); err != nil {
 			return err
 		}
-		return attachDestinationFilter(loaded)
+		if err := attachDestinationFilter(loaded); err != nil {
+			return err
+		}
+		return makeNetworkNamespaces(loaded.NetworkNamespaces)
 	}()
 	if err != nil {
 		logLine("failed", err.Error())

@@ -74,4 +74,4 @@ A service with an `image_root` refuses `protected_paths` and `private_devices`, 
 
 ## What the defaults leave shared
 
-A service with `outside_domains` shares the machine's filesystem, `/tmp` included, unless an `image_root` gives it one of its own. A service shares the machine's network unless a `private_network_namespace` gives it one of its own. A service of user 0 also connects to the Unix sockets that user 0 reaches. For the limits of memory and disk that a service states, see [the command and its runs](service-settings.md#the-command-and-its-runs) and [the disk limit](service-settings.md#the-disk-limit).
+A service with `outside_domains` shares the machine's filesystem, `/tmp` included, unless an `image_root` gives it one of its own. A service shares the machine's network unless a `private_network_namespace` gives it one of its own or a `network_namespace` names another. A service of user 0 also connects to the Unix sockets that user 0 reaches. For the limits of memory and disk that a service states, see [the command and its runs](service-settings.md#the-command-and-its-runs) and [the disk limit](service-settings.md#the-disk-limit).

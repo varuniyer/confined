@@ -45,10 +45,11 @@ The init logs every line of a step in the same form, because a step is part of t
 
 ## The sockets
 
-`listen` lists sockets that the init binds and passes to the service as file descriptors from 3 on, in the list's order. Each entry has one of four forms:
+`listen` lists sockets that the init binds and passes to the service as file descriptors from 3 on, in the list's order. Each entry has one of five forms:
 
 - `tcp:<port>` is a listening TCP socket on that port, from 1 to 65535.
 - `udp:<port>` is a UDP socket on that port, from 1 to 65535.
+- `tcp:<network namespace>:<port>` and `udp:<network namespace>:<port>` are such sockets inside a namespace of [`network_namespaces`](#the-network-namespaces-of-the-configuration), which take the traffic of that namespace alone. The service itself runs in the network that its other settings give it.
 - `packet:ipv4:udp:<port>` is a packet socket that carries IPv4 packets without their link-layer headers and receives only the UDP datagrams to that port, from 1 to 65535.
 - `unix:<path>`, such as `unix:/run/web/http.sock`, is a listening Unix stream socket at that path. The path is absolute, holds at most 107 bytes, has no `.`, `..`, doubled slash, or last slash, and lies outside `/run/confined`, which holds the sockets of the connection limiters.
 
@@ -83,6 +84,20 @@ A connection limiter and an outbound proxy each hold at most 1024 connections op
 A service with a `private_network_namespace` table runs in a network namespace of its own, which holds a loopback interface alone. With a `proxy_port` from 1 to 65535 in the table, an outbound proxy outside the namespace listens on that port of the namespace's address 127.0.0.1. It is an HTTP CONNECT proxy. It connects only to the entries of the table's `destinations` list, each a host, a colon, and a port from 1 to 65535, such as `example.org:443`, and only at a public IPv4 address, whatever a destination's name resolves to. A public address is a unicast address outside every block that the [IANA IPv4 Special-Purpose Address Registry](https://www.iana.org/assignments/iana-ipv4-special-registry/) lists as not globally reachable, or one of the globally reachable 192.0.0.9 and 192.0.0.10.
 
 A proxy without destinations answers every request with 403, and so does every proxy for a request that is longer than 4096 bytes, its header included, or that takes more than 10 seconds to arrive. The init refuses a configuration in which one of these two settings has another form or value, or in which a table holds `destinations` without a `proxy_port`. The proxy takes the table's `user_number`, `group_number`, and `allowed_system_calls` (see [The built-in confinement of a helper](#the-built-in-confinement-of-a-helper)).
+
+## The network namespaces of the configuration
+
+`network_namespaces`, a member of the configuration beside `services`, lists network namespaces that PID 1 makes before the first service. Each table holds a `name`, in the form of a service's name, and an optional `interfaces` list:
+
+```
+"network_namespaces": [{"name": "tunnel", "interfaces": [{"name": "wg0", "type": "wireguard"}]}]
+```
+
+A namespace holds a loopback interface, which is up, and its listed interfaces. Each interface has a `name` of 1 to 15 letters, digits, `.`, `_`, and `-`, and a `type` that the kernel knows, as `ip link add` takes it. PID 1 makes each interface with a request from the machine's network and places it in the namespace. A WireGuard interface keeps its UDP socket in the network that made it, so its tunnel's packets cross the machine's network while the addresses of the tunnel exist in the namespace alone. The interface starts down and without an address.
+
+A service with `network_namespace` set to a namespace's name runs in that namespace. Such a service configures the namespace's interfaces with `CAP_NET_ADMIN`, and its requests reach the interfaces of its namespace alone. A `listen` entry that names the namespace gives a service of any network a socket there. A service takes either `network_namespace` or `private_network_namespace`. The init restarts the machine when it cannot make a namespace or an interface, as on a kernel without the interface's type.
+
+In a user namespace, a service inside a namespace reached a listener of the entry `tcp:tunnel:48229`, a service of the machine's network got "connection refused" for that port, and an interface of type `dummy` appeared inside the namespace alone. In the run mode, services inside a namespace set a port on its WireGuard interface and brought it up, after which `ss` listed that UDP port in the outer network alone and `ip link` listed the interface inside the namespace alone (kernel 7.3.11, 2026-12-30).
 
 ## The confinement
 
@@ -120,9 +135,9 @@ Beside [the defaults](defaults.md), a service takes these twelve settings. A `ru
     "setsockopt": [{"level": ["SOL_SOCKET"], "optname": ["SO_REUSEADDR"]}, {"level": ["IPPROTO_TCP"]}]}
   ```
 
-The init sets no-new-privileges on a service that names user and group numbers, one of these twelve settings, or a `private_network_namespace`, on a service that lists `capabilities` without `outside_domains`, on a step [as its confinement states](steps.md#a-steps-confinement), and on every helper. Every helper, and every service without `outside_domains`, starts in a Landlock domain of its own, which its children share. A process in a domain sends signals to the processes of its domain alone and connects to the abstract Unix sockets that a process of its domain bound, and the kernel answers each other attempt with "Operation not permitted". It also traces the processes of its domain alone. A service that runs as user 0 ends another service through the `cgroup.kill` file of that service's cgroup, where its `write_paths` hold that file.
+The init sets no-new-privileges on a service that names user and group numbers, one of these twelve settings, a `private_network_namespace`, or a `network_namespace`, on a service that lists `capabilities` without `outside_domains`, on a step [as its confinement states](steps.md#a-steps-confinement), and on every helper. Every helper, and every service without `outside_domains`, starts in a Landlock domain of its own, which its children share. A process in a domain sends signals to the processes of its domain alone and connects to the abstract Unix sockets that a process of its domain bound, and the kernel answers each other attempt with "Operation not permitted". It also traces the processes of its domain alone. A service that runs as user 0 ends another service through the `cgroup.kill` file of that service's cgroup, where its `write_paths` hold that file.
 
-A service with `outside_domains` set to `true` starts in no domain, so it follows the `ns` links of PID 1, which a program like `bootc` reads, and it signals and traces other processes as user 0 may. Only a service without user and group numbers, the twelve settings, and `private_network_namespace` takes it.
+A service with `outside_domains` set to `true` starts in no domain, so it follows the `ns` links of PID 1, which a program like `bootc` reads, and it signals and traces other processes as user 0 may. Only a service without user and group numbers, the twelve settings, `private_network_namespace`, and `network_namespace` takes it.
 
 Before its first service, PID 1 mounts `/proc` again with `hidepid=ptraceable`, so `/proc` shows a process only the processes that it may trace. A service in a domain therefore lists only the processes of its domain, and the kernel answers it "Operation not permitted" for the files of every other process, PID 1 included, whatever capabilities it holds. A `run_command` step without the lists of a confinement, the init, and a service with `outside_domains` see every process. The init restarts the machine when the mount fails.
 
@@ -138,7 +153,7 @@ A connection limiter's root holds its own file. A limiter that connects to the s
 
 An outbound proxy's root holds its own file and `/etc`, which it reads, so a name server's address comes from `/etc/resolv.conf` and a link from there to a file outside `/etc` leads nowhere. The proxy makes `tcp4` and `udp4` sockets alone, so it asks only an IPv4 name server. It connects over TCP to port 53 and to the ports of its destinations, sends UDP datagrams to port 53, and binds only an ephemeral UDP port.
 
-Landlock's port rules pass every MPTCP socket, so a TCP port list without an `allowed_sockets` list, which keeps out MPTCP sockets, holds only where `net.mptcp.enabled` reads 0. The init writes that value in each private network namespace it makes and, among its kernel settings, for the network that it starts in (see [The kernel settings](init-start.md#the-kernel-settings)). The launch stops with an error where a process with a TCP port list and no `allowed_sockets` list would run with MPTCP on, and where it cannot read the value while `/proc/sys/net` lacks its `ipv4` directory or holds an `mptcp` one.
+Landlock's port rules pass every MPTCP socket, so a TCP port list without an `allowed_sockets` list, which keeps out MPTCP sockets, holds only where `net.mptcp.enabled` reads 0. The init writes that value in each network namespace it makes and, among its kernel settings, for the network that it starts in (see [The kernel settings](init-start.md#the-kernel-settings)). The launch stops with an error where a process with a TCP port list and no `allowed_sockets` list would run with MPTCP on, and where it cannot read the value while `/proc/sys/net` lacks its `ipv4` directory or holds an `mptcp` one.
 
 ### A process's root
 
