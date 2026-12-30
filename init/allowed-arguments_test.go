@@ -34,7 +34,7 @@ func TestArgumentRules(t *testing.T) {
 	rules := parsedArguments(t, `{"prctl": [{"option": ["PR_SET_NAME", `+strings.Join(long, ",")+`]}],
 		"setsockopt": [{"level": ["SOL_SOCKET"], "optname": ["SO_REUSEADDR", "SO_BROADCAST"]}, {"level": ["IPPROTO_TCP"]}],
 		"mmap": [{"prot": ["PROT_READ", "PROT_WRITE"], "flags": ["MAP_PRIVATE", "MAP_ANONYMOUS"]}],
-		"clone": [{"flags": ["CLONE_VM", "SIGCHLD"]}]}`)
+		"clone": [{"flags": [331520, "SIGCHLD"]}]}`)
 	for _, architecture := range []string{"arm64", "amd64"} {
 		callNumbers := systemCallNumbers[architecture]
 		number := func(call string) uint32 { return allowedArguments[call].numbers[callNumbers.architecture] }
@@ -61,9 +61,17 @@ func TestArgumentRules(t *testing.T) {
 				{number("getsockopt"), []uint64{3, 41, 2}, allowed},
 				{number("mmap"), []uint64{0, 1, 3, 0x22}, allowed},
 				{number("mmap"), []uint64{0, 1, 0, 0x22}, allowed},
-				{number("mmap"), []uint64{0, 1, 3, 0x32}, notPermitted},
+				// The rule leaves MAP_FIXED (0x10) out, and the filter passes it for the launch image's mappings alone.
+				{number("mmap"), []uint64{0, 1, 3, 0x32}, allowed},
+				{number("mmap"), []uint64{0, 1, 1, 0x32}, notPermitted},
+				{number("mmap"), []uint64{0, 1, 3, 0x12}, notPermitted},
 				{number("mmap"), []uint64{0, 1, 7, 0x22}, notPermitted},
-				{number("clone"), []uint64{0x100 | 17}, allowed},
+				// 331520 holds the flags of a thread, CLONE_VM (0x100) among them, and 17 is SIGCHLD. A word of
+				// bits from two listed values, or of some bits of one, equals neither.
+				{number("clone"), []uint64{0x50f00}, allowed},
+				{number("clone"), []uint64{17}, allowed},
+				{number("clone"), []uint64{0x100 | 17}, notPermitted},
+				{number("clone"), []uint64{0x100}, notPermitted},
 				{number("clone"), []uint64{0x200}, notPermitted},
 				{callNumbers.clone3, nil, notImplemented},
 				{425, nil, notPermitted},
@@ -156,18 +164,18 @@ func TestAllowedArgumentsMatchTheGeneratorsTables(t *testing.T) {
 			generated[call[1]][match[1]] = uint32(index)
 		}
 	}
-	// generate-configuration names the arguments that are bit masks.
+	// generate-configuration names the arguments that are bit masks, and the call whose flags it leaves out.
 	source, err := os.ReadFile("../generator/generate-configuration/arguments.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	masks := regexp.MustCompile(`slices\.Contains\(\[\]string\{(.*)\}, name\)`).FindStringSubmatch(string(source))
+	masks := regexp.MustCompile(`slices\.Contains\(\[\]string\{(.*)\}, name\)(?: && call != "(\w+)")?`).FindStringSubmatch(string(source))
 	if masks == nil {
 		t.Fatal("generate-configuration's list of mask arguments is absent")
 	}
 	for name, allowed := range allowedArguments {
 		for argument, value := range allowed.arguments {
-			if value.mask != strings.Contains(masks[1], strconv.Quote(argument)) {
+			if value.mask != (strings.Contains(masks[1], strconv.Quote(argument)) && name != masks[2]) {
 				t.Errorf("%s: the init and the generator disagree whether %s is a mask", name, argument)
 			}
 		}

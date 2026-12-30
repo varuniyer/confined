@@ -1323,17 +1323,17 @@ func perform(index int, configuredStep step) error {
 }
 
 // architectureNumbers holds an architecture's audit value and the numbers of the system calls that the
-// filters name, of which the default filter alone names personality. A test compares setns with setnsNumber,
-// which the generator reads for the launch image's own setns call.
+// filters name. A test compares setns with setnsNumber, which the generator reads for the launch image's own
+// setns call.
 type architectureNumbers struct {
 	architecture, clone, clone3, unshare, setns, ioctl, socket, execve, write, exitGroup, personality uint32
 	listen, mmap, mprotect, pkeyMprotect, shmat                                                       uint32
-	socketpair, prlimit64                                                                             uint32
+	socketpair, prlimit64, setsockopt, futex, rtSigreturn                                             uint32
 }
 
 var systemCallNumbers = map[string]architectureNumbers{
-	"arm64": {personality: 92, architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94, listen: 201, mmap: 222, mprotect: 226, pkeyMprotect: 288, shmat: 196, socketpair: 199, prlimit64: 261},
-	"amd64": {personality: 135, architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231, listen: 50, mmap: 9, mprotect: 10, pkeyMprotect: 329, shmat: 30, socketpair: 53, prlimit64: 302},
+	"arm64": {personality: 92, architecture: 0xc00000b7, clone: 220, clone3: 435, unshare: 97, setns: 268, ioctl: 29, socket: 198, execve: 221, write: 64, exitGroup: 94, listen: 201, mmap: 222, mprotect: 226, pkeyMprotect: 288, shmat: 196, socketpair: 199, prlimit64: 261, setsockopt: 208, futex: 98, rtSigreturn: 139},
+	"amd64": {personality: 135, architecture: 0xc000003e, clone: 56, clone3: 435, unshare: 272, setns: 308, ioctl: 16, socket: 41, execve: 59, write: 1, exitGroup: 231, listen: 50, mmap: 9, mprotect: 10, pkeyMprotect: 329, shmat: 30, socketpair: 53, prlimit64: 302, setsockopt: 54, futex: 202, rtSigreturn: 15},
 }
 
 // A socketKind is a name of the allowed_sockets setting. Without socketType, every type and protocol of the
@@ -1402,13 +1402,15 @@ func systemCallFilter(allowed *[]int, sockets *[]string, arguments *argumentRule
 	// The kernel's data holds the call's number at offset 0, the architecture at 4, and the low word of
 	// argument i at 16+8*i. The kernel reads the flags of clone and the request of ioctl from that word.
 	loadNumber := syscall.SockFilter{Code: loadWord, K: 0}
-	// A rule's instructions run for its call alone, and one that ends in loadNumber goes on to the list.
+	// A rule's instructions run for its call alone, and one that ends in loadNumber goes on to the list. The code
+	// 0x05 jumps over K instructions, a count of 32 bits, where a conditional jump holds 8.
 	rule := func(systemCallNumber uint32, instructions ...syscall.SockFilter) []syscall.SockFilter {
-		return append([]syscall.SockFilter{{Code: jumpEqual, Jf: uint8(len(instructions)), K: systemCallNumber}}, instructions...)
+		return append([]syscall.SockFilter{{Code: jumpEqual, Jt: 1, K: systemCallNumber}, {Code: 0x05, K: uint32(len(instructions))}}, instructions...)
 	}
-	// The mask holds CLONE_NEWTIME, CLONE_NEWNS, CLONE_NEWCGROUP, CLONE_NEWUTS, CLONE_NEWIPC,
-	// CLONE_NEWUSER, CLONE_NEWPID, and CLONE_NEWNET, and the code 0x45 jumps where a bit of it is set.
-	withoutNamespace := []syscall.SockFilter{{Code: loadWord, K: 16}, {Code: 0x45, Jf: 1, K: 0x7e020080}, refuse, loadNumber}
+	// The code 0x45 is BPF_JMP|BPF_JSET|BPF_K.
+	withoutFlags := func(mask uint32) []syscall.SockFilter {
+		return []syscall.SockFilter{{Code: loadWord, K: 16}, {Code: 0x45, Jf: 1, K: mask}, refuse, loadNumber}
+	}
 	filter := filterPrologue(callNumbers)
 	if refuseListen {
 		filter = append(filter, rule(callNumbers.listen, refuse)...)
@@ -1468,10 +1470,21 @@ func systemCallFilter(allowed *[]int, sockets *[]string, arguments *argumentRule
 		}, instructions...)...)
 	}
 	missing := syscall.SockFilter{Code: returnValue, K: failWith | uint32(syscall.ENOSYS)}
-	namespaces := append(rule(callNumbers.clone, withoutNamespace...), rule(callNumbers.unshare, withoutNamespace...)...)
+	// The mask of clone holds CLONE_NEWTIME, CLONE_NEWNS, CLONE_NEWCGROUP, CLONE_NEWUTS, CLONE_NEWIPC, CLONE_NEWUSER,
+	// CLONE_NEWPID, and CLONE_NEWNET, and the mask of unshare every bit but its three flags that make no namespace.
+	namespaces := append(rule(callNumbers.clone, withoutFlags(0x7e020080)...),
+		rule(callNumbers.unshare, withoutFlags(^uint32(syscall.CLONE_FS|syscall.CLONE_FILES|syscall.CLONE_SYSVSEM))...)...)
 	namespaces = append(namespaces, rule(callNumbers.setns, refuse)...)
 	namespaces = append(namespaces, rule(callNumbers.clone3, missing)...)
 	terminalInput := rule(callNumbers.ioctl, syscall.SockFilter{Code: loadWord, K: 24}, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: terminalInputRequests[0]}, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: terminalInputRequests[1]}, refuse, loadNumber)
+	// The values of personality that pass are those of Podman's default profile, which leave READ_IMPLIES_EXEC out.
+	personalityRule := rule(callNumbers.personality, syscall.SockFilter{Code: loadWord, K: 16},
+		syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0}, allow,
+		syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 8}, allow,
+		syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x20000}, allow,
+		syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x20008}, allow,
+		syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0xffffffff}, allow,
+		refuse)
 	if allowed == nil {
 		// Without a list every other call passes, so the filter refuses x32 calls.
 		filter = append(filter, refuseX32...)
@@ -1488,14 +1501,7 @@ func systemCallFilter(allowed *[]int, sockets *[]string, arguments *argumentRule
 			if capabilityBits&sysAdmin == 0 {
 				filter = append(filter, namespaces...)
 			}
-			// The values of personality that pass are those of Podman's default profile.
-			filter = append(filter, rule(callNumbers.personality, syscall.SockFilter{Code: loadWord, K: 16},
-				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0}, allow,
-				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 8}, allow,
-				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x20000}, allow,
-				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0x20008}, allow,
-				syscall.SockFilter{Code: jumpEqual, Jf: 1, K: 0xffffffff}, allow,
-				refuse)...)
+			filter = append(filter, personalityRule...)
 		}
 		filter = append(filter, socketRule...)
 		filter = append(filter, pairRule...)
@@ -1503,15 +1509,20 @@ func systemCallFilter(allowed *[]int, sockets *[]string, arguments *argumentRule
 	}
 	filter = append(filter, namespaces...)
 	filter = append(filter, terminalInput...)
-	// The socket rules allow their calls, so each stands only where the list holds its call.
+	// The socket and personality rules allow their calls, so each stands only where the list holds its call.
 	if slices.Contains(*allowed, int(callNumbers.socket)) {
 		filter = append(filter, socketRule...)
 	}
 	if slices.Contains(*allowed, int(callNumbers.socketpair)) {
 		filter = append(filter, pairRule...)
 	}
-	// With write and exit_group, an image whose execve failed reports the error and ends.
-	for _, systemCallNumber := range append(*allowed, int(callNumbers.execve), int(callNumbers.write), int(callNumbers.exitGroup)) {
+	if slices.Contains(*allowed, int(callNumbers.personality)) {
+		filter = append(filter, personalityRule...)
+	}
+	// With write and exit_group, an image whose execve failed reports the error and ends. The other four are the
+	// calls of the image's Go runtime before its execve.
+	for _, systemCallNumber := range append(*allowed, int(callNumbers.execve), int(callNumbers.write), int(callNumbers.exitGroup),
+		int(callNumbers.mmap), int(callNumbers.futex), int(callNumbers.rtSigreturn), int(callNumbers.prlimit64)) {
 		filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jf: 1, K: uint32(systemCallNumber)}, allow)
 	}
 	return append(filter, refuse)

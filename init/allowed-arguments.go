@@ -37,8 +37,8 @@ var (
 	allowedArguments = map[string]allowedCall{
 		"prctl":      {onEach(157, 167), map[string]allowedArgument{"option": {0, false, []string{"PR_"}}}},
 		"fcntl":      {onEach(72, 25), map[string]allowedArgument{"cmd": {1, false, []string{"F_"}}}},
-		"clone":      {onEach(systemCallNumbers["amd64"].clone, systemCallNumbers["arm64"].clone), map[string]allowedArgument{"flags": {0, true, []string{"CLONE_", "SIG"}}}},
-		"setsockopt": {onEach(54, 208), socketOption},
+		"clone":      {onEach(systemCallNumbers["amd64"].clone, systemCallNumbers["arm64"].clone), map[string]allowedArgument{"flags": {0, false, []string{"CLONE_", "SIG"}}}},
+		"setsockopt": {onEach(systemCallNumbers["amd64"].setsockopt, systemCallNumbers["arm64"].setsockopt), socketOption},
 		"getsockopt": {onEach(55, 209), socketOption},
 		"mmap":       {onEach(systemCallNumbers["amd64"].mmap, systemCallNumbers["arm64"].mmap), map[string]allowedArgument{"prot": prot, "flags": {3, true, []string{"MAP_"}}}},
 		"mprotect":   {onEach(systemCallNumbers["amd64"].mprotect, systemCallNumbers["arm64"].mprotect), map[string]allowedArgument{"prot": prot}},
@@ -133,7 +133,7 @@ func (rules argumentRules) refusal() error {
 
 // filterRules returns the instructions that refuse each allowed call outside its rules, for the filter to run
 // ahead of its list. A call that passes goes on with its number loaded. The rules have already passed refusal.
-// A jump past a rule is unconditional, with a 32-bit offset. Every other jump spans one instruction.
+// A jump past a rule is unconditional, with a 32-bit offset. Every other jump spans four instructions at most.
 func (rules argumentRules) filterRules(architecture uint32) []syscall.SockFilter {
 	// The code 0x05 jumps over K instructions, and the code 0x45 jumps where the word holds a bit of K.
 	jump := func(length int) syscall.SockFilter { return syscall.SockFilter{Code: 0x05, K: uint32(length)} }
@@ -170,6 +170,11 @@ func (rules argumentRules) filterRules(architecture uint32) []syscall.SockFilter
 				matched = append(check, matched...)
 			}
 			rest = append(matched, rest...)
+		}
+		// The launch image's mappings pass ahead of the rules: a prot of 0 or 3 with the flags 34 or 50.
+		if call == "mmap" {
+			rest = append([]syscall.SockFilter{{Code: loadWord, K: 32}, {Code: jumpEqual, Jt: 1, K: 3}, {Code: jumpEqual, Jf: 4, K: 0},
+				{Code: loadWord, K: 40}, {Code: jumpEqual, Jt: 1, K: 34}, {Code: jumpEqual, Jf: 1, K: 50}, jump(len(rest))}, rest...)
 		}
 		rest = append(rest, syscall.SockFilter{Code: loadWord, K: 0})
 		filter = append(filter, syscall.SockFilter{Code: jumpEqual, Jt: 1, K: allowed.numbers[architecture]}, jump(len(rest)))

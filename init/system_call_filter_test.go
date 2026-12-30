@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"maps"
 	"os"
+	"os/exec"
 	"regexp"
 	"runtime"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // filterResult runs the seccomp program on a call as the kernel does, for the six instructions that
@@ -81,6 +84,11 @@ func TestSystemCallFilter(t *testing.T) {
 			{"a listed unshare with CLONE_FS", list, callNumbers.unshare, []uint64{0x200}, allowed},
 			{"a listed unshare with CLONE_NEWIPC", list, callNumbers.unshare, []uint64{0x08000000}, notPermitted},
 			{"a listed unshare with CLONE_NEWTIME", list, callNumbers.unshare, []uint64{0x80}, notPermitted},
+			{"a listed unshare with CLONE_FS, CLONE_FILES, and CLONE_SYSVSEM", list, callNumbers.unshare, []uint64{0x200 | 0x400 | 0x40000}, allowed},
+			{"a listed unshare with UNSHARE_EMPTY_MNTNS", list, callNumbers.unshare, []uint64{0x00100000}, notPermitted},
+			{"a listed unshare with UNSHARE_EMPTY_MNTNS and CLONE_FS", list, callNumbers.unshare, []uint64{0x00100000 | 0x200}, notPermitted},
+			{"a listed unshare with a bit that no kernel names yet", list, callNumbers.unshare, []uint64{0x1}, notPermitted},
+			{"a listed clone with CLONE_PARENT_SETTID, the bit of UNSHARE_EMPTY_MNTNS", list, callNumbers.clone, []uint64{0x00100000 | 17}, allowed},
 			{"a listed setns", list, callNumbers.setns, []uint64{3, 0}, notPermitted},
 			{"a listed clone3", list, callNumbers.clone3, nil, notImplemented},
 			{"an unlisted clone3", []int{0}, callNumbers.clone3, nil, notImplemented},
@@ -96,6 +104,32 @@ func TestSystemCallFilter(t *testing.T) {
 		}
 		if result := filterResult(t, systemCallFilter(&list, nil, nil, systemCallNumbers[name], 0, true, false, false), callNumbers.other, callNumbers.listed); result != 0x80000000 {
 			t.Errorf("%s: a listed call of the other architecture gave %#x", name, result)
+		}
+	}
+}
+
+// The numbers of personality are those of the kernel's tables, and 0x0400000 is READ_IMPLIES_EXEC.
+func TestSystemCallFilterOfAListHoldsPersonalityToTheValuesOfTheDefaultFilter(t *testing.T) {
+	const allowed, notPermitted = 0x7fff0000, 0x00050001
+	for name, numbers := range map[string]struct{ architecture, personality, getpid uint32 }{"arm64": {0xc00000b7, 92, 172}, "amd64": {0xc000003e, 135, 39}} {
+		for _, call := range []struct {
+			description string
+			list        []int
+			argument    uint64
+			expected    uint32
+		}{
+			{"a listed personality of 0", []int{int(numbers.personality)}, 0, allowed},
+			{"a listed personality as a query", []int{int(numbers.personality)}, 0xffffffff, allowed},
+			{"a listed personality with ADDR_NO_RANDOMIZE and UNAME26", []int{int(numbers.personality)}, 0x20000 | 0x40000, notPermitted},
+			{"a listed personality with READ_IMPLIES_EXEC", []int{int(numbers.personality)}, 0x0400000, notPermitted},
+			{"a listed personality without address randomization", []int{int(numbers.personality)}, 0x40000, notPermitted},
+			{"an unlisted personality of 0", []int{int(numbers.getpid)}, 0, notPermitted},
+		} {
+			for _, byDefault := range []bool{true, false} {
+				if result := filterResult(t, systemCallFilter(&call.list, nil, nil, systemCallNumbers[name], 0, byDefault, false, false), numbers.architecture, numbers.personality, call.argument); result != call.expected {
+					t.Errorf("%s: %s gave %#x in place of %#x", name, call.description, result, call.expected)
+				}
+			}
 		}
 	}
 }
@@ -255,6 +289,150 @@ func TestDefaultSystemCallFilter(t *testing.T) {
 		filter := systemCallFilter(nil, nil, nil, callNumbers, listedCapabilities(&call.capabilities), true, false, false)
 		if result := filterResult(t, filter, callNumbers.architecture, call.number, call.arguments...); result != call.expected {
 			t.Errorf("%s gave %#x in place of %#x", call.description, result, call.expected)
+		}
+	}
+}
+
+// The generator derives the calls and the mmap values of the init's own programs, the launch image among them, into
+// init-system-calls. A list and a rule of mmap that hold none of them pass those of the runtime's four calls.
+func TestFilterOfAListPassesTheCallsOfTheLaunchImagesRuntime(t *testing.T) {
+	const allowed, notPermitted = 0x7fff0000, 0x00050001
+	for architecture, callNumbers := range systemCallNumbers {
+		derived, err := os.ReadFile("../generator/init-system-calls/" + architecture + ".list")
+		if err != nil {
+			t.Fatal(err)
+		}
+		numbers := generatorNumbers(t, architecture)
+		mmap := uint32(numbers["mmap"])
+		list := []int{numbers["getpid"]}
+		filter := systemCallFilter(&list, nil, parsedArguments(t, `{"mmap": [{"prot": ["PROT_READ"], "flags": ["MAP_SHARED"]}]}`), callNumbers, 0, true, false, false)
+		for _, call := range []string{"mmap", "futex", "rt_sigreturn", "prlimit64"} {
+			if !strings.Contains(string(derived), "\nsyscall SYS_"+strings.ToUpper(call)+"\n") {
+				t.Errorf("%s: the init's derived list lacks %s", architecture, call)
+			}
+			if call != "mmap" && filterResult(t, filter, callNumbers.architecture, uint32(numbers[call])) != allowed {
+				t.Errorf("%s: the filter refuses %s", architecture, call)
+			}
+		}
+		values := map[string][]uint64{}
+		for _, match := range regexp.MustCompile(`(?m)^argument mmap (prot|flags)=(\d+)$`).FindAllStringSubmatch(string(derived), -1) {
+			value, _ := strconv.ParseUint(match[2], 10, 32)
+			values[match[1]] = append(values[match[1]], value)
+		}
+		if len(values["prot"]) == 0 || len(values["flags"]) == 0 {
+			t.Fatalf("%s: the init's derived list holds the mmap values %v", architecture, values)
+		}
+		for _, prot := range values["prot"] {
+			for _, flags := range values["flags"] {
+				if filterResult(t, filter, callNumbers.architecture, mmap, 0, 4096, prot, flags) != allowed {
+					t.Errorf("%s: the filter refuses the runtime's mmap with prot %d and flags %d", architecture, prot, flags)
+				}
+			}
+		}
+		// The rule passes a shared read-only mapping. A private file mapping (flags 2), a shared anonymous one
+		// (0x21), and anonymous memory to read alone or to execute are outside the rule and the runtime's values.
+		for _, call := range []struct{ prot, flags uint64 }{{3, 2}, {3, 0x21}, {1, 0x22}, {7, 0x22}, {5, 0x32}} {
+			if filterResult(t, filter, callNumbers.architecture, mmap, 0, 4096, call.prot, call.flags) != notPermitted {
+				t.Errorf("%s: the filter passes mmap with prot %d and flags %#x", architecture, call.prot, call.flags)
+			}
+		}
+		if filterResult(t, filter, callNumbers.architecture, mmap, 0, 4096, 1, 1) != allowed {
+			t.Errorf("%s: the filter refuses the mmap of the rule", architecture)
+		}
+	}
+}
+
+// SIGURG is the signal with which the Go runtime preempts a goroutine. A launch image that takes one between its
+// filter and its execve returns from the handler and wakes a thread under the list, which here holds exit_group alone.
+func TestLaunchUnderAListOfOneCallEndsWhileSignalsArrive(t *testing.T) {
+	settings := `{"allowed_system_calls": [` + strconv.Itoa(int(systemCallNumbers[runtime.GOARCH].exitGroup)) + `]}`
+	absent := t.TempDir() + "/absent"
+	for range 300 {
+		var output bytes.Buffer
+		launched := exec.Command(os.Args[0], "launch", settings, absent)
+		launched.Stdout, launched.Stderr = &output, &output
+		if err := launched.Start(); err != nil {
+			t.Fatal(err)
+		}
+		ended := make(chan error, 1)
+		go func() { ended <- launched.Wait() }()
+		var err error
+		for deadline, running := time.Now().Add(10*time.Second), true; running; {
+			select {
+			case err = <-ended:
+				running = false
+			default:
+				if time.Now().After(deadline) {
+					launched.Process.Kill()
+					t.Fatalf("the launch image ran for 10 seconds and printed %q", output.String())
+				}
+				launched.Process.Signal(syscall.SIGURG)
+				time.Sleep(50 * time.Microsecond)
+			}
+		}
+		if exit, isExit := err.(*exec.ExitError); !isExit || exit.ExitCode() != 1 || output.String() != "launch: no such file or directory\n" {
+			t.Fatalf("the launch image ended with %v and printed %q", err, output.String())
+		}
+	}
+}
+
+// The Go runtime of the launch image raises its own limit on open files and lowers it again ahead of its execve.
+func TestLaunchUnderAListWithoutPrlimit64RestoresTheLimitOnOpenFiles(t *testing.T) {
+	var list []string
+	for number := range 600 {
+		if uint32(number) != systemCallNumbers[runtime.GOARCH].prlimit64 {
+			list = append(list, strconv.Itoa(number))
+		}
+	}
+	output, err := exec.Command(os.Args[0], "test-command", "under-1000-open-files", os.Args[0], "launch",
+		`{"allowed_system_calls": [`+strings.Join(list, ",")+`]}`, "/bin/cat", "/proc/self/limits").CombinedOutput()
+	_, rest, _ := strings.Cut(string(output), "Max open files")
+	if limits := strings.Fields(rest); err != nil || len(limits) == 0 || limits[0] != "1000" {
+		t.Errorf("the command printed %q %v", output, err)
+	}
+}
+
+// A conditional jump spans 255 instructions at most. With 60 more netlink names, the rule of socket holds more.
+func TestSystemCallFilterJumpsPastARuleOfAnyLength(t *testing.T) {
+	const allowed, notPermitted = 0x7fff0000, 0x00050001
+	kinds := socketKinds
+	t.Cleanup(func() { socketKinds = kinds })
+	socketKinds = slices.Clone(socketKinds)
+	for protocol := range 60 {
+		socketKinds = append(socketKinds, socketKind{name: "netlink:test" + strconv.Itoa(protocol), family: syscall.AF_NETLINK, protocol: uint32(100 + protocol)})
+	}
+	// The name netlink alone passes every protocol of the family.
+	var sockets []string
+	for _, kind := range socketKinds {
+		if kind.name != "netlink" {
+			sockets = append(sockets, kind.name)
+		}
+	}
+	for architecture, callNumbers := range systemCallNumbers {
+		numbers := generatorNumbers(t, architecture)
+		list := []int{numbers["getpid"], int(callNumbers.socket), int(callNumbers.socketpair)}
+		filter := systemCallFilter(&list, &sockets, nil, callNumbers, 0, true, false, false)
+		if len(filter) < 2*256 {
+			t.Fatalf("%s: the filter holds %d instructions, too few for two rules past 255", architecture, len(filter))
+		}
+		for _, call := range []struct {
+			description string
+			number      int
+			arguments   []uint64
+			expected    uint32
+		}{
+			{"a listed call", numbers["getpid"], nil, allowed},
+			{"a listed call whose arguments read as a refused socket", numbers["getpid"], []uint64{syscall.AF_INET, syscall.SOCK_RAW, 0}, allowed},
+			{"an unlisted call", numbers["getuid"], nil, notPermitted},
+			{"an unlisted call whose arguments read as an allowed socket", numbers["getuid"], []uint64{syscall.AF_UNIX, syscall.SOCK_STREAM, 0}, notPermitted},
+			{"a socket of the last name", int(callNumbers.socket), []uint64{syscall.AF_NETLINK, syscall.SOCK_RAW, 159}, allowed},
+			{"a socket outside the names", int(callNumbers.socket), []uint64{syscall.AF_NETLINK, syscall.SOCK_RAW, 160}, notPermitted},
+			{"a pair of Unix streams", int(callNumbers.socketpair), []uint64{syscall.AF_UNIX, syscall.SOCK_STREAM, 0}, allowed},
+			{"a pair outside the names", int(callNumbers.socketpair), []uint64{syscall.AF_NETLINK, syscall.SOCK_RAW, 160}, notPermitted},
+		} {
+			if result := filterResult(t, filter, callNumbers.architecture, uint32(call.number), call.arguments...); result != call.expected {
+				t.Errorf("%s: %s gave %#x in place of %#x", architecture, call.description, result, call.expected)
+			}
 		}
 	}
 }

@@ -192,6 +192,14 @@ func init() {
 			}
 			must(syscall.Exec(arguments[0], arguments, os.Environ()))
 		},
+		// under-1000-open-files runs its arguments under that soft limit, which Go leaves to a command once set.
+		"under-1000-open-files": func(arguments []string) {
+			var limit syscall.Rlimit
+			must(syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit))
+			limit.Cur = 1000
+			must(syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit))
+			must(syscall.Exec(arguments[0], arguments, os.Environ()))
+		},
 		// make-new-root gives the directory the test binary as a new init and the targets of the moved mounts.
 		"make-new-root": func(arguments []string) {
 			for _, directory := range []string{"/proc", "/sys", "/dev", "/run"} {
