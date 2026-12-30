@@ -1184,6 +1184,8 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		if endsInitWhenExited && loaded.DropPrivileges != nil {
 			childrenThatEndInitWhenExited[pid] = name
 		}
+		// stop and the privilege drop wait for the copiers under the lock, where a count that rose meanwhile would race.
+		logCopiers.Add(1)
 	}
 	waitStatusChannelsLock.Unlock()
 	writer.Close()
@@ -1193,7 +1195,6 @@ func start(name string, command, environment []string, files []*os.File, cgroup 
 		report.Close()
 		return 0, nil, nil, err
 	}
-	logCopiers.Add(1)
 	go func() {
 		// A step is the one child without a cgroup.
 		// A run without PID 1 logs a build's output, every line of which is wanted.
@@ -2430,13 +2431,58 @@ func supervise(configuredService service, started chan<- error) {
 	}
 }
 
-// The read-only remount in stop closes the root filesystem's journal before the machine restarts.
+// stop ends every process, mounts each filesystem read-only, and has the kernel restart the machine or power it off.
 func stop(rebootCommand int) {
+	// start makes each child under this lock, which stays held from here on.
+	waitStatusChannelsLock.Lock()
+	// PID 1 inherits each process whose parent ended, so ECHILD means that every process has ended.
+	childrenEnd := func() bool {
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			for {
+				pid, err := syscall.Wait4(-1, nil, syscall.WNOHANG, nil)
+				if err == syscall.ECHILD {
+					return true
+				}
+				if pid <= 0 {
+					break
+				}
+			}
+		}
+		return false
+	}
 	syscall.Kill(-1, syscall.SIGTERM)
-	time.Sleep(5 * time.Second)
-	syscall.Kill(-1, syscall.SIGKILL)
+	if !childrenEnd() {
+		syscall.Kill(-1, syscall.SIGKILL)
+		childrenEnd()
+	}
 	syscall.Sync()
-	syscall.Mount("", "/", "", syscall.MS_REMOUNT|syscall.MS_RDONLY, "")
+	// Without a /proc, as before the first step, the root is the one mount that the init knows.
+	targets := []string{"/"}
+	mounts, _ := os.ReadFile("/proc/self/mountinfo")
+	for _, line := range strings.Split(string(mounts), "\n") {
+		if fields := strings.Fields(line); len(fields) > 4 {
+			// The kernel writes a space, a tab, a line end, and a backslash of the path as an octal number.
+			targets = append(targets, strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`).Replace(fields[4]))
+		}
+	}
+	for _, target := range targets {
+		// Inside a user namespace, the kernel keeps the filesystems of the machine around it as they are.
+		if err := syscall.Mount("", target, "", syscall.MS_REMOUNT|syscall.MS_RDONLY, ""); err != nil && !inUserNamespace() {
+			logLine("failed", fmt.Sprintf("mounting %s read-only: %v", target, err))
+		}
+	}
+	// The request 0x5409 is TCSBRK, which with 1 returns once the console has sent every logged line. An output that
+	// a service left in a socket of the init stays open, and a console that an XOFF stopped sends nothing.
+	logged := make(chan struct{})
+	go func() {
+		logCopiers.Wait()
+		syscall.Syscall(syscall.SYS_IOCTL, logOutput.Fd(), 0x5409, 1)
+		close(logged)
+	}()
+	select {
+	case <-logged:
+	case <-time.After(time.Second):
+	}
 	syscall.Reboot(rebootCommand)
 	os.Exit(1)
 }
@@ -2524,6 +2570,8 @@ func main() {
 	if console, err := os.OpenFile("/dev/console", os.O_WRONLY, 0); err == nil {
 		logOutput = console
 	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)
 	go waitForEveryChild()
 	err := load("/etc/confined.json")
 	// Go's runtime adds GOTRACEBACK=none to the environment of an image that a secure exec started, as an
@@ -2592,8 +2640,6 @@ func main() {
 		logLine("failed", err.Error())
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
 	}
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)
 	allStarted := make(chan struct{})
 	go func() {
 		for _, configuredService := range loaded.Services {
@@ -2618,6 +2664,7 @@ func main() {
 	select {
 	case received := <-signals:
 		if received == syscall.SIGUSR1 {
+			logLine("signal", "SIGUSR1 powers the machine off")
 			stop(syscall.LINUX_REBOOT_CMD_POWER_OFF)
 		}
 		stop(syscall.LINUX_REBOOT_CMD_RESTART)
@@ -2656,5 +2703,7 @@ func main() {
 		err = syscall.Exec(command[0], command, os.Environ())
 	}
 	logLine("failed", err.Error())
+	// stop takes the lock itself.
+	waitStatusChannelsLock.Unlock()
 	stop(syscall.LINUX_REBOOT_CMD_RESTART)
 }

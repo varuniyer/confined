@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -291,6 +292,31 @@ func init() {
 		"touch-and-sleep": func(arguments []string) {
 			touch(arguments[0])
 			time.Sleep(seconds(arguments[1]))
+		},
+		"print-at-sigterm": func(arguments []string) {
+			terminated := make(chan os.Signal, 1)
+			signal.Notify(terminated, syscall.SIGTERM)
+			touch(arguments[0])
+			<-terminated
+			for line := 1; line <= 2000; line++ {
+				fmt.Println(line)
+			}
+		},
+		"leave-output-in-the-passed-socket": func(arguments []string) {
+			// The connection stays unaccepted in the listening socket, which the init holds too, with the descriptor in it.
+			address, err := syscall.Getsockname(3)
+			must(err)
+			connection, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+			must(err)
+			must(syscall.Connect(connection, address))
+			must(syscall.Sendmsg(connection, []byte{0}, syscall.UnixRights(1), nil, 0))
+			touch(arguments[0])
+			time.Sleep(time.Minute)
+		},
+		"ignore-sigterm-and-sleep": func(arguments []string) {
+			signal.Ignore(syscall.SIGTERM)
+			touch(arguments[0])
+			time.Sleep(time.Minute)
 		},
 		"after-file": func(arguments []string) {
 			await(func() bool {
