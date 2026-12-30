@@ -278,8 +278,9 @@ func parsePortListen(entry string) (portListen, bool) {
 	return listened, (protocol == "tcp" || protocol == "udp") && err == nil && port != 0
 }
 
-// The packet filter drops inbound packets to every port that no service listens on or lists as bound, TCP segments
-// to a port of tcp_sources from outside its sources, and packets to a restricted address from other services.
+// The packet filter drops inbound packets to every port other than those that services listen on or bind and those
+// that udp_ports lists, TCP segments to a port of tcp_sources from outside its sources, and packets to a restricted
+// address from other services.
 type packetFilter struct {
 	TCPLimits           []tcpLimit          `json:"tcp_limits"`
 	SYNsPerSecond       *int                `json:"syns_per_second"`
@@ -287,6 +288,7 @@ type packetFilter struct {
 	BlockSeconds        *int                `json:"block_seconds"`
 	RestrictedAddresses []restrictedAddress `json:"restricted_addresses"`
 	TCPSources          []tcpSourceList     `json:"tcp_sources"`
+	UDPPorts            []int               `json:"udp_ports"`
 }
 
 type tcpLimit struct {
@@ -305,7 +307,7 @@ type restrictedAddress struct {
 }
 
 // inboundPorts returns the TCP and UDP ports on which the services take traffic of the machine's network:
-// those of listen, of limited_listen, and of the bind lists of each service in that network.
+// those of listen, of limited_listen, and of the bind lists of each service in that network, and those of udp_ports.
 func (settings configuration) inboundPorts() (tcp, udp []int) {
 	for _, configuredService := range settings.Services {
 		for _, entry := range configuredService.Listen {
@@ -335,6 +337,10 @@ func (settings configuration) inboundPorts() (tcp, udp []int) {
 				}
 			}
 		}
+	}
+	// A port of udp_ports belongs to a socket that the kernel holds, as that of a WireGuard interface.
+	if settings.PacketFilter != nil {
+		udp = append(udp, settings.PacketFilter.UDPPorts...)
 	}
 	slices.Sort(tcp)
 	slices.Sort(udp)
@@ -368,6 +374,11 @@ func (settings configuration) packetFilterRefusal() error {
 			return fmt.Errorf("packet_filter: each tcp_sources entry names a different port that a service listens on or lists as bound, and one or more IPv4 prefixes, unlike port %d", list.Port)
 		}
 		listed[list.Port] = true
+	}
+	for index, port := range filter.UDPPorts {
+		if port < 1 || port > 65535 || slices.Contains(filter.UDPPorts[:index], port) {
+			return fmt.Errorf("packet_filter: each udp_ports entry is a different port from 1 to 65535, unlike %d", port)
+		}
 	}
 	for _, restriction := range filter.RestrictedAddresses {
 		if !restriction.Address.Is4() {

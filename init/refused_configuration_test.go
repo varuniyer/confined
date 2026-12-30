@@ -161,6 +161,11 @@ func TestRefusal(t *testing.T) {
 		`{"network_namespaces": [{"name": "tunnel"}], "services": [{"name": "a", "command": ["/bin/true"], "network_namespace": "tunnel", "private_network_namespace": {}}]}`:                                                                                      `a: network_namespace holds a name of network_namespaces`,
 		`{"network_namespaces": [{"name": "tunnel"}], "services": [{"name": "a", "command": ["/bin/true"], "network_namespace": "tunnel", "outside_domains": true}]}`:                                                                                              `a: outside_domains is for a service of user 0`,
 		`{"network_namespaces": [{"name": "tunnel"}], "services": [{"name": "a", "command": ["/bin/true"], "network_namespace": "tunnel", "listen": ["tcp:80"]}], "packet_filter": {"restricted_addresses": [{"address": "169.254.169.254", "services": ["a"]}]}}`: `which is no service in the machine's network`,
+
+		`{"packet_filter": {"udp_ports": [443, 51820]}}`: "",
+		`{"packet_filter": {"udp_ports": [0]}}`:          "packet_filter: each udp_ports entry is a different port from 1 to 65535, unlike 0",
+		`{"packet_filter": {"udp_ports": [65536]}}`:      "unlike 65536",
+		`{"packet_filter": {"udp_ports": [443, 443]}}`:   "unlike 443",
 	} {
 		var decoded configuration
 		if err := json.Unmarshal([]byte(text), &decoded); err != nil {

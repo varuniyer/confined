@@ -16,7 +16,7 @@ The programs attach to the interfaces that exist when the init attaches them, af
 
 ## Inbound packets
 
-The ports that take inbound traffic come from the services (see [A service's settings](service-settings.md)): each `tcp` and `udp` entry of `listen` without a network namespace, the port of each `limited_listen` address, and each port other than 0 of `bind_tcp_ports` and `bind_udp_ports` of a service without a `private_network_namespace` and a `network_namespace`. A service that binds a port itself therefore lists it, and the filter drops packets to a port that no service lists.
+The ports that take inbound traffic come from the services (see [A service's settings](service-settings.md)): each `tcp` and `udp` entry of `listen` without a network namespace, the port of each `limited_listen` address, and each port other than 0 of `bind_tcp_ports` and `bind_udp_ports` of a service without a `private_network_namespace` and a `network_namespace`. A service that binds a port itself therefore lists it. `udp_ports` of the table lists further UDP ports, each a different port from 1 to 65535, for sockets that the kernel alone holds, such as the port of a WireGuard interface of [`network_namespaces`](service-settings.md#the-network-namespaces-of-the-configuration). The filter drops packets to every other port.
 
 The filter is stateless, so it judges each packet alone.
 
