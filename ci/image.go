@@ -12,13 +12,13 @@ import (
 )
 
 // installPrograms builds confined's commands and ci from source into the tree and writes the machine's
-// configuration. GOPROXY=off keeps every module outside the source and the standard library out of them.
+// configuration. GOPROXY=off admits the standard library, the source's modules, and signed-go-build's checkout alone.
 func installPrograms(goRoot, source, tree string) error {
 	programs := filepath.Join(tree, "usr/lib/confined")
 	if err := os.RemoveAll(programs); err != nil {
 		return err
 	}
-	for _, program := range [][3]string{{"init", programs + "/", "./..."}, {".", programs + "/ci", "./ci"}} {
+	for _, program := range [][3]string{{"init", programs + "/", "./..."}, {"ci", programs + "/ci", "."}} {
 		if err := run(filepath.Join(source, program[0]), []string{"CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOPROXY=off", "GOFLAGS=-mod=readonly"},
 			goRoot+"/bin/go", "build", "-trimpath", "-buildvcs=false", "-o", program[1], program[2]); err != nil {
 			return err

@@ -134,7 +134,14 @@ func check(source, goRoot string) error {
 	if err := os.WriteFile("/proc/sys/user/max_user_namespaces", []byte("15000"), 0); err != nil {
 		return err
 	}
-	return run(source, []string{"PATH=" + goRoot + "/bin:" + systemPath, "GOTOOLCHAIN=local"}, goRoot+"/bin/go", "run", "./check")
+	environment := []string{"PATH=" + goRoot + "/bin:" + systemPath, "GOTOOLCHAIN=local"}
+	// The check command leaves out ci, a module of its own that needs signed-go-build beside the repository.
+	for _, arguments := range [][]string{{"vet", "./..."}, {"test", "./..."}} {
+		if err := run(source+"/ci", environment, goRoot+"/bin/go", arguments...); err != nil {
+			return err
+		}
+	}
+	return run(source, environment, goRoot+"/bin/go", "run", "./check")
 }
 
 // run prints what the command prints, in the directory, with the environment added to the process's.
@@ -213,6 +220,17 @@ func perform(current runTags) error {
 	goRoot, err := newestGo()
 	if err != nil {
 		return err
+	}
+	// Go compiles ci and the check command only with these repositories beside the source, where the replace
+	// directives of their modules name them.
+	for _, repository := range map[string][]string{"check": {"signed-go-build", "Go-CI-checks"}, "build": {"signed-go-build"}}[current.phase] {
+		directory := work + "/" + repository
+		if err := os.Mkdir(directory, 0o755); err != nil {
+			return err
+		}
+		if err := current.caller.checkout(repository, "main", directory); err != nil {
+			return err
+		}
 	}
 	switch current.phase {
 	case "check":

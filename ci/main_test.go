@@ -7,50 +7,61 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
-	"time"
+
+	"signed-go-build/digest"
 )
 
-func TestPerformRefusesACommitTagThatIsNoCommit(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		switch {
-		case strings.HasSuffix(request.URL.Path, "/token"), strings.HasSuffix(request.URL.Path, "/runs/r/check/booted"):
-		case strings.HasSuffix(request.URL.Path, "/tags/instance/Commit"):
-			writer.Write([]byte("--orphan"))
-		case strings.HasSuffix(request.URL.Path, "/iam/security-credentials/"):
-			writer.Write([]byte("role"))
-		case strings.HasSuffix(request.URL.Path, "/role"):
-			writer.Write([]byte(`{"AccessKeyId": "a", "SecretAccessKey": "s", "Token": "t"}`))
-		default:
-			writer.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-	savedMetadata, savedEndpoint := metadataService, endpoint
-	defer func() { metadataService, endpoint = savedMetadata, savedEndpoint }()
-	metadataService, endpoint = server.URL, func(string, string) string { return server.URL }
-	err := perform(runTags{phase: "check", runID: "r", bucket: "b"})
-	if err == nil || err.Error() != `the Commit tag holds "--orphan"` {
-		t.Errorf("perform returned %v", err)
-	}
+// answerWith has the handler answer the requests to AWS and to the instance metadata service during a test.
+func answerWith(t *testing.T, handler http.HandlerFunc) {
+	saved := httpClient
+	t.Cleanup(func() { httpClient = saved })
+	httpClient = &http.Client{Transport: handlerTransport(handler)}
 }
 
-// The request, keys, and signature are the GET Object example of
-// https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html
-func TestSignMatchesAWSsExample(t *testing.T) {
-	request, err := http.NewRequest(http.MethodGet, "https://examplebucket.s3.amazonaws.com/test.txt", nil)
-	if err != nil {
-		t.Fatal(err)
+type handlerTransport http.HandlerFunc
+
+func (handler handlerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	recorder := httptest.NewRecorder()
+	handler(recorder, request)
+	return recorder.Result(), nil
+}
+
+// answerMetadata answers a request to the instance metadata service for a session token, the role's keys, or a
+// path of values, and reports whether the request was one.
+func answerMetadata(writer http.ResponseWriter, request *http.Request, values map[string]string) bool {
+	if request.URL.Host != "169.254.169.254" {
+		return false
 	}
-	request.Header.Set("Range", "bytes=0-9")
-	keys := credentials{AccessKeyId: "AKIAIOSFODNN7EXAMPLE", SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}
-	sign(request, keys, "s3", "us-east-1", hashed(nil), time.Date(2013, 5, 24, 0, 0, 0, 0, time.UTC))
-	if header := request.Header.Get("Authorization"); !strings.HasSuffix(header, "Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41") {
-		t.Errorf("sign set %q", header)
+	value, ok := map[string]string{
+		"/latest/api/token": "token", "/latest/meta-data/iam/security-credentials/": "role",
+		"/latest/meta-data/iam/security-credentials/role": `{"AccessKeyId": "a", "SecretAccessKey": "s", "Token": "t"}`,
+	}[request.URL.Path]
+	if !ok {
+		value, ok = values[strings.TrimPrefix(request.URL.Path, "/latest/meta-data/")]
+	}
+	if !ok {
+		writer.WriteHeader(http.StatusNotFound)
+	}
+	writer.Write([]byte(value))
+	return true
+}
+
+func TestPerformRefusesACommitTagThatIsNoCommit(t *testing.T) {
+	answerWith(t, func(writer http.ResponseWriter, request *http.Request) {
+		if !answerMetadata(writer, request, map[string]string{"tags/instance/Commit": "--orphan"}) &&
+			(request.Method != http.MethodPut || request.URL.String() != "https://b.s3.us-east-2.amazonaws.com/runs/r/check/booted") {
+			writer.WriteHeader(http.StatusNotFound)
+		}
+	})
+	err := perform(runTags{caller: awsCaller{"us-east-2"}, phase: "check", runID: "r", bucket: "b"})
+	if err == nil || err.Error() != `the Commit tag holds "--orphan"` {
+		t.Errorf("perform returned %v", err)
 	}
 }
 
@@ -162,18 +173,19 @@ func TestPullBuilderExtractsOnlyASignedImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest := hashed([]byte("image"))
+	imageSHA256 := digest.Of([]byte("image"))
 	for name, test := range map[string]struct {
-		statementName, image string
-		signed, extracted    bool
+		statementName, sha256, image string
+		signed, fetched, extracted   bool
 	}{
-		"signed":         {statementName: "source-builder", image: "image", signed: true, extracted: true},
-		"unsigned":       {statementName: "source-builder", image: "image"},
-		"other image":    {statementName: "source-builder", image: "other", signed: true},
-		"other's builds": {statementName: "other", image: "image", signed: true},
+		"signed":                     {statementName: "source-builder", sha256: imageSHA256, image: "image", signed: true, fetched: true, extracted: true},
+		"unsigned":                   {statementName: "source-builder", sha256: imageSHA256, image: "image"},
+		"other image":                {statementName: "source-builder", sha256: imageSHA256, image: "other", signed: true, fetched: true},
+		"other's builds":             {statementName: "other", sha256: imageSHA256, image: "image", signed: true},
+		"digest outside the pattern": {statementName: "source-builder", sha256: strings.ToUpper(imageSHA256), image: "image", signed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			statement := []byte(`{"name":"` + test.statementName + `","sha256":"` + digest + `"}`)
+			statement := []byte(`{"name":"` + test.statementName + `","sha256":"` + test.sha256 + `"}`)
 			signedBytes := statement
 			if !test.signed {
 				signedBytes = []byte("other")
@@ -183,26 +195,25 @@ func TestPullBuilderExtractsOnlyASignedImage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			fetched := false
+			answerWith(t, func(writer http.ResponseWriter, request *http.Request) {
+				const bucket = "sealed-go-linux-builder-123456789012.s3.us-east-2.amazonaws.com"
 				switch {
-				case strings.HasSuffix(request.Header.Get("x-amz-target"), ".GetPublicKey"):
+				case answerMetadata(writer, request, map[string]string{"identity-credentials/ec2/info": `{"AccountId": "123456789012"}`}):
+				case request.URL.Host == "kms.us-east-2.amazonaws.com" && request.Header.Get("x-amz-target") == "TrentService.GetPublicKey":
+					if sent, _ := io.ReadAll(request.Body); string(sent) != `{"KeyId":"alias/sealed-go-linux-builder"}` {
+						t.Errorf("the request for the key holds %s", sent)
+					}
 					json.NewEncoder(writer).Encode(map[string][]byte{"PublicKey": public})
-				case strings.HasSuffix(request.URL.Path, "/identity-credentials/ec2/info"):
-					writer.Write([]byte(`{"AccountId": "123456789012"}`))
-				case strings.HasSuffix(request.URL.Path, "/iam/security-credentials/"):
-					writer.Write([]byte("role"))
-				case strings.HasSuffix(request.URL.Path, "/role"):
-					writer.Write([]byte(`{"AccessKeyId": "a", "SecretAccessKey": "s", "Token": "t"}`))
-				case request.URL.Path == "/sealed-go-linux-builder-123456789012/source-builder/latest":
+				case request.URL.Host == bucket && request.URL.Path == "/source-builder/latest":
 					json.NewEncoder(writer).Encode(map[string][]byte{"statement": statement, "signature": signature})
-				case request.URL.Path == "/sealed-go-linux-builder-123456789012/source-builder/"+digest:
+				case request.URL.Host == bucket:
+					fetched = true
 					writer.Write([]byte(test.image))
+				default:
+					writer.WriteHeader(http.StatusNotFound)
 				}
-			}))
-			defer server.Close()
-			savedMetadata, savedEndpoint := metadataService, endpoint
-			defer func() { metadataService, endpoint = savedMetadata, savedEndpoint }()
-			metadataService, endpoint = server.URL, func(string, string) string { return server.URL }
+			})
 
 			tree, work, programs := t.TempDir(), t.TempDir(), t.TempDir()
 			log := programs + "/log"
@@ -210,10 +221,13 @@ func TestPullBuilderExtractsOnlyASignedImage(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", programs)
-			pulled := awsCaller{}.pullBuilder(tree, work)
+			pulled := awsCaller{"us-east-2"}.pullBuilder(tree, work)
 			printed, _ := os.ReadFile(log)
-			if (pulled == nil) != test.extracted || strings.HasPrefix(string(printed), "--extract="+tree+" ") != test.extracted {
-				t.Errorf("returned %v after %q", pulled, printed)
+			if (pulled == nil) != test.extracted || strings.HasPrefix(string(printed), "--extract="+tree+" ") != test.extracted || fetched != test.fetched {
+				t.Errorf("returned %v after %q, with the image fetched: %v", pulled, printed, fetched)
+			}
+			if left, err := os.ReadDir(work); err != nil || len(left) != 0 {
+				t.Errorf("the work directory holds %v %v", left, err)
 			}
 		})
 	}

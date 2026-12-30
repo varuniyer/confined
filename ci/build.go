@@ -109,7 +109,11 @@ func bootTest(current runTags, image string) error {
 		return err
 	}
 	failed := waitFor(10*time.Minute, func() error {
-		found, err := current.caller.exists(current.bucket, "runs/"+current.runID+"/boot/passed")
+		client, err := current.caller.client()
+		if err != nil {
+			return err
+		}
+		found, err := client.HoldsObject(current.bucket, "runs/"+current.runID+"/boot/passed")
 		if err == nil && !found {
 			err = fmt.Errorf("the instance %s of %s recorded no pass", launched.Instance, image)
 		}
@@ -122,7 +126,7 @@ func bootTest(current runTags, image string) error {
 // every other CI image.
 func promote(caller awsCaller, image, previous string) error {
 	for name, value := range map[string]string{"/confined-ci/previous-image": previous, "/confined-ci/image": image} {
-		if err := caller.call("ssm", "AmazonSSM.PutParameter", map[string]any{"Name": name, "Value": value, "Type": "String", "Overwrite": true}, nil); err != nil {
+		if err := caller.call("ssm", "AmazonSSM.PutParameter", map[string]any{"Name": name, "Value": value, "Type": "String", "Overwrite": true}, &struct{}{}); err != nil {
 			return err
 		}
 	}

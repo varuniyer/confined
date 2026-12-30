@@ -23,8 +23,8 @@ Resources:
         Rules:
           - {Id: expire-runs, Status: Enabled, ExpirationInDays: 30}
 
-  # The check runs the commit's code and the modules that go get -u fetches, so this role reads the one
-  # repository and writes the check's records alone.
+  # The check runs the commit's code and the modules that go get -u fetches, so this role reads this repository
+  # and the two that the check takes beside it, and writes the check's records alone.
   CheckRole:
     Type: AWS::IAM::Role
     Properties:
@@ -39,7 +39,10 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: [codecommit:GetDifferences, codecommit:GetBlob]
-                Resource: !Sub arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Repository}
+                Resource:
+                  - !Sub arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Repository}
+                  - !Sub arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:Go-CI-checks
+                  - !Sub arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:signed-go-build
               - Effect: Allow
                 Action: s3:PutObject
                 Resource: !Sub ${LogBucket.Arn}/runs/*/check/*
@@ -81,9 +84,12 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
+              # ci imports packages of signed-go-build, so the build compiles that repository's main into the image.
               - Effect: Allow
                 Action: [codecommit:GetDifferences, codecommit:GetBlob]
-                Resource: !Sub arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Repository}
+                Resource:
+                  - !Sub arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Repository}
+                  - !Sub arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:signed-go-build
               - Effect: Allow
                 Action: s3:PutObject
                 Resource: !Sub ${LogBucket.Arn}/runs/*/build/*
