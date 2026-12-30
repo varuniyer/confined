@@ -11,10 +11,7 @@ import (
 
 	"confined/generator/systemcallnames"
 	"golang.org/x/tools/go/callgraph"
-	"golang.org/x/tools/go/callgraph/rta"
-	"golang.org/x/tools/go/callgraph/vta"
 	"golang.org/x/tools/go/ssa"
-	"golang.org/x/tools/go/types/typeutil"
 )
 
 // allowedArguments holds each call whose arguments allowed_arguments limits, as groups of arguments that are read
@@ -38,60 +35,21 @@ type argument struct {
 // runtimeCalls names the runtime's assembly functions that make a limited call with their own arguments.
 var runtimeCalls = map[string]string{"runtime.sysMmap": "mmap", "runtime.madvise": "madvise", "runtime.clone": "clone"}
 
-// A valueResolver follows values back to constants through the program's calls. linkedDeclarations maps a function
-// to its //go:linkname declarations, whose calls pass it values too.
+// A valueResolver follows values back to constants through the calls of the runnable functions. linkedDeclarations
+// maps a function to its //go:linkname declarations, whose calls pass it values too. unfollowed holds the functions
+// that take a call from outside the graph, and withLine "<call> <argument>" for each argument that a line names.
 type valueResolver struct {
 	program            *ssa.Program
 	graph              *callgraph.Graph
-	conversions        interfaceConversions
 	runnable           map[*ssa.Function]bool
+	unfollowed         map[*ssa.Function]bool
 	linkedDeclarations map[*ssa.Function][]*ssa.Function
+	withLine           map[string]bool
 }
 
-// interfaceConversions holds the functions and the types of values that the runnable functions convert to interfaces.
-type interfaceConversions struct {
-	functions map[*ssa.Function]bool
-	types     typeutil.Map
-}
-
-// newValueResolver returns a valueResolver over the functions that the roots reach and
-// every function of the runtime, which assembly and the compiler also call from outside the Go call graph.
-func newValueResolver(program *ssa.Program, functions map[*ssa.Function]bool, roots []*ssa.Function,
-	linked map[*ssa.Function]*ssa.Function) *valueResolver {
-	roots = slices.Clone(roots)
-	for function := range functions {
-		if function.Pkg != nil && function.TypeParams().Len() == 0 && len(function.Blocks) > 0 &&
-			(function.Pkg.Pkg.Path() == "runtime" || strings.HasPrefix(function.Pkg.Pkg.Path(), "internal/runtime/")) {
-			roots = append(roots, function)
-		}
-	}
-	analyzed := rta.Analyze(roots, true)
-	runnable := map[*ssa.Function]bool{}
-	for function := range analyzed.Reachable {
-		runnable[function] = true
-	}
-	// RTA finds what may be reachable, and VTA narrows the calls through interfaces and function values.
-	resolver := &valueResolver{program: program, graph: vta.CallGraph(runnable, analyzed.CallGraph), linkedDeclarations: map[*ssa.Function][]*ssa.Function{},
-		runnable: runnable, conversions: interfaceConversions{functions: map[*ssa.Function]bool{}}}
-	for declaration, target := range linked {
-		resolver.linkedDeclarations[target] = append(resolver.linkedDeclarations[target], declaration)
-	}
-	for function := range runnable {
-		for _, block := range function.Blocks {
-			for _, instruction := range block.Instrs {
-				if conversion, is := instruction.(*ssa.MakeInterface); is {
-					switch value := conversion.X.(type) {
-					case *ssa.Function:
-						resolver.conversions.functions[value] = true
-					case *ssa.MakeClosure:
-						resolver.conversions.functions[value.Fn.(*ssa.Function)] = true
-					}
-					resolver.conversions.types.Set(conversion.X.Type(), true)
-				}
-			}
-		}
-	}
-	return resolver
+func (r *valueResolver) addUnrestricted(lines map[string]bool, call, name, place, description string) {
+	lines[fmt.Sprintf("unrestricted %s %s in %s: %s", call, name, place, description)] = true
+	r.withLine[call+" "+name] = true
 }
 
 // argumentsOfCalls returns the "argument" and "unrestricted" lines of every limited call of the runnable functions.
@@ -132,7 +90,7 @@ func (r *valueResolver) argumentsOfCalls(systemCallNames map[int64]string, store
 		for call, groups := range allowedArguments {
 			for _, group := range groups {
 				for _, item := range group {
-					lines[fmt.Sprintf("unrestricted %s %s in the program: %s", call, item.name, slices.Min(heldAsValue))] = true
+					r.addUnrestricted(lines, call, item.name, "the program", slices.Min(heldAsValue))
 				}
 			}
 		}
@@ -286,23 +244,21 @@ func (r *valueResolver) callers(elements [][]ssa.Value, function *ssa.Function, 
 	var calls []*callgraph.Edge
 	for _, called := range append([]*ssa.Function{function}, r.linkedDeclarations[function]...) {
 		if node := r.graph.Nodes[called]; node != nil {
-			calls = append(calls, node.In...)
+			for _, call := range node.In {
+				// A call from a function outside the runnable ones, or from a branch that the run leaves untaken, passes nothing.
+				if call.Site == nil || r.runnable[call.Caller.Func] && len(call.Site.Block().Instrs) > 0 {
+					calls = append(calls, call)
+				}
+			}
 		}
 	}
-	// A function that lacks callers runs only when reflection calls it, which takes an interface that
-	// holds the function or its receiver. A call from a function outside the runnable ones passes nothing.
-	if receiver := function.Signature.Recv(); len(calls) == 0 && (receiver == nil && r.conversions.functions[function] ||
-		receiver != nil && token.IsExported(function.Name()) && r.conversions.types.At(receiver.Type()) != nil) {
+	if r.unfollowed[function] || len(calls) == 0 {
 		fail()
-		return
 	}
 	for _, call := range calls {
 		if call.Site == nil {
 			fail()
 			return
-		}
-		if !r.runnable[call.Caller.Func] || len(call.Site.Block().Instrs) == 0 {
-			continue
 		}
 		common := call.Site.Common()
 		passed := common.Args
@@ -423,7 +379,7 @@ func (r *valueResolver) addArgumentLines(lines map[string]bool, call string, arg
 			}
 		}
 		for index, description := range unresolved {
-			lines[fmt.Sprintf("unrestricted %s %s in %s: %s", call, group[index].name, caller, description)] = true
+			r.addUnrestricted(lines, call, group[index].name, fmt.Sprint(caller), description)
 		}
 		// A line names the leading arguments that a path knows.
 		for _, numbers := range combinations {
@@ -433,6 +389,7 @@ func (r *valueResolver) addArgumentLines(lines map[string]bool, call string, arg
 					break
 				}
 				line += fmt.Sprintf(" %s=%d", group[index].name, uint32(held.bits))
+				r.withLine[call+" "+group[index].name] = true
 			}
 			if line != "argument "+call {
 				lines[line] = true
