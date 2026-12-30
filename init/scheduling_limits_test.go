@@ -83,7 +83,7 @@ func init() {
 // schedule makes the call on the thread, group, or user. which counts from the process form of the call.
 func schedule(call schedulingCall, which uint32, who int) syscall.Errno {
 	number := uintptr(call.numbers[systemCallNumbers[runtime.GOARCH].architecture])
-	var first, second, third uintptr
+	var errno syscall.Errno
 	// The attributes are SCHED_OTHER with the nice value 5, and the mask holds every processor.
 	var attributes [48]byte
 	binary.NativeEndian.PutUint32(attributes[0:], 48)
@@ -95,22 +95,18 @@ func schedule(call schedulingCall, which uint32, who int) syscall.Errno {
 	}
 	switch call.numbers[systemCallNumbers["arm64"].architecture] {
 	case 140: // setpriority
-		first, second, third = uintptr(which), uintptr(who), 5
+		_, _, errno = syscall.Syscall(number, uintptr(which), uintptr(who), 5)
 	case 30: // ioprio_set, with the best-effort class
-		first, second, third = uintptr(which+1), uintptr(who), 2<<13|4
+		_, _, errno = syscall.Syscall(number, uintptr(which+1), uintptr(who), 2<<13|4)
 	case 122:
-		first, second, third = uintptr(who), unsafe.Sizeof(mask), uintptr(unsafe.Pointer(&mask))
+		_, _, errno = syscall.Syscall(number, uintptr(who), unsafe.Sizeof(mask), uintptr(unsafe.Pointer(&mask)))
 	case 119:
-		first, third = uintptr(who), uintptr(unsafe.Pointer(&priority))
+		_, _, errno = syscall.Syscall(number, uintptr(who), 0, uintptr(unsafe.Pointer(&priority)))
 	case 118:
-		first, second = uintptr(who), uintptr(unsafe.Pointer(&priority))
+		_, _, errno = syscall.Syscall(number, uintptr(who), uintptr(unsafe.Pointer(&priority)), 0)
 	case 274:
-		first, second = uintptr(who), uintptr(unsafe.Pointer(&attributes))
+		_, _, errno = syscall.Syscall(number, uintptr(who), uintptr(unsafe.Pointer(&attributes)), 0)
 	}
-	_, _, errno := syscall.Syscall(number, first, second, third)
-	runtime.KeepAlive(&mask)
-	runtime.KeepAlive(&priority)
-	runtime.KeepAlive(&attributes)
 	return errno
 }
 
