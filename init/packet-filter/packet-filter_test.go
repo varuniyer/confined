@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -64,14 +65,53 @@ func frame(protocol byte, sourcePort, destinationPort uint16, tcpFlags byte, cha
 
 // run returns the verdict of the program on the frame, from the kernel's test run.
 func run(t *testing.T, program int, packet []byte) int {
-	attributes := make([]byte, 40)
-	binary.NativeEndian.PutUint32(attributes, uint32(program))
-	binary.NativeEndian.PutUint32(attributes[8:], uint32(len(packet)))
-	binary.NativeEndian.PutUint64(attributes[16:], uint64(uintptr(unsafe.Pointer(&packet[0]))))
-	if _, err := callBPF(testProgram, attributes); err != nil {
+	attributes := struct {
+		program, verdict, packetSize, outputSize uint32
+		packet, output                           unsafe.Pointer
+		repeat, duration                         uint32
+	}{program: uint32(program), packetSize: uint32(len(packet)), packet: unsafe.Pointer(&packet[0])}
+	if _, err := callBPF(testProgram, unsafe.Pointer(&attributes), unsafe.Sizeof(attributes)); err != nil {
 		t.Fatal(err)
 	}
-	return int(binary.NativeEndian.Uint32(attributes[4:]))
+	return int(attributes.verdict)
+}
+
+// A lookup's key and value lie on the stack of its goroutine, which Go moves when a call needs more of it.
+func TestLookupFillsItsValueAtEveryStackDepth(t *testing.T) {
+	skipWithoutBPF(t)
+	descriptor, err := newMap(arrayMap, 4, 8, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Close(descriptor) })
+	const stored = 0x0102030405060708
+	if err := onEntry(updateEntry, descriptor, make([]byte, 4), binary.NativeEndian.AppendUint64(nil, stored)); err != nil {
+		t.Fatal(err)
+	}
+	for depth := range 4000 {
+		read := make(chan uint64)
+		go func() { read <- lookupBelow(depth, descriptor) }()
+		if value := <-read; value != stored {
+			t.Fatalf("under %d frames the lookup read %#x", depth, value)
+		}
+	}
+}
+
+// lookupBelow returns the one entry of the map, which it reads under the given number of its own frames.
+//
+//go:noinline
+func lookupBelow(frames, descriptor int) uint64 {
+	var padding [48]byte
+	if frames > 0 {
+		value := lookupBelow(frames-1, descriptor)
+		runtime.KeepAlive(&padding)
+		return value
+	}
+	value := make([]byte, 8)
+	if err := onEntry(lookupEntry, descriptor, make([]byte, 4), value); err != nil {
+		panic(err)
+	}
+	return binary.NativeEndian.Uint64(value)
 }
 
 // testMaps returns the programs' maps, which close with the test.

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"syscall"
+	"unsafe"
 )
 
 // denyProgram drops each packet of a cgroup to one of the addresses, apart from TCP and UDP to port 53, under
@@ -107,11 +108,8 @@ func Deny(cgroup string, addresses []netip.Addr) error {
 	}
 	defer syscall.Close(directory)
 	// The members are the target, the program, and BPF_CGROUP_INET_EGRESS (1), and no flag.
-	attributes := make([]byte, 16)
-	binary.NativeEndian.PutUint32(attributes, uint32(directory))
-	binary.NativeEndian.PutUint32(attributes[4:], uint32(loaded))
-	binary.NativeEndian.PutUint32(attributes[8:], 1)
-	if _, err := callBPF(attachProgram, attributes); err != nil {
+	attributes := [4]uint32{uint32(directory), uint32(loaded), 1}
+	if _, err := callBPF(attachProgram, unsafe.Pointer(&attributes), unsafe.Sizeof(attributes)); err != nil {
 		return fmt.Errorf("attaching to %s: %w", cgroup, err)
 	}
 	return nil

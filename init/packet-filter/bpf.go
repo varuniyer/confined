@@ -2,9 +2,7 @@ package packetfilter
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
-	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -30,47 +28,40 @@ const (
 	lruHashMap = 9
 )
 
-// callBPF passes the kernel a union bpf_attr, whose members lie at the offsets that each caller writes. A
-// caller keeps alive each buffer whose address it wrote, because the bytes hide the pointer from Go.
-func callBPF(command int, attributes []byte) (int, error) {
-	result, _, errno := syscall.Syscall(bpfNumber, uintptr(command), uintptr(unsafe.Pointer(&attributes[0])), uintptr(len(attributes)))
+// callBPF passes the kernel the members of a command in union bpf_attr, which the caller's attributes mirror. An
+// address is an unsafe.Pointer member there, 8 bytes like the kernel's __aligned_u64, so Go follows the buffer
+// when a stack moves.
+func callBPF(command int, attributes unsafe.Pointer, size uintptr) (int, error) {
+	result, _, errno := syscall.Syscall(bpfNumber, uintptr(command), uintptr(attributes), size)
 	if errno != 0 {
 		return 0, errno
 	}
 	return int(result), nil
 }
 
-func putAddress(attributes []byte, buffer []byte) {
-	binary.NativeEndian.PutUint64(attributes, uint64(uintptr(unsafe.Pointer(&buffer[0]))))
-}
-
 // The flags are the map_flags member.
 func newMap(mapLayout, keySize, valueSize, entryLimit, flags int) (int, error) {
-	attributes := make([]byte, 20)
-	for index, word := range []int{mapLayout, keySize, valueSize, entryLimit, flags} {
-		binary.NativeEndian.PutUint32(attributes[4*index:], uint32(word))
-	}
-	return callBPF(createMap, attributes)
+	attributes := [5]uint32{uint32(mapLayout), uint32(keySize), uint32(valueSize), uint32(entryLimit), uint32(flags)}
+	return callBPF(createMap, unsafe.Pointer(&attributes), unsafe.Sizeof(attributes))
 }
 
 // onEntry runs a command that reads or writes the value of the key.
 func onEntry(command, descriptor int, key, value []byte) error {
-	attributes := make([]byte, 32)
-	binary.NativeEndian.PutUint32(attributes, uint32(descriptor))
-	putAddress(attributes[8:], key)
-	putAddress(attributes[16:], value)
-	_, err := callBPF(command, attributes)
-	runtime.KeepAlive(key)
-	runtime.KeepAlive(value)
+	attributes := struct {
+		descriptor uint32
+		key, value unsafe.Pointer
+		flags      uint64
+	}{descriptor: uint32(descriptor), key: unsafe.Pointer(&key[0]), value: unsafe.Pointer(&value[0])}
+	_, err := callBPF(command, unsafe.Pointer(&attributes), unsafe.Sizeof(attributes))
 	return err
 }
 
 func remove(descriptor int, key []byte) error {
-	attributes := make([]byte, 16)
-	binary.NativeEndian.PutUint32(attributes, uint32(descriptor))
-	putAddress(attributes[8:], key)
-	_, err := callBPF(deleteEntry, attributes)
-	runtime.KeepAlive(key)
+	attributes := struct {
+		descriptor uint32
+		key        unsafe.Pointer
+	}{uint32(descriptor), unsafe.Pointer(&key[0])}
+	_, err := callBPF(deleteEntry, unsafe.Pointer(&attributes), unsafe.Sizeof(attributes))
 	return err
 }
 
@@ -80,21 +71,20 @@ func remove(descriptor int, key []byte) error {
 func load(programClass int, instructions []byte, expectedAttachType int) (int, error) {
 	license, log := []byte("MIT\x00"), []byte(nil)
 	for {
-		attributes := make([]byte, 72)
-		binary.NativeEndian.PutUint32(attributes, uint32(programClass))
-		binary.NativeEndian.PutUint32(attributes[4:], uint32(len(instructions)/8))
-		putAddress(attributes[8:], instructions)
-		putAddress(attributes[16:], license)
-		binary.NativeEndian.PutUint32(attributes[68:], uint32(expectedAttachType))
+		// The 28 bytes hold kern_version, prog_flags, prog_name, and prog_ifindex, which stay 0.
+		attributes := struct {
+			programClass, instructionCount uint32
+			instructions, license          unsafe.Pointer
+			logLevel, logSize              uint32
+			log                            unsafe.Pointer
+			_                              [28]byte
+			expectedAttachType             uint32
+		}{programClass: uint32(programClass), instructionCount: uint32(len(instructions) / 8), instructions: unsafe.Pointer(&instructions[0]),
+			license: unsafe.Pointer(&license[0]), expectedAttachType: uint32(expectedAttachType)}
 		if log != nil {
-			binary.NativeEndian.PutUint32(attributes[24:], 1)
-			binary.NativeEndian.PutUint32(attributes[28:], uint32(len(log)))
-			putAddress(attributes[32:], log)
+			attributes.logLevel, attributes.logSize, attributes.log = 1, uint32(len(log)), unsafe.Pointer(&log[0])
 		}
-		descriptor, err := callBPF(loadProgram, attributes)
-		runtime.KeepAlive(instructions)
-		runtime.KeepAlive(license)
-		runtime.KeepAlive(log)
+		descriptor, err := callBPF(loadProgram, unsafe.Pointer(&attributes), unsafe.Sizeof(attributes))
 		if err == nil {
 			return descriptor, nil
 		}
@@ -109,9 +99,6 @@ func load(programClass int, instructions []byte, expectedAttachType int) (int, e
 // link attaches a program to an interface's index or to a cgroup's descriptor for as long as the link's
 // descriptor stays open.
 func link(loaded, target, attachPoint int) (int, error) {
-	attributes := make([]byte, 16)
-	binary.NativeEndian.PutUint32(attributes, uint32(loaded))
-	binary.NativeEndian.PutUint32(attributes[4:], uint32(target))
-	binary.NativeEndian.PutUint32(attributes[8:], uint32(attachPoint))
-	return callBPF(createLink, attributes)
+	attributes := [4]uint32{uint32(loaded), uint32(target), uint32(attachPoint)}
+	return callBPF(createLink, unsafe.Pointer(&attributes), unsafe.Sizeof(attributes))
 }
