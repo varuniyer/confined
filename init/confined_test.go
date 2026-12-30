@@ -245,7 +245,7 @@ func performAsPID1(t *testing.T, binary, configuration string, arguments ...stri
 	}
 	initCommand := exec.Command(os.Args[0], append([]string{"test-command", "set-up-machine", binary}, arguments...)...)
 	// The init writes its kernel settings into files of the test, so the testing machine keeps its own.
-	for _, setting := range append([]kernelSetting{{name: "kernel.modules_disabled"}}, kernelSettings...) {
+	for _, setting := range append([]kernelSetting{{name: "kernel.modules_disabled"}, {name: "kernel.modprobe"}}, kernelSettings...) {
 		file := directory + "/sys/" + strings.ReplaceAll(setting.name, ".", "/")
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 			t.Fatal(err)
@@ -1097,14 +1097,15 @@ func TestInitLogsAStepThatRunsWithoutTheMetadataBlockForWantOfCgroup2(t *testing
 }
 
 func TestInitWritesTheKernelSettingsBeforeTheFirstCommandAndLocksModulesAfterTheLast(t *testing.T) {
-	// The step reads the core pattern that the init wrote and leaves a pattern that names a command.
+	// The step reads the core pattern that the init wrote and leaves a pattern and a kernel.modprobe that name commands.
 	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("record-settings-and-replace-core-pattern")+`, "disabled_defaults": ["protected_paths"]}], "services": [
 		{"name": "first", "wait": true, "command": `+testCommandList("record-settings-at-service")+`}]}`)
 	for file, expected := range map[string]string{
 		"at-step": "0", "modules-at-step": "", "modules-at-service": "1", "core-pattern-at-step": "core", "core-pattern-at-service": "core",
 		"sys/fs/protected_symlinks": "1", "sys/fs/protected_hardlinks": "1", "sys/fs/protected_fifos": "2", "sys/fs/protected_regular": "2", "sys/fs/suid_dumpable": "0",
 		"sys/kernel/kptr_restrict": "2", "sys/kernel/dmesg_restrict": "1", "sys/kernel/perf_event_paranoid": "3", "sys/kernel/kexec_load_disabled": "1", "sys/kernel/sysrq": "0",
-		"sys/kernel/unprivileged_bpf_disabled": "2", "sys/kernel/yama/ptrace_scope": "2", "sys/kernel/io_uring_disabled": "2", "sys/kernel/modules_disabled": "1",
+		"sys/kernel/unprivileged_bpf_disabled": "1", "sys/kernel/yama/ptrace_scope": "2", "sys/kernel/io_uring_disabled": "2", "sys/kernel/modules_disabled": "1",
+		"sys/kernel/modprobe":          "\n",
 		"sys/user/max_user_namespaces": "0", "sys/dev/tty/ldisc_autoload": "0", "sys/dev/tty/legacy_tiocsti": "0", "sys/vm/unprivileged_userfaultfd": "0", "sys/vm/mmap_rnd_bits": "33",
 		"sys/net/core/bpf_jit_harden": "2", "sys/net/mptcp/enabled": "0", "sys/net/ipv4/ip_forward": "0", "sys/net/ipv4/tcp_rfc1337": "1",
 		"sys/net/ipv4/conf/all/accept_redirects": "0", "sys/net/ipv4/conf/default/accept_redirects": "0", "sys/net/ipv4/conf/all/send_redirects": "0", "sys/net/ipv4/conf/default/send_redirects": "0",
@@ -1123,10 +1124,26 @@ func TestWriteKernelSettingsFailsOnAnAbsentSettingThatEveryBuildHolds(t *testing
 	}
 }
 
+const withoutTheLockOnModules = `{"steps": [{"run_command": ["/bin/rm", "/proc/sys/kernel/modules_disabled"], "disabled_defaults": ["protected_paths"]}], "services": [{"name": "first", "wait": true, "command": ["/bin/touch", "done"]}]}`
+
 func TestInitPassesOverAnAbsentKernelSettingOfABuildOption(t *testing.T) {
-	directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": ["/bin/rm", "/proc/sys/kernel/modules_disabled"], "disabled_defaults": ["protected_paths"]}], "services": [{"name": "first", "wait": true, "command": ["/bin/touch", "done"]}]}`)
+	directory := performAsPID1(t, os.Args[0], withoutTheLockOnModules, "test-command", "answering", strconv.Itoa(syscall.SYS_INIT_MODULE), "38", os.Args[0])
 	logged, err := os.ReadFile(directory + "/logged")
 	if err != nil || !strings.HasPrefix(string(logged), "confined: kernel settings: passed over kernel.modules_disabled, which is absent, as in a kernel without CONFIG_MODULES\n") {
+		t.Errorf("the init logged %q %v", logged, err)
+	}
+}
+
+func TestInitFailsWithoutTheLockOnModulesOfAKernelThatLoadsModules(t *testing.T) {
+	const failure = "confined: failed: kernel.modules_disabled is absent, and the kernel loads modules\n"
+	whileRunning = func(directory string) {
+		if logged, _ := os.ReadFile(directory + "/logged"); strings.HasSuffix(string(logged), failure) {
+			os.WriteFile(directory+"/done", nil, 0o644)
+		}
+	}
+	t.Cleanup(func() { whileRunning = nil })
+	directory := performAsPID1(t, os.Args[0], withoutTheLockOnModules, "test-command", "answering", strconv.Itoa(syscall.SYS_INIT_MODULE), "1", os.Args[0])
+	if logged, err := os.ReadFile(directory + "/logged"); err != nil || !strings.HasSuffix(string(logged), failure) {
 		t.Errorf("the init logged %q %v", logged, err)
 	}
 }

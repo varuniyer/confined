@@ -200,6 +200,19 @@ func init() {
 			must(syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit))
 			must(syscall.Exec(arguments[0], arguments, os.Environ()))
 		},
+		// answering runs its later arguments under a filter that fails the call of its first number with the error
+		// of its second. A kernel without CONFIG_MODULES answers init_module with 38, and one whose lock on modules
+		// is set with 1.
+		"answering": func(arguments []string) {
+			runtime.LockOSThread()
+			call, err := strconv.Atoi(arguments[0])
+			must(err)
+			number, err := strconv.Atoi(arguments[1])
+			must(err)
+			must(installFilter([]syscall.SockFilter{{Code: loadWord}, {Code: jumpEqual, Jf: 1, K: uint32(call)},
+				{Code: returnValue, K: failWith | uint32(number)}, allow}))
+			must(syscall.Exec(arguments[2], arguments[2:], os.Environ()))
+		},
 		// make-new-root gives the directory the test binary as a new init and the targets of the moved mounts.
 		"make-new-root": func(arguments []string) {
 			for _, directory := range []string{"/proc", "/sys", "/dev", "/run"} {
@@ -614,6 +627,7 @@ func init() {
 				write(copied, string(read(source)))
 			}
 			write("/proc/sys/kernel/core_pattern", "|/bin/false\n")
+			write("/proc/sys/kernel/modprobe", "/bin/false\n")
 		},
 		"record-settings-at-service": func([]string) {
 			write("modules-at-service", string(read("/proc/sys/kernel/modules_disabled")))

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"confined/init/log-copier"
 	"confined/init/loopback"
 	"confined/init/packet-filter"
@@ -532,6 +533,7 @@ var kernelBuildOption = map[string]string{
 	"net.ipv6.conf.all.accept_source_route":     "CONFIG_IPV6",
 	"net.ipv6.conf.default.accept_source_route": "CONFIG_IPV6",
 	"kernel.modules_disabled":                   "CONFIG_MODULES",
+	"kernel.modprobe":                           "CONFIG_MODULES",
 }
 
 // Under a pattern that names a file, the kernel skips the core dump of a process whose core limit is 0.
@@ -550,7 +552,7 @@ var kernelSettings = []kernelSetting{
 	{name: "kernel.perf_event_paranoid", value: "3"},
 	{name: "kernel.kexec_load_disabled", value: "1"},
 	{name: "kernel.sysrq", value: "0"},
-	{name: "kernel.unprivileged_bpf_disabled", value: "2"},
+	{name: "kernel.unprivileged_bpf_disabled", value: "1"},
 	{name: "kernel.yama.ptrace_scope", value: "2"},
 	{name: "kernel.io_uring_disabled", value: "2"},
 	{name: "user.max_user_namespaces", value: "0"},
@@ -587,7 +589,8 @@ func writeKernelSettings(settings []kernelSetting) error {
 		for value := setting.value; ; {
 			var file *os.File
 			if file, err = os.OpenFile("/proc/sys/"+strings.ReplaceAll(setting.name, ".", "/"), os.O_WRONLY|os.O_TRUNC, 0); err == nil {
-				_, err = file.WriteString(value)
+				// The kernel takes a write without a byte as none, so a line end states the empty value.
+				_, err = file.WriteString(cmp.Or(value, "\n"))
 				file.Close()
 			}
 			parsedValue, _ := strconv.Atoi(value)
@@ -600,6 +603,14 @@ func writeKernelSettings(settings []kernelSetting) error {
 		switch {
 		case err == nil:
 		case os.IsNotExist(err) && dependsOnBuild:
+			// A step with CAP_SYS_ADMIN can cover /proc/sys, where the file of a kernel that loads modules is absent too.
+			// A kernel without CONFIG_MODULES answers init_module with "Function not implemented", and the call
+			// passes no module, so the kernel loads nothing.
+			if buildOption == "CONFIG_MODULES" {
+				if _, _, errno := syscall.Syscall(syscall.SYS_INIT_MODULE, 0, 0, 0); errno != syscall.ENOSYS {
+					return fmt.Errorf("%s is absent, and the kernel loads modules", setting.name)
+				}
+			}
 			logLine("kernel settings", fmt.Sprintf("passed over %s, which is absent, as in a kernel without %s", setting.name, buildOption))
 		case inUserNamespace() && (errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EROFS)):
 			skippedSettingCount++
@@ -2521,7 +2532,8 @@ func main() {
 	os.Setenv(name, value)
 	first, _ := strconv.Atoi(os.Args[1])
 	// The settings precede the first command that this image runs. The lock on modules follows the last
-	// step, and so does a second write of the core pattern, which a step's command can have changed.
+	// step, and so do a second write of the core pattern, which a step's command can have changed, and the
+	// empty kernel.modprobe.
 	settingsWritten := false
 	for index := first; err == nil && index < len(loaded.Steps); index++ {
 		if len(loaded.Steps[index].RunCommand) > 0 && !settingsWritten {
@@ -2539,7 +2551,7 @@ func main() {
 		err = writeKernelSettings(kernelSettings)
 	}
 	if err == nil {
-		err = writeKernelSettings([]kernelSetting{corePattern, {name: "kernel.modules_disabled", value: "1"}})
+		err = writeKernelSettings([]kernelSetting{corePattern, {name: "kernel.modprobe"}, {name: "kernel.modules_disabled", value: "1"}})
 	}
 	if err != nil {
 		logLine("failed", err.Error())
