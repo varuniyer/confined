@@ -182,8 +182,9 @@ type launchSettings struct {
 	ImageRoot                   *imageRoot `json:"image_root"`
 	ForceExecutableMappingBlock bool       `json:"force_executable_mapping_block"`
 	defaultSettings
-	OpensCommandAlone bool `json:"opens_command_alone"`
-	HoldsPacketSocket bool `json:"holds_packet_socket"`
+	OpensCommandAlone bool    `json:"opens_command_alone"`
+	SELinuxContext    *string `json:"selinux_context"`
+	HoldsPacketSocket bool    `json:"holds_packet_socket"`
 }
 
 // The connection limiter holds the TCP socket at Address. The service gets a Unix socket in its place, or
@@ -1547,6 +1548,14 @@ func launch(settings launchSettings, command []string) error {
 			return err
 		}
 	}
+	// A kernel without SELinux serves no context to read.
+	if settings.SELinuxContext != nil {
+		if _, err := os.ReadFile("/proc/thread-self/attr/current"); err == nil {
+			if err := os.WriteFile("/proc/thread-self/attr/exec", []byte(*settings.SELinuxContext), 0); err != nil {
+				return fmt.Errorf("selinux_context: %w", err)
+			}
+		}
+	}
 	// The flag comes ahead of the filters, and the exec of the command keeps it.
 	if !settings.disabled(writableExecutableMemoryBlockDefault) {
 		if errno := setMDWE(refuseExecGain); errno != 0 {
@@ -2288,7 +2297,7 @@ func supervise(configuredService service, started chan<- error) {
 					command = resolvedCommand(command)
 				}
 				// Every service starts through the launch image, which makes its Landlock domain unless it is outside_domains.
-				command, files = throughLaunch(command, files, launchSettings{userAndGroup: configuredService.userAndGroup, Capabilities: configuredService.Capabilities, confinement: configuredService.confinement, OutsideDomains: configuredService.OutsideDomains, ImageRoot: configuredService.ImageRoot, ForceExecutableMappingBlock: !skipDenyByDefault && !configuredService.OutsideDomains, defaultSettings: configuredService.defaultSettings, HoldsPacketSocket: configuredService.holdsPacketSocket()}, networkNamespace, &cgroup)
+				command, files = throughLaunch(command, files, launchSettings{userAndGroup: configuredService.userAndGroup, Capabilities: configuredService.Capabilities, confinement: configuredService.confinement, OutsideDomains: configuredService.OutsideDomains, ImageRoot: configuredService.ImageRoot, ForceExecutableMappingBlock: !skipDenyByDefault && !configuredService.OutsideDomains, defaultSettings: configuredService.defaultSettings, SELinuxContext: configuredService.SELinuxContext, HoldsPacketSocket: configuredService.holdsPacketSocket()}, networkNamespace, &cgroup)
 			} else {
 				releaseInReverse(releases)
 				for _, file := range files {

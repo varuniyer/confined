@@ -78,6 +78,35 @@ func launchedOutput(t *testing.T, settings, kind string, arguments ...string) (s
 	return string(output), err
 }
 
+func TestLaunchRequestsTheSELinuxContextForItsExec(t *testing.T) {
+	// An SELinux context holds a user, a role, a type, and a level, where another security module serves another text.
+	current, err := os.ReadFile("/proc/thread-self/attr/current")
+	own := strings.TrimRight(string(current), "\x00\n")
+	if err == nil && strings.Count(own, ":") < 3 {
+		t.Skipf("the kernel serves the context %q, which is not one of SELinux", own)
+	}
+	file := t.TempDir() + "/context"
+	command := []string{"copy", file, "/proc/self/attr/current"}
+	if err != nil {
+		// Without SELinux the launch passes the context over.
+		if output, err := launchedOutput(t, `{"selinux_context": "system_u:system_r:confined_test_absent_t:s0"}`, "test-command", command...); err != nil {
+			t.Errorf("without SELinux the launch gave %q %v", output, err)
+		}
+		return
+	}
+	if output, err := launchedOutput(t, `{"selinux_context": "`+own+`"}`, "test-command", command...); err != nil || strings.TrimRight(string(read(file)), "\x00\n") != own {
+		t.Errorf("under its own context %q the command ran as %q, and the launch gave %q %v", own, read(file), output, err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	// The kernel refuses a context whose type the policy lacks, and the launch ends before its exec.
+	output, err := launchedOutput(t, `{"selinux_context": "system_u:system_r:confined_test_absent_t:s0"}`, "test-command", command...)
+	if _, statErr := os.Stat(file); err == nil || output != "launch: selinux_context: write /proc/thread-self/attr/exec: invalid argument\n" || statErr == nil {
+		t.Errorf("under a context that the policy lacks the launch gave %q %v, and the command's file gave %v", output, err, statErr)
+	}
+}
+
 func TestLaunchedProcessReachesTheSocketsOfListedDirectoriesAlone(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("a new mount namespace takes user 0")
