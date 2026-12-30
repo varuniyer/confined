@@ -183,6 +183,7 @@ type launchSettings struct {
 	ForceExecutableMappingBlock bool       `json:"force_executable_mapping_block"`
 	defaultSettings
 	OpensCommandAlone bool `json:"opens_command_alone"`
+	HoldsPacketSocket bool `json:"holds_packet_socket"`
 }
 
 // The connection limiter holds the TCP socket at Address. The service gets a Unix socket in its place, or
@@ -866,8 +867,12 @@ func (settings configuration) refusal() error {
 			portNumber, err := strconv.ParseUint(address, 10, 16)
 			// The kernel's address of a Unix socket holds a path of at most 107 bytes and the byte 0 after it.
 			isPath := protocol == "unix" && filepath.IsAbs(address) && filepath.Clean(address) == address && address != "/" && len(address) <= 107 && !strings.Contains(address, "\x00")
+			// Each packet entry makes a socket of its own, so two can name one port.
+			if _, isPacket := packetListenPort(entry); isPacket {
+				continue
+			}
 			if !isPath && (protocol != "tcp" && protocol != "udp" || err != nil || portNumber == 0) {
-				return fmt.Errorf("%s: the listen entry %q is other than tcp:<port> or udp:<port> with a port from 1 to 65535, or unix:<path> with an absolute path of at most 107 bytes without '.', '..', and a doubled or last slash", configuredService.Name, entry)
+				return fmt.Errorf("%s: the listen entry %q is other than tcp:<port>, udp:<port>, or packet:ipv4:udp:<port> with a port from 1 to 65535, or unix:<path> with an absolute path of at most 107 bytes without '.', '..', and a doubled or last slash", configuredService.Name, entry)
 			}
 			if isPath && strings.HasPrefix(address, "/run/confined/") {
 				return fmt.Errorf("%s: the listen entry %q lies in /run/confined, which holds the sockets of the connection limiters", configuredService.Name, entry)
@@ -1801,10 +1806,15 @@ func launch(settings launchSettings, command []string) error {
 			return fmt.Errorf("the filter of allowed_ioctls: %w", err)
 		}
 	}
-	// These two filters precede the last one, whose list can refuse the calls that install a filter.
+	// These three filters precede the last one, whose list can refuse the calls that install a filter.
 	if !settings.disabled(otherProcessLimitsBlockDefault) {
 		if err := installFilter(otherProcessLimitsFilter(callNumbers)); err != nil {
 			return fmt.Errorf("the filter of other processes' limits: %w", err)
+		}
+	}
+	if settings.HoldsPacketSocket || settings.AllowedSockets != nil && slices.Contains(*settings.AllowedSockets, "packet:ipv4") {
+		if err := installFilter(packetBypassFilter(callNumbers)); err != nil {
+			return fmt.Errorf("the filter of packet sockets: %w", err)
 		}
 	}
 	if err := filterNotifiedCalls(&settings, callNumbers); err != nil {
@@ -2097,6 +2107,10 @@ func supervise(configuredService service, started chan<- error) {
 					file, err = listener.(*net.TCPListener).File()
 					listener.Close()
 				}
+			case "packet":
+				// refusal has checked the entry, so it holds a port.
+				port, _ := packetListenPort(entry)
+				file, err = udpPacketSocket(port)
 			case "unix":
 				// An earlier boot or attempt can leave its socket file. Any other file at the path fails the start.
 				if information, statErr := os.Lstat(address); statErr == nil && information.Mode()&os.ModeSocket != 0 {
@@ -2274,7 +2288,7 @@ func supervise(configuredService service, started chan<- error) {
 					command = resolvedCommand(command)
 				}
 				// Every service starts through the launch image, which makes its Landlock domain unless it is outside_domains.
-				command, files = throughLaunch(command, files, launchSettings{userAndGroup: configuredService.userAndGroup, Capabilities: configuredService.Capabilities, confinement: configuredService.confinement, OutsideDomains: configuredService.OutsideDomains, ImageRoot: configuredService.ImageRoot, ForceExecutableMappingBlock: !skipDenyByDefault && !configuredService.OutsideDomains, defaultSettings: configuredService.defaultSettings}, networkNamespace, &cgroup)
+				command, files = throughLaunch(command, files, launchSettings{userAndGroup: configuredService.userAndGroup, Capabilities: configuredService.Capabilities, confinement: configuredService.confinement, OutsideDomains: configuredService.OutsideDomains, ImageRoot: configuredService.ImageRoot, ForceExecutableMappingBlock: !skipDenyByDefault && !configuredService.OutsideDomains, defaultSettings: configuredService.defaultSettings, HoldsPacketSocket: configuredService.holdsPacketSocket()}, networkNamespace, &cgroup)
 			} else {
 				releaseInReverse(releases)
 				for _, file := range files {

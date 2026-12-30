@@ -29,7 +29,7 @@ The init refuses a configuration whose list it cannot enforce. A service with `d
 
 - The service needs a `user_number` and a `group_number`, because user 0 can move itself to another cgroup.
 - A list of `capabilities` may hold `CAP_IPC_LOCK`, `CAP_NET_BIND_SERVICE`, `CAP_SYS_NICE`, and `CAP_SYS_TIME` alone.
-- The service needs `allowed_sockets`, which keeps out the raw and ICMP sockets that send past the programs.
+- The service needs `allowed_sockets`, which keeps out the raw and ICMP sockets that send past the programs. A packet socket sends past them too, so the init refuses the setting beside a `packet` entry in [`listen`](service-settings.md#the-sockets).
 - The init needs a configuration without a `drop_privileges` table.
 
 The init restarts the machine, and [the run mode](run.md) fails, when the kernel refuses the programs, as inside a user namespace or without `CAP_BPF`.

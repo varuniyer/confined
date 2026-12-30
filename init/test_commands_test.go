@@ -301,6 +301,12 @@ func init() {
 			}
 			fmt.Println("connected", err == nil)
 		},
+		// A Unix socket takes the options of SOL_SOCKET alone, so the kernel answers "operation not supported" where the filter lets the call through.
+		"set-packet-bypass": func([]string) {
+			socket, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+			must(err)
+			fmt.Println(syscall.SetsockoptInt(socket, 263, 20, 1))
+		},
 		// The sleep holds the output of its caller open after the caller ends.
 		"leave-sleep": func([]string) {
 			command := exec.Command("/usr/bin/sleep", "300")

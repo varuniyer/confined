@@ -96,6 +96,7 @@ func TestDestinationsAreDeniedWhereASocketCouldReachOne(t *testing.T) {
 		user + `"allowed_sockets": ["tcp4"]`:                                  "[]",
 		user + `"listen": ["udp:53"]`:                                         "[]",
 		user + `"allowed_sockets": ["tcp4"], "private_network_namespace": {}`: "absent",
+		user + `"listen": ["packet:ipv4:udp:68"], "allowed_sockets": []`:      "absent",
 		user + `"listen": ["udp:53"], "private_network_namespace": {"proxy_port": 3128, "user_number": 2001, "group_number": 2001, "allowed_system_calls": [0]}`: "[tcp:loopback:3128]",
 	} {
 		if err := loadDenied(t, `{"services": [{"name": "a", "command": ["/bin/true"], "memory_max": "max", "allowed_system_calls": "any", `+settings+`}]}`); err != nil {
@@ -110,7 +111,8 @@ func TestDestinationsAreDeniedWhereASocketCouldReachOne(t *testing.T) {
 			t.Errorf("%s: want destinations %s, got %s", settings, want, got)
 		}
 	}
-	for settings, reason := range map[string]string{`"allowed_sockets": ["tcp4"]`: "destinations needs a user_number", user + `"allowed_sockets": "any"`: "destinations needs allowed_sockets"} {
+	for settings, reason := range map[string]string{`"allowed_sockets": ["tcp4"]`: "destinations needs a user_number", user + `"allowed_sockets": "any"`: "destinations needs allowed_sockets",
+		user + `"allowed_sockets": ["tcp4"], "listen": ["packet:ipv4:udp:68"]`: "destinations stands beside no packet entry of listen"} {
 		if err := loadDenied(t, `{"services": [{"name": "a", "command": ["/bin/true"], "memory_max": "max", "allowed_system_calls": "any", `+settings+`}]}`); err == nil || !strings.Contains(err.Error(), reason) {
 			t.Errorf("%s: want %q, got %v", settings, reason, err)
 		}

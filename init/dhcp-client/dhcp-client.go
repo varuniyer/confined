@@ -1,5 +1,5 @@
 // The dhcp-client command leases an IPv4 address for the interface its argument names and keeps the
-// lease. The argument "auto" takes the first Ethernet interface.
+// lease. The argument "auto" takes the first Ethernet interface. It takes its packet socket from the init.
 package main
 
 import (
@@ -132,15 +132,13 @@ func run(name string) error {
 		return err
 	}
 	// A packet socket sends from an interface without an address and receives the answer that the server
-	// sends to the address it offers.
+	// sends to the address it offers. The socket is descriptor 3 (see docs/layout.md), and it receives
+	// from this bind on.
+	const socket = 3
 	protocol := uint16(syscall.ETH_P_IP>>8 | syscall.ETH_P_IP<<8&0xff00)
-	socket, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_DGRAM, int(protocol))
-	if err != nil {
-		return err
-	}
 	to := &syscall.SockaddrLinklayer{Protocol: protocol, Ifindex: device.Index, Halen: 6, Addr: [8]byte{255, 255, 255, 255, 255, 255}}
 	if err := syscall.Bind(socket, to); err != nil {
-		return err
+		return fmt.Errorf("binding the packet socket of descriptor 3: %w", err)
 	}
 	offered, err := exchange(socket, to, discover, offer, device.HardwareAddr, nil, nil)
 	if err != nil {

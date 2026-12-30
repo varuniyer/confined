@@ -9,7 +9,7 @@
     {"mount": {"source": "tmpfs", "target": "/tmp", "filesystem": "tmpfs", "mount_flags": ["nodev"]}}
   ],
   "services": [
-    {"name": "dhcp-client", "command": ["/usr/lib/confined/dhcp-client", "auto"], "restart": true, "memory_max": "max", "capabilities": ["CAP_NET_ADMIN", "CAP_NET_RAW"],
+    {"name": "dhcp-client", "command": ["/usr/lib/confined/dhcp-client", "auto"], "restart": true, "memory_max": "max", "capabilities": ["CAP_NET_ADMIN"], "listen": ["packet:ipv4:udp:68"],
       "allowed_system_calls": "any", "connect_tcp_ports": "any", "bind_tcp_ports": "any", "connect_udp_ports": "any", "bind_udp_ports": "any",
       "allowed_sockets": "any", "allowed_ioctls": "any", "destinations": "any", "read_paths": ["/etc"], "write_paths": ["/run"]},
     {

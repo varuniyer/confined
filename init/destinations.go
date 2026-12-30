@@ -162,9 +162,12 @@ func (settings configuration) destinationsRefusal(configuredService service) err
 		}
 	}
 	// Raw, packet, and ICMP sockets send past the programs. A list keeps out raw and ICMP sockets, and a packet
-	// socket takes CAP_NET_RAW, which the check above refuses.
+	// socket takes CAP_NET_RAW, which the check above refuses, or a packet entry of listen.
 	if configuredService.AllowedSockets == nil {
 		return fmt.Errorf("destinations needs allowed_sockets, which keeps out the sockets that send past the programs")
+	}
+	if configuredService.holdsPacketSocket() {
+		return fmt.Errorf("destinations stands beside no packet entry of listen, whose socket sends past the programs")
 	}
 	return nil
 }
