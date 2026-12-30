@@ -1,4 +1,5 @@
 argument clone flags=0
+argument clone flags=20736
 argument clone flags=331520
 argument fcntl cmd=1
 argument fcntl cmd=1030
@@ -7,9 +8,7 @@ argument fcntl cmd=2
 argument fcntl cmd=3
 argument fcntl cmd=4
 argument getsockopt level=1 optname=3
-argument getsockopt level=1 optname=38
 argument getsockopt level=1 optname=4
-argument getsockopt level=284 optname=1
 argument madvise advice=14
 argument madvise advice=15
 argument madvise advice=25
@@ -29,11 +28,10 @@ argument prctl option=47
 argument prctl option=65
 argument prctl option=66
 argument prctl option=8
-argument setsockopt level=1 optname=13
 argument setsockopt level=1 optname=2
+argument setsockopt level=1 optname=26
+argument setsockopt level=1 optname=44
 argument setsockopt level=1 optname=6
-argument setsockopt level=1 optname=7
-argument setsockopt level=1 optname=8
 argument setsockopt level=1 optname=9
 argument setsockopt level=41 optname=26
 argument setsockopt level=6 optname=1
@@ -41,6 +39,7 @@ argument setsockopt level=6 optname=4
 argument setsockopt level=6 optname=5
 argument setsockopt level=6 optname=6
 ioctl 0x40082102 
+ioctl 0x5409 
 ioctl 0x540e 
 ioctl 0x5410 
 ioctl 0x5422 
@@ -61,7 +60,6 @@ syscall 444
 syscall 445
 syscall 446
 syscall 452
-syscall SYS_ACCEPT4
 syscall SYS_BIND
 syscall SYS_BPF
 syscall SYS_BRK
@@ -91,8 +89,6 @@ syscall SYS_FCHOWNAT
 syscall SYS_FCNTL
 syscall SYS_FSTAT
 syscall SYS_FSTATAT
-syscall SYS_FSYNC
-syscall SYS_FTRUNCATE
 syscall SYS_FUTEX
 syscall SYS_GETCWD
 syscall SYS_GETDENTS64
@@ -107,6 +103,7 @@ syscall SYS_GETSOCKNAME
 syscall SYS_GETSOCKOPT
 syscall SYS_GETTID
 syscall SYS_GETUID
+syscall SYS_INIT_MODULE
 syscall SYS_IOCTL
 syscall SYS_KILL
 syscall SYS_LISTEN
@@ -127,7 +124,6 @@ syscall SYS_PRCTL
 syscall SYS_PREAD64
 syscall SYS_PRLIMIT64
 syscall SYS_PTRACE
-syscall SYS_PWRITE64
 syscall SYS_READ
 syscall SYS_READLINKAT
 syscall SYS_REBOOT
@@ -144,7 +140,6 @@ syscall SYS_SENDMSG
 syscall SYS_SENDTO
 syscall SYS_SETGID
 syscall SYS_SETGROUPS
-syscall SYS_SETITIMER
 syscall SYS_SETNS
 syscall SYS_SETPGID
 syscall SYS_SETRESGID
@@ -160,9 +155,6 @@ syscall SYS_SPLICE
 syscall SYS_SYMLINKAT
 syscall SYS_SYNC
 syscall SYS_TGKILL
-syscall SYS_TIMER_CREATE
-syscall SYS_TIMER_DELETE
-syscall SYS_TIMER_SETTIME
 syscall SYS_UMASK
 syscall SYS_UMOUNT2
 syscall SYS_UNAME
@@ -173,6 +165,7 @@ syscall SYS_WAITID
 syscall SYS_WRITE
 syscall SYS_WRITEV
 unresolved system call in runtime.runPerThreadSyscall
+unresolved system call in runtime.syscall_runtime_doAllThreadsSyscall
 unresolved system call in syscall.RawSyscall
 unresolved system call in syscall.RawSyscall6
 unresolved system call in syscall.Syscall

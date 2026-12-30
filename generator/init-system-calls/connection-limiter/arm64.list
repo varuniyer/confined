@@ -1,14 +1,11 @@
 argument clone flags=331520
 argument fcntl cmd=1
 argument fcntl cmd=1030
-argument fcntl cmd=1031
 argument fcntl cmd=2
 argument fcntl cmd=3
 argument fcntl cmd=4
 argument getsockopt level=1 optname=3
-argument getsockopt level=1 optname=38
 argument getsockopt level=1 optname=4
-argument getsockopt level=284 optname=1
 argument madvise advice=14
 argument madvise advice=15
 argument madvise advice=25
@@ -20,26 +17,18 @@ argument mmap prot=0
 argument mmap prot=3
 argument mprotect prot=0
 argument prctl option=1398164801
-argument setsockopt level=1 optname=13
 argument setsockopt level=1 optname=2
 argument setsockopt level=1 optname=6
-argument setsockopt level=1 optname=7
-argument setsockopt level=1 optname=8
 argument setsockopt level=1 optname=9
 argument setsockopt level=41 optname=26
 argument setsockopt level=6 optname=1
 argument setsockopt level=6 optname=4
 argument setsockopt level=6 optname=5
 argument setsockopt level=6 optname=6
-syscall 285
-syscall 424
-syscall 434
-syscall 439
 syscall 452
 syscall SYS_ACCEPT4
 syscall SYS_BIND
 syscall SYS_BRK
-syscall SYS_CAPGET
 syscall SYS_CLOCK_GETTIME
 syscall SYS_CLONE
 syscall SYS_CLOSE
@@ -51,29 +40,16 @@ syscall SYS_EPOLL_PWAIT
 syscall SYS_EVENTFD2
 syscall SYS_EXIT
 syscall SYS_EXIT_GROUP
-syscall SYS_FACCESSAT
-syscall SYS_FCHDIR
-syscall SYS_FCHMOD
 syscall SYS_FCHMODAT
-syscall SYS_FCHOWN
 syscall SYS_FCNTL
 syscall SYS_FSTAT
 syscall SYS_FSTATAT
-syscall SYS_FSYNC
-syscall SYS_FTRUNCATE
 syscall SYS_FUTEX
-syscall SYS_GETCWD
-syscall SYS_GETDENTS64
-syscall SYS_GETEGID
-syscall SYS_GETEUID
-syscall SYS_GETGID
-syscall SYS_GETGROUPS
 syscall SYS_GETPEERNAME
 syscall SYS_GETPID
 syscall SYS_GETSOCKNAME
 syscall SYS_GETSOCKOPT
 syscall SYS_GETTID
-syscall SYS_GETUID
 syscall SYS_KILL
 syscall SYS_LISTEN
 syscall SYS_LSEEK
@@ -88,33 +64,21 @@ syscall SYS_PIPE2
 syscall SYS_PRCTL
 syscall SYS_PREAD64
 syscall SYS_PRLIMIT64
-syscall SYS_PWRITE64
 syscall SYS_READ
 syscall SYS_RECVFROM
-syscall SYS_RECVMSG
 syscall SYS_RT_SIGACTION
 syscall SYS_RT_SIGPROCMASK
 syscall SYS_RT_SIGRETURN
 syscall SYS_SCHED_GETAFFINITY
 syscall SYS_SCHED_YIELD
-syscall SYS_SENDFILE
-syscall SYS_SENDMSG
 syscall SYS_SENDTO
-syscall SYS_SETITIMER
 syscall SYS_SETSOCKOPT
 syscall SYS_SHUTDOWN
 syscall SYS_SIGALTSTACK
 syscall SYS_SOCKET
-syscall SYS_SPLICE
 syscall SYS_TGKILL
-syscall SYS_TIMER_CREATE
-syscall SYS_TIMER_DELETE
-syscall SYS_TIMER_SETTIME
 syscall SYS_UNAME
-syscall SYS_UNLINKAT
-syscall SYS_WAITID
 syscall SYS_WRITE
-syscall SYS_WRITEV
 unresolved system call in runtime.runPerThreadSyscall
 unresolved system call in syscall.RawSyscall
 unresolved system call in syscall.RawSyscall6
