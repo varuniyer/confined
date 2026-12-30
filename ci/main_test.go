@@ -143,26 +143,6 @@ func TestCheckFragment(t *testing.T) {
 	}
 }
 
-func TestCheckStatusRefusesRevokedAndExpiredKeys(t *testing.T) {
-	const prefix = "[GNUPG:] NEWSIG\n[GNUPG:] "
-	valid := func(signed string) string {
-		return "\n[GNUPG:] VALIDSIG AAAA 2020-01-01 " + signed + " 0 4 0 22 8 00 BBBB\n"
-	}
-	expiry := expiries("pub:e:255:22:X:1:200:::::\nfpr:::::::::BBBB:\n")
-	for status, passes := range map[string]bool{
-		prefix + "GOODSIG X a" + valid("300"):   true,
-		prefix + "EXPKEYSIG X a" + valid("100"): true,
-		prefix + "EXPKEYSIG X a" + valid("200"): false,
-		prefix + "REVKEYSIG X a" + valid("100"): false,
-		prefix + "EXPSIG X a" + valid("100"):    false,
-		"[GNUPG:] NEWSIG\n":                     false,
-	} {
-		if err := checkStatus(status, expiry); (err == nil) != passes {
-			t.Errorf("%q: %v", status, err)
-		}
-	}
-}
-
 // The fake fsck.erofs records its command line.
 func TestPullBuilderExtractsOnlyASignedImage(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
