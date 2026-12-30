@@ -1,6 +1,6 @@
 # A service's user and group
 
-A service that names a `user_number` and a `group_number` runs as that user and group, and every service and helper has an empty list of supplementary groups. A service names both or neither, and two services can name the same user and group numbers. Both are numbers greater than 0, because the init takes each number as the configuration gives it. A service that names neither runs as user 0.
+A service that names a `user_number` and a `group_number` runs as that user and group, and every service and helper has an empty list of supplementary groups. A service names both or neither, and two services can name the same user and group numbers. Both are numbers from 1 to 4294967294, because the init takes each number as the configuration gives it. The kernel reads the low 32 bits of a number, in which 4294967296 is 0, and it takes 4294967295 as no change. A service that names neither runs as user 0.
 
 `capabilities` lists capabilities by the names of `capabilities(7)`, such as `CAP_NET_ADMIN`. A service holds each of them in all five sets, as user 0 or as another user, and only those capabilities. Without the list, every set is empty. The init restarts the machine when a set of the service holds a capability outside the list, and a program may give a listed one up.
 

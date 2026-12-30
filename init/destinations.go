@@ -152,7 +152,7 @@ func (settings configuration) destinationsRefusal(configuredService service) err
 	}
 	// User 0 writes the files of the cgroup tree, so it could leave its cgroup.
 	if !configuredService.userAndGroup.named() {
-		return fmt.Errorf("destinations needs a user_number and a group_number greater than 0")
+		return fmt.Errorf("destinations needs a user_number and a group_number from 1 to %d", highestAccountNumber)
 	}
 	if configuredService.Capabilities != nil {
 		for _, name := range *configuredService.Capabilities {

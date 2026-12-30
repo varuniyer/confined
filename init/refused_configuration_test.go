@@ -152,6 +152,23 @@ func TestRefusal(t *testing.T) {
 	}
 }
 
+func TestRefusalHoldsUserAndGroupNumbersToThoseThatTheKernelTakesWhole(t *testing.T) {
+	for text, reason := range map[string]string{
+		`{"services": [{"name": "a", "command": ["/bin/true"], "user_number": 4294967294, "group_number": 4294967294}]}`: "",
+		`{"services": [{"name": "a", "command": ["/bin/true"], "user_number": 4294967296, "group_number": 1001}]}`:       "a: a service names a user_number and a group_number from 1 to 4294967294",
+		`{"services": [{"name": "a", "command": ["/bin/true"], "user_number": 1001, "group_number": 4294967295}]}`:       "a: a service names a user_number and a group_number from 1 to 4294967294",
+		`{"drop_privileges": {"user_number": 4294967296, "group_number": 990, "allowed_system_calls": [1]}}`:             "drop_privileges needs a user_number and a group_number from 1 to 4294967294",
+	} {
+		var decoded configuration
+		if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+			t.Fatal(text, err)
+		}
+		if refusal := decoded.refusal(); reason == "" && refusal != nil || reason != "" && (refusal == nil || !strings.Contains(refusal.Error(), reason)) {
+			t.Errorf("the init answered %s with %v", text, refusal)
+		}
+	}
+}
+
 func TestInitAcceptsTheConfigurationOfTheCIImage(t *testing.T) {
 	skipDenyByDefault = false
 	t.Cleanup(func() { skipDenyByDefault, loaded = true, configuration{} })

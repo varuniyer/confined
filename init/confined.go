@@ -130,9 +130,13 @@ type userAndGroup struct {
 	GroupNumber *int `json:"group_number"`
 }
 
-// named reports whether the user_number and group_number name both a user and a group greater than 0.
+// highestAccountNumber is the highest user or group number that the kernel takes as written (see docs/service-user-and-group.md).
+const highestAccountNumber = 4294967294
+
+// named reports whether the user_number and group_number name both a user and a group from 1 to highestAccountNumber.
 func (identity userAndGroup) named() bool {
-	return identity.UserNumber != nil && identity.GroupNumber != nil && *identity.UserNumber > 0 && *identity.GroupNumber > 0
+	return identity.UserNumber != nil && identity.GroupNumber != nil && *identity.UserNumber > 0 && *identity.GroupNumber > 0 &&
+		*identity.UserNumber <= highestAccountNumber && *identity.GroupNumber <= highestAccountNumber
 }
 
 // capabilityNames holds each capability at the index that is its number in the kernel.
@@ -718,7 +722,7 @@ func (settings configuration) refusal() error {
 		}
 	}
 	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && !dropPrivilegesSettings.userAndGroup.named() {
-		return fmt.Errorf("drop_privileges needs a user_number and a group_number greater than 0")
+		return fmt.Errorf("drop_privileges needs a user_number and a group_number from 1 to %d", highestAccountNumber)
 	}
 	if dropPrivilegesSettings := settings.DropPrivileges; dropPrivilegesSettings != nil && (dropPrivilegesSettings.ConnectTCPPorts != nil || dropPrivilegesSettings.BindTCPPorts != nil ||
 		dropPrivilegesSettings.ConnectUDPPorts != nil || dropPrivilegesSettings.BindUDPPorts != nil) {
@@ -923,7 +927,7 @@ func (settings configuration) refusal() error {
 			return fmt.Errorf("%s: every_seconds needs an init that keeps its privileges", configuredService.Name)
 		}
 		if (configuredService.UserNumber != nil || configuredService.GroupNumber != nil) && !configuredService.userAndGroup.named() {
-			return fmt.Errorf("%s: a service names a user_number and a group_number greater than 0 together", configuredService.Name)
+			return fmt.Errorf("%s: a service names a user_number and a group_number from 1 to %d together", configuredService.Name, highestAccountNumber)
 		}
 		// The subreaper, which takes over each output, limits every name.
 		if configuredService.UnlimitedLog && settings.DropPrivileges != nil {
@@ -975,7 +979,7 @@ func (settings configuration) refusal() error {
 		}
 		for _, helper := range helpers {
 			if !helper.named() {
-				return fmt.Errorf("%s: each limited_listen and each private_network_namespace with a proxy_port names a user_number and a group_number greater than 0", configuredService.Name)
+				return fmt.Errorf("%s: each limited_listen and each private_network_namespace with a proxy_port names a user_number and a group_number from 1 to %d", configuredService.Name, highestAccountNumber)
 			}
 			if helper.AllowedSystemCalls == nil {
 				return fmt.Errorf("%s: each limited_listen and each private_network_namespace with a proxy_port names the allowed_system_calls of its helper", configuredService.Name)
