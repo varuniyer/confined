@@ -628,6 +628,12 @@ func removeCgroup(cgroup string) {
 	}
 }
 
+// endRun kills the processes that a run left in the cgroup and removes the cgroup, which the next start makes anew.
+func endRun(cgroup string) {
+	killCgroup(cgroup)
+	removeCgroup(cgroup)
+}
+
 func releaseInReverse(releases []func()) {
 	for _, release := range slices.Backward(releases) {
 		release()
@@ -2072,6 +2078,7 @@ func startHelper(name string, command []string, settings launchSettings, network
 			} else {
 				select {
 				case <-done:
+					endRun(cgroup)
 				case <-ending:
 					if err := killCgroup(cgroup); err != nil {
 						logLine(name, err.Error())
@@ -2388,6 +2395,10 @@ func supervise(configuredService service, started chan<- error) {
 			lasted = time.Since(began)
 			logLine(configuredService.Name, fmt.Sprintf("ended with status %d", status.ExitStatus()))
 		}
+		restarts := configuredService.Restart && loaded.DropPrivileges == nil
+		if ran && (configuredService.EverySeconds != nil || restarts) {
+			endRun(cgroup)
+		}
 		switch {
 		case configuredService.EverySeconds != nil && ran:
 			// A service with every_seconds runs on a schedule, so each start that succeeds keeps the interval.
@@ -2395,7 +2406,7 @@ func supervise(configuredService service, started chan<- error) {
 			time.Sleep(time.Duration(*configuredService.EverySeconds) * time.Second)
 		case configuredService.EverySeconds != nil:
 			waitBeforeStart(configuredService.Name, max(time.Duration(*configuredService.EverySeconds)*time.Second, pause.next(0)), nil)
-		case configuredService.Restart && loaded.DropPrivileges == nil:
+		case restarts:
 			waitBeforeStart(configuredService.Name, pause.next(lasted), nil)
 		default:
 			// PID 1 keeps a finished service's helpers. A run without PID 1 ends them before it exits.

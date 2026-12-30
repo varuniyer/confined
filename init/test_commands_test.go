@@ -322,6 +322,22 @@ func init() {
 			command.Stdout, command.Stderr = os.Stdout, os.Stderr
 			must(command.Start())
 		},
+		// leave-sleep-and-report-the-last leaves a sleep of the test binary, which maps no library. Its next run
+		// reports the kernel's answer to a signal for that sleep, because a service's /proc shows its own processes alone.
+		"leave-sleep-and-report-the-last": func([]string) {
+			if last, err := strconv.Atoi(string(read("left"))); err == nil {
+				write("signal-to-the-last", fmt.Sprint(syscall.Kill(last, 0)))
+				touch("done")
+				time.Sleep(time.Minute)
+			}
+			command := exec.Command(os.Args[0], "test-command", "touch-and-sleep", "sleeps", "300")
+			must(command.Start())
+			await(func() bool {
+				_, err := os.Stat("sleeps")
+				return err == nil
+			})
+			write("left", strconv.Itoa(command.Process.Pid))
+		},
 		"record-environment-and-start-recording": func([]string) {
 			write("step", string(read("/proc/self/environ")))
 			runAfterFile("service", "record-helper-environments")

@@ -631,6 +631,16 @@ func TestInitDoublesThePauseOfARestartServiceUntilARunLastsTheLongestPause(t *te
 	}
 }
 
+func TestInitEndsTheProcessesThatARunLeftBeforeTheNextStart(t *testing.T) {
+	for _, again := range []string{`"restart": true`, `"every_seconds": 1`} {
+		directory := performAsPID1(t, os.Args[0], `{"steps": [{"run_command": `+testCommandList("write", "restart-pauses", "1 4\n")+`}, {"execute_again": true}],
+			"services": [{"name": "first", `+again+`, "command": `+testCommandList("leave-sleep-and-report-the-last")+`}]}`)
+		if answer, err := os.ReadFile(directory + "/signal-to-the-last"); err != nil || string(answer) != "no such process" {
+			t.Errorf("under %s a signal to the sleep that the run before left gave %q %v", again, answer, err)
+		}
+	}
+}
+
 func TestInitDoublesThePauseOfAHelperThatKeepsFailing(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("a new PID namespace and a mount take user 0")
