@@ -14,7 +14,7 @@ Each table of the configuration's `services` list holds the settings of one serv
 - `tasks_max`, 1 or more, is the number of processes and threads that the service's cgroup holds at most, its `pids.max`, which is 4096 without the setting. `"max"` lifts the limit. It counts threads, so it needs room for those of a runtime such as Go's.
 - `memory_max` holds the text that the init writes to `memory.max` of the service's cgroup before each start. Every service states it, and the init refuses a configuration where one leaves it out. The text is `max`, which lifts the limit, or a number of bytes with at most one suffix of `K`, `M`, `G`, `T`, `P`, and `E`, such as `512M`. See [The cgroups](#the-cgroups) for the cgroup's `memory.swap.max`.
 - `cpu_max` holds the text that the init writes to `cpu.max` of the service's cgroup: `max` or a quota of processor time in microseconds, optionally followed by a space and the period that it covers, which is 100000 without one. So `50000` is half a processor and `200000` two. It is optional, because every cgroup already has an equal `cpu.weight`, which keeps a busy service from starving the others. A start fails where the kernel refuses the text or lacks `CONFIG_CFS_BANDWIDTH`.
-- `io_max` maps a path to limits of the disk that holds it, such as `{"/var": "wbps=10485760 wiops=500"}`, from `rbps`, `wbps`, `riops`, and `wiops`, each a number of bytes or operations a second, or `max`. The init writes them to `io.max` under that disk, the whole disk for a partition. It is optional, because a fitting rate depends on the disk. A start fails where the path is missing or lies on no block device, as on `tmpfs`, `overlay`, and Btrfs. The kernel needs `CONFIG_BLK_DEV_THROTTLING` and the `io` controller (see [The cgroups](#the-cgroups)).
+- `io_max` maps a path to limits of the disk that holds it, such as `io_max = {"/var" = "wbps=10485760 wiops=500"}`, from `rbps`, `wbps`, `riops`, and `wiops`, each a number of bytes or operations a second, or `max`. The init writes them to `io.max` under that disk, the whole disk for a partition. It is optional, because a fitting rate depends on the disk. A start fails where the path is missing or lies on no block device, as on `tmpfs`, `overlay`, and Btrfs. The kernel needs `CONFIG_BLK_DEV_THROTTLING` and the `io` controller (see [The cgroups](#the-cgroups)).
 - `disk_max` caps the space that the service's user holds on each filesystem of its `owned_directories`, in the form of `memory_max`, with 16K or more (see [The disk limit](#the-disk-limit)). Every service with `owned_directories` states it, and `max` lifts the limit. A service without them leaves it out.
 - `user_number` and `group_number` name the user and the group that the service runs as, and `capabilities` lists the capabilities that it holds (see [A service's user and group](service-user-and-group.md)).
 - `owned_directories` lists the directories that the init makes before the start and gives to the service's user and group with mode 0700. It needs a `user_number` and a `group_number`. Each entry is an absolute path without `.`, `..`, and a doubled or last slash, and it lies outside every owned directory of another service. The init opens each component of the path as a directory inside the one before it, so a start fails where a component is a symbolic link.
@@ -89,8 +89,8 @@ A proxy without destinations answers every request with 403, and so does every p
 
 `network_namespaces`, a member of the configuration beside `services`, lists network namespaces that PID 1 makes before the first service. Each table holds a `name`, in the form of a service's name, and an optional `interfaces` list:
 
-```
-"network_namespaces": [{"name": "tunnel", "interfaces": [{"name": "wg0", "type": "wireguard"}]}]
+```toml
+network_namespaces = [{name = "tunnel", interfaces = [{name = "wg0", type = "wireguard"}]}]
 ```
 
 A namespace holds a loopback interface, which is up, and its listed interfaces. Each interface has a `name` of 1 to 15 letters, digits, `.`, `_`, and `-`, and a `type` that the kernel knows, as `ip link add` takes it. PID 1 makes each interface with a request from the machine's network and places it in the namespace. A WireGuard interface keeps its UDP socket in the network that made it, so its tunnel's packets cross the machine's network while the addresses of the tunnel exist in the namespace alone. [The packet filter](packet-filter.md#inbound-packets) covers that socket's port. The interface starts down and without an address.
@@ -105,9 +105,16 @@ For a service without `outside_domains`, an absent `read_paths`, `write_paths`, 
 
 The smallest service that runs a dynamically linked program reads:
 
-```
-{"name": "hello", "command": ["/usr/bin/id"], "wait": true, "memory_max": "64M", "allowed_system_calls": "any",
-  "read_paths": ["/etc"], "execute_paths": ["/usr"], "disabled_defaults": ["executable_mapping_block"]}
+```toml
+[[services]]
+name = "hello"
+command = ["/usr/bin/id"]
+wait = true
+memory_max = "64M"
+allowed_system_calls = "any"
+read_paths = ["/etc"]
+execute_paths = ["/usr"]
+disabled_defaults = ["executable_mapping_block"]
 ```
 
 Beside [the defaults](defaults.md), a service takes these twelve settings. A `run_command` step takes all twelve. A `limited_listen` table, a `private_network_namespace` table with a `proxy_port`, and the `drop_privileges` table take the first alone (see [The built-in confinement of a helper](#the-built-in-confinement-of-a-helper) and [An init that drops its privileges](privilege-drop.md)):

@@ -2,14 +2,13 @@
 
 With a `packet_filter` table in the configuration, PID 1 attaches three eBPF programs before the first service: one to the inbound and one to the outbound packets of every network interface but loopback, and one to the root cgroup, which counts TCP connections. The init writes the programs itself and loads them with the `bpf` system call, so the machine needs only the `bpf` system call. A configuration looks like this:
 
-```
-"packet_filter": {
-  "tcp_limits": [{"port": 443, "open_connections": 50}, {"port": 25, "open_connections": 20}],
-  "syns_per_second": 100,
-  "syn_burst": 200,
-  "block_seconds": 600,
-  "restricted_addresses": [{"address": "169.254.169.254", "services": ["updater"]}]
-}
+```toml
+[packet_filter]
+tcp_limits = [{port = 443, open_connections = 50}, {port = 25, open_connections = 20}]
+syns_per_second = 100
+syn_burst = 200
+block_seconds = 600
+restricted_addresses = [{address = "169.254.169.254", services = ["updater"]}]
 ```
 
 The programs attach to the interfaces that exist when the init attaches them, after the last step, and an interface that appears later goes unfiltered. Each interface of [`network_namespaces`](service-settings.md#the-network-namespaces-of-the-configuration) goes unfiltered too, because it lies outside the machine's network. They take a kernel of Linux 6.6 or later. The init restarts the machine when it cannot attach them, as inside a user namespace or on a machine with no interface but loopback. It refuses a `packet_filter` table beside a `drop_privileges` table, because PID 1 holds the programs attached.
@@ -38,8 +37,8 @@ The filter counts a connection from the moment it is established, and the source
 
 `tcp_sources` lists TCP ports, each one of the ports above, with the `sources` that may reach it. A source is an IPv4 prefix, such as `192.0.2.0/24`, or `192.0.2.7/32` for one address:
 
-```
-"tcp_sources": [{"port": 7001, "sources": ["192.0.2.0/24", "198.51.100.7/32"]}]
+```toml
+tcp_sources = [{port = 7001, sources = ["192.0.2.0/24", "198.51.100.7/32"]}]
 ```
 
 The filter drops every TCP segment to such a port from another source. A port without an entry takes connection requests from any source. The lists of all ports hold up to 65536 prefixes together. A listed source still counts against the port's limit. The machine's own connections over loopback pass, and a source address is only as trustworthy as the network that carries it.

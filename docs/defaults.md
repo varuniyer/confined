@@ -65,9 +65,19 @@ PID 1 attaches the program before each start to the cgroup of each service and h
 
 A step that writes kernel settings, and a service that sets the clock through a device, state what they need:
 
-```
-{"run_command": ["/usr/sbin/set-sysctls"], "write_paths": ["/proc/sys"], "disabled_defaults": ["protected_paths"]}
-{"name": "clock", "command": ["/usr/bin/clock"], "memory_max": "32M", "allowed_system_calls": "any", "capabilities": ["CAP_SYS_TIME"], "devices": ["/dev/ptp0"]}
+```toml
+[[steps]]
+run_command = ["/usr/sbin/set-sysctls"]
+write_paths = ["/proc/sys"]
+disabled_defaults = ["protected_paths"]
+
+[[services]]
+name = "clock"
+command = ["/usr/bin/clock"]
+memory_max = "32M"
+allowed_system_calls = "any"
+capabilities = ["CAP_SYS_TIME"]
+devices = ["/dev/ptp0"]
 ```
 
 A service with an `image_root` refuses `protected_paths` and `private_devices`, because [its root](run.md#an-images-root) holds its own. A helper refuses `disabled_defaults`.

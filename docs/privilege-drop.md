@@ -10,12 +10,11 @@ The exec of the subreaper also bears on [other processes' scheduling](defaults.m
 
 The generator derives the subreaper's `allowed_system_calls` entry (see [The system call filter of a Go program](generator.md#the-system-call-filter-of-a-go-program)), and the repository holds it for each architecture (see [The system call lists of the init's commands](builds.md#the-system-call-lists-of-the-inits-commands)). The table takes that member beside its user and group numbers:
 
-```
-"drop_privileges": {
-  "user_number": 990,
-  "group_number": 990,
-  "allowed_system_calls": [17, 19, 20]
-}
+```toml
+[drop_privileges]
+user_number = 990
+group_number = 990
+allowed_system_calls = [17, 19, 20]
 ```
 
 The subreaper runs under a Landlock filesystem ruleset whose one rule admits the subreaper's own file, so each file it opens after its start fails with "permission denied". It also runs under empty lists of TCP and UDP ports, `allowed_sockets`, `allowed_ioctls`, and `connect_unix_paths`, so each `socket` and `ioctl` that it makes fails with "Operation not permitted", and so does each `socketpair` other than a pair of Unix stream or sequenced-packet sockets. For the Landlock versions that the Unix paths and the UDP ports take, see [The confinement](service-settings.md#the-confinement). The init therefore refuses a table that holds any of these lists. The subreaper writes to the descriptors that it started with.

@@ -8,12 +8,25 @@ The configuration holds `services` and `network_namespaces` alone, without `step
 
 A service with an `image_root` table takes as its root a directory that holds the unpacked tree of a container image, in a PID namespace of its own, where its command is PID 1:
 
-```
-{"name": "build", "command": ["make"], "wait": true, "memory_max": "max", "allowed_system_calls": "any",
-  "read_paths": ["/"], "write_paths": ["/"], "execute_paths": ["/"], "disabled_defaults": ["executable_mapping_block"],
-  "image_root": {"directory": "/srv/build/rootfs", "working_directory": "/source",
-    "binds": [{"source": "/etc/resolv.conf", "target": "/etc/resolv.conf"},
-              {"source": "/srv/build/output", "target": "/output", "writable": true}]}}
+```toml
+[[services]]
+name = "build"
+command = ["make"]
+wait = true
+memory_max = "max"
+allowed_system_calls = "any"
+read_paths = ["/"]
+write_paths = ["/"]
+execute_paths = ["/"]
+disabled_defaults = ["executable_mapping_block"]
+
+[services.image_root]
+directory = "/srv/build/rootfs"
+working_directory = "/source"
+binds = [
+  {source = "/etc/resolv.conf", target = "/etc/resolv.conf"},
+  {source = "/srv/build/output", target = "/output", writable = true},
+]
 ```
 
 - `directory` is the tree, which the service writes, and its changes stay there.

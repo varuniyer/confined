@@ -2,10 +2,15 @@
 
 A service's `destinations` list names the addresses and ports that its processes may connect and send to over TCP and UDP. With `"any"`, the service reaches any address. A service that can make an internet socket and leaves the setting out has every destination refused. With a list, every other destination fails with "Operation not permitted", loopback included, and an empty list permits none. It stands beside [the port lists](service-settings.md#the-confinement), which limit ports at every address.
 
-```
-{"name": "mail", "command": ["/usr/bin/mail"], "user_number": 2000, "group_number": 2000, "memory_max": "256M",
-  "allowed_sockets": ["unix", "tcp4", "tcp6", "udp4", "udp6"],
-  "destinations": ["resolvers", "tcp:public:443", "tcp:loopback:8080", "tcp:10.0.0.0/8:5432", "udp:[fd00::2]:123", "udp:public:*"]}
+```toml
+[[services]]
+name = "mail"
+command = ["/usr/bin/mail"]
+user_number = 2000
+group_number = 2000
+memory_max = "256M"
+allowed_sockets = ["unix", "tcp4", "tcp6", "udp4", "udp6"]
+destinations = ["resolvers", "tcp:public:443", "tcp:loopback:8080", "tcp:10.0.0.0/8:5432", "udp:[fd00::2]:123", "udp:public:*"]
 ```
 
 ## The entries

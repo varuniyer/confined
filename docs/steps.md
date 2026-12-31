@@ -1,6 +1,6 @@
 # The configuration's steps
 
-`/etc/confined.json` holds one JSON object with five members, each of which the configuration may leave out: `steps`, a list of steps, `services`, a list of services (see [A service's settings](service-settings.md)), `drop_privileges`, a table (see [An init that drops its privileges](privilege-drop.md)), `packet_filter`, a table (see [The packet filter](packet-filter.md)), and `network_namespaces`, a list of network namespaces (see [The network namespaces of the configuration](service-settings.md#the-network-namespaces-of-the-configuration)). That file is JSON written by hand, which the init reads with the standard library's decoder. The init accepts only the keys that these pages name, in every table.
+`/etc/confined.json` holds one JSON object, which `generate-configuration` makes from a TOML file (see [A configuration with generated settings](generator.md#a-configuration-with-generated-settings)). It has five members, each of which the configuration may leave out: `steps`, a list of steps, `services`, a list of services (see [A service's settings](service-settings.md)), `drop_privileges`, a table (see [An init that drops its privileges](privilege-drop.md)), `packet_filter`, a table (see [The packet filter](packet-filter.md)), and `network_namespaces`, a list of network namespaces (see [The network namespaces of the configuration](service-settings.md#the-network-namespaces-of-the-configuration)). The init reads the file with the standard library's decoder and accepts only the keys that these pages name, in every table.
 
 The init performs the steps in order, then starts and watches the services. When the init refuses the configuration or a step fails, it logs the failure and restarts the machine.
 
@@ -16,13 +16,18 @@ Each step is a table that sets exactly one action, and the init refuses a config
 
 ## A step's confinement
 
-A `run_command` step takes the lists of [a service's confinement](service-settings.md#the-confinement), with the same meaning for an absent list and for `"any"`. Without `allowed_system_calls`, the step keeps [the default filter](defaults.md#the-system-call-filter), because one program serves several steps, whose calls differ. The init leaves the destinations of each step unlimited, so a step whose `allowed_sockets` permits an internet socket states `"destinations": "any"`, and the init refuses a list. A command reaches `/proc` and `/sys` only where a list names them. For the files that a dynamically linked command and an `ioctl` on a device take, see [the lists](service-settings.md#the-confinement) and [private devices](defaults.md#private-devices).
+A `run_command` step takes the lists of [a service's confinement](service-settings.md#the-confinement), with the same meaning for an absent list and for `"any"`. Without `allowed_system_calls`, the step keeps [the default filter](defaults.md#the-system-call-filter), because one program serves several steps, whose calls differ. The init leaves the destinations of each step unlimited, so a step whose `allowed_sockets` permits an internet socket states `destinations = "any"`, and the init refuses a list. A command reaches `/proc` and `/sys` only where a list names them. For the files that a dynamically linked command and an `ioctl` on a device take, see [the lists](service-settings.md#the-confinement) and [private devices](defaults.md#private-devices).
 
 A path list gives the step a root and a mount namespace of its own, so a mount that it makes ends with it. Landlock also refuses `mount`, `umount`, and `pivot_root` to a process whose domain holds a filesystem rule, `connect_unix_paths` included. A step that mounts therefore states `"any"` for `read_paths`, `write_paths`, `execute_paths`, and `connect_unix_paths`, and lists `CAP_SYS_ADMIN`:
 
-```
-{"run_command": ["/usr/sbin/unlock"], "capabilities": ["CAP_SYS_ADMIN"],
-  "read_paths": "any", "write_paths": "any", "execute_paths": "any", "connect_unix_paths": "any"}
+```toml
+[[steps]]
+run_command = ["/usr/sbin/unlock"]
+capabilities = ["CAP_SYS_ADMIN"]
+read_paths = "any"
+write_paths = "any"
+execute_paths = "any"
+connect_unix_paths = "any"
 ```
 
 The init refuses `"any"` for some of the four alone. A step ahead of a `switch_root` step in an initial `rootfs` states all four too, because the kernel refuses the `pivot_root` of a root of its own there.
