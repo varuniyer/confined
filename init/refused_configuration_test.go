@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -198,7 +199,17 @@ func TestRefusalHoldsUserAndGroupNumbersToThoseThatTheKernelTakesWhole(t *testin
 func TestInitAcceptsTheConfigurationOfTheCIImage(t *testing.T) {
 	skipDenyByDefault = false
 	t.Cleanup(func() { skipDenyByDefault, loaded = true, configuration{} })
-	if err := load("../ci/confined.json"); err != nil {
+	generate := exec.Command("go", "run", "./generate-configuration", "../ci/confined.toml")
+	generate.Dir, generate.Stderr = "../generator", os.Stderr
+	generated, err := generate.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := t.TempDir() + "/confined.json"
+	if err := os.WriteFile(path, generated, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := load(path); err != nil {
 		t.Error(err)
 	}
 }

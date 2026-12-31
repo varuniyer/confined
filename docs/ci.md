@@ -9,7 +9,7 @@
 - `Run` names the run, and `Bucket` names the log bucket.
 - `GitHubRepository` names the GitHub repository as OWNER/REPO, and `GitHubTokenParameter` names the Parameter Store parameter of the GitHub token.
 
-The run formats the blank volume of 40 GiB and mounts it at `/var`. The image's Go command downloads go.dev's newest release as a module, which it verifies against Go's checksum database. The run then writes the commit's files from CodeCommit's API. Beside them it writes the files of `main` in the CodeCommit repositories `signed-go-build`, whose packages `ci` imports, and `Go-CI-checks`, which the check command imports. It runs `go vet` and `go test` in `ci/`, and then `go run ./check` on the commit. It records `runs/<run>/check/booted` at its start, its output at `runs/<run>/check/log`, and `runs/<run>/check/passed` on success. It powers the instance off after 100 minutes at the latest.
+The run formats the blank volume of 40 GiB and mounts it at `/var`. The image's Go command downloads go.dev's newest release as a module, which it verifies against Go's checksum database. The run then writes the commit's files from CodeCommit's API. Beside them it writes the files of `main` in the CodeCommit repositories `signed-go-build` and `TOML-to-JSON`, whose packages `ci` imports, and `Go-CI-checks`, which the check command imports. It runs `go vet` and `go test` in `ci/`, and then `go run ./check` on the commit. It records `runs/<run>/check/booted` at its start, its output at `runs/<run>/check/log`, and `runs/<run>/check/passed` on success. It powers the instance off after 100 minutes at the latest.
 
 ## The kernel
 
@@ -17,11 +17,11 @@ The run formats the blank volume of 40 GiB and mounts it at `/var`. The image's 
 
 ## The image's disk
 
-`makeImage` of [`ci/build.go`](../ci/build.go) writes the image to a blank volume of 8 GiB that the instance holds as `/dev/sdg`, and it registers the volume's snapshot as an AMI. The disk has an EFI system partition, which holds the kernel as `EFI/BOOT/BOOTAA64.EFI`, and a root partition. The root filesystem is the [builder of sealed-Go-Linux](#signed-and-unsigned-inputs) with confined's commands and `ci`. `makeImage` compiles them from a checkout with `GOPROXY=off`, and `ci` with the checkout of signed-go-build beside it. It installs `ci/confined.json` as `/etc/confined.json`.
+`makeImage` of [`ci/build.go`](../ci/build.go) writes the image to a blank volume of 8 GiB that the instance holds as `/dev/sdg`, and it registers the volume's snapshot as an AMI. The disk has an EFI system partition, which holds the kernel as `EFI/BOOT/BOOTAA64.EFI`, and a root partition. The root filesystem is the [builder of sealed-Go-Linux](#signed-and-unsigned-inputs) with confined's commands and `ci`. `makeImage` compiles them from a checkout with `GOPROXY=off`, and `ci` with the checkouts of signed-go-build and TOML-to-JSON beside it. It converts `ci/confined.toml` to JSON as `/etc/confined.json`.
 
 ## The build phase
 
-The build phase takes a run whose `Phase` tag is `build`, and it powers off as the check phase does. It writes `main` of the CodeCommit repository `signed-go-build` beside the commit, makes [an image](#the-images-disk) from both, and starts an instance of it, which records a pass once `ci` runs under its confined. It records the new AMI in `/confined-ci/image` and the previous one in `/confined-ci/previous-image`, and it removes every older CI image. The instance's `BootTemplate` tag names the launch template of the boot test.
+The build phase takes a run whose `Phase` tag is `build`, and it powers off as the check phase does. It writes `main` of the CodeCommit repositories `signed-go-build` and `TOML-to-JSON` beside the commit, makes [an image](#the-images-disk) from the three, and starts an instance of it, which records a pass once `ci` runs under its confined. It records the new AMI in `/confined-ci/image` and the previous one in `/confined-ci/previous-image`, and it removes every older CI image. The instance's `BootTemplate` tag names the launch template of the boot test.
 
 When the current image's instance records no start, the execution runs the check on the previous image and builds from that one. Each instance powers off after 100 minutes, and the execution terminates it after 110.
 
@@ -36,17 +36,17 @@ GitHub refuses a status for a commit that it lacks, so push `main` to GitHub bef
 
 ## What the check can reach
 
-The check runs the commit's tests and the modules that `go get -u` and `govulncheck@latest` fetch as `nobody`, and then the init's tests as root with every capability. The tests of `ci` run as root too. Its code can take every credential of its instance. That instance's role reads this repository, `signed-go-build`, and `Go-CI-checks`, and writes `runs/*/check/*` in the log bucket. The builder key's policy, which sealed-Go-Linux sets, denies `kms:Sign` to the check role, and sealed-Go-Linux grants writes to the `sealed-go-linux-builder-<ACCOUNT_ID>` bucket to its publisher. The build reads nothing that the check wrote. The boundary is therefore EC2's isolation of two instances and IAM.
+The check runs the commit's tests and the modules that `go get -u` and `govulncheck@latest` fetch as `nobody`, and then the init's tests as root with every capability. The tests of `ci` run as root too. Its code can take every credential of its instance. That instance's role reads this repository, `signed-go-build`, `TOML-to-JSON`, and `Go-CI-checks`, and writes `runs/*/check/*` in the log bucket. The builder key's policy, which sealed-Go-Linux sets, denies `kms:Sign` to the check role, and sealed-Go-Linux grants writes to the `sealed-go-linux-builder-<ACCOUNT_ID>` bucket to its publisher. The build reads nothing that the check wrote. The boundary is therefore EC2's isolation of two instances and IAM.
 
 The boundary leaves these:
 
 - The check states its own verdict, so code that runs in it can record a pass. The build then makes the image from the commit, which holds no code of those modules.
 - The check role can write the check records of another execution that runs at the same time.
-- A push to `main` controls the next image's PID 1 and `ci`, which run with the build role in the run after it. A push to `main` of signed-go-build controls the packages that `ci` imports in the image of the next run. Each phase reads that branch at its own start, so the build can compile a later commit of signed-go-build than the check tested.
+- A push to `main` controls the next image's PID 1 and `ci`, which run with the build role in the run after it. A push to `main` of signed-go-build or TOML-to-JSON controls the packages that `ci` imports in the image of the next run. Each phase reads both branches at its own start, so the build can compile a later commit of either than the check tested.
 
 ## Signed and unsigned inputs
 
-- [The kernel](#the-kernel) comes from a signed tar. confined and `ci` are compiled from the commit, and the packages that `ci` imports from `main` of signed-go-build. CodeCommit and IAM protect both.
+- [The kernel](#the-kernel) comes from a signed tar. confined and `ci` are compiled from the commit, and the packages that `ci` imports from `main` of signed-go-build and TOML-to-JSON. CodeCommit and IAM protect all three.
 - The rest of the tree is the builder that [sealed-Go-Linux](https://github.com/varuniyer/sealed-Go-Linux) builds from upstream's signed sources. Its publisher writes the builder as an EROFS image to the `sealed-go-linux-builder-<ACCOUNT_ID>` bucket with signed-go-build. Each build reads the latest statement there through the `signedbuild` package of signed-go-build, and its signature must verify under the KMS key `alias/sealed-go-linux-builder`. The image must have the SHA-256 that the statement holds, and the builder's `fsck.erofs` in the CI image unpacks it.
 - The check updates the modules with `go get -u` and runs `govulncheck@latest`, which Go verifies against its checksum database.
 - The AMI holds an empty set of UEFI Secure Boot keys, so the firmware starts the kernel unverified.
@@ -55,7 +55,7 @@ The boundary leaves these:
 
 Deploy sealed-Go-Linux and publish its first builder before the first image, which holds that builder. Make the first image on a throwaway arm64 instance of a Fedora cloud AMI that has git, at least 8 vCPUs, the instance profile `confined-ci-build`, an empty 8 GiB volume at `/dev/sdg`, and a root volume of 60 GiB.
 
-As root, from a checkout of sealed-Go-Linux, with checkouts of this repository at `/root/confined` and of signed-go-build at `/root/signed-go-build`, get Go and assemble the builder's tree with sealed-Go-Linux's `build-stage`, which compiles the builder's tools:
+As root, from a checkout of sealed-Go-Linux, with checkouts of this repository at `/root/confined`, of signed-go-build at `/root/signed-go-build`, and of TOML-to-JSON at `/root/TOML-to-JSON`, get Go and assemble the builder's tree with sealed-Go-Linux's `build-stage`, which compiles the builder's tools:
 ```
 bash instance/fetch-go.sh
 /go/bin/go -C /root/confined/init build -o /usr/local/bin/confined-init .
@@ -65,13 +65,14 @@ systemd-run --scope -p Delegate=yes -p 'IPAddressDeny=169.254.169.254 fd00:ec2::
 Then run the bootstrap in that tree, where it finds the tools:
 ```
 cd /var/lib/builder
-mkdir -p proc sys dev checkout signed-go-build mnt/go etc
+mkdir -p proc sys dev checkout signed-go-build TOML-to-JSON mnt/go etc
 touch etc/resolv.conf
 mount -t proc proc proc
 mount --rbind /sys sys
 mount --rbind /dev dev
 mount --bind /root/confined checkout
 mount --bind /root/signed-go-build signed-go-build
+mount --bind /root/TOML-to-JSON TOML-to-JSON
 mount --bind /go mnt/go
 mount --bind /etc/resolv.conf etc/resolv.conf
 chroot . /usr/bin/env -i HOME=/var PATH=/mnt/go/bin:/usr/local/bin:/usr/sbin:/usr/bin CGO_ENABLED=0 GOTOOLCHAIN=local go -C /checkout/ci run . bootstrap /checkout

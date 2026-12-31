@@ -9,10 +9,12 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	tomltojson "TOML-to-JSON"
 )
 
 // installPrograms builds confined's commands and ci from source into the tree and writes the machine's
-// configuration. GOPROXY=off admits the standard library, the source's modules, and signed-go-build's checkout alone.
+// configuration. GOPROXY=off admits the standard library, the source's modules, and the checkouts beside the source alone.
 func installPrograms(goRoot, source, tree string) error {
 	programs := filepath.Join(tree, "usr/lib/confined")
 	if err := os.RemoveAll(programs); err != nil {
@@ -24,9 +26,13 @@ func installPrograms(goRoot, source, tree string) error {
 			return err
 		}
 	}
-	configuration, err := os.ReadFile(filepath.Join(source, "ci/confined.json"))
+	toml, err := os.ReadFile(filepath.Join(source, "ci/confined.toml"))
 	if err != nil {
 		return err
+	}
+	configuration, err := tomltojson.Convert(toml)
+	if err != nil {
+		return fmt.Errorf("ci/confined.toml: %w", err)
 	}
 	if err := os.WriteFile(tree+"/etc/confined.json", configuration, 0o644); err != nil {
 		return err

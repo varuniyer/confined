@@ -1,0 +1,57 @@
+# makeImage writes this configuration to the CI image as /etc/confined.json (see docs/ci.md).
+
+[[steps]]
+mount = {source = "proc", target = "/proc", filesystem = "proc"}
+
+[[steps]]
+mount = {source = "sysfs", target = "/sys", filesystem = "sysfs"}
+
+[[steps]]
+mount = {source = "devpts", target = "/dev/pts", filesystem = "devpts", mount_options = "ptmxmode=666"}
+
+[[steps]]
+mount = {source = "tmpfs", target = "/dev/shm", filesystem = "tmpfs", mount_flags = ["nosuid", "nodev"]}
+
+[[steps]]
+mount = {source = "cgroup2", target = "/sys/fs/cgroup", filesystem = "cgroup2"}
+
+[[steps]]
+mount = {source = "tmpfs", target = "/run", filesystem = "tmpfs", mount_flags = ["nosuid", "nodev"], mount_options = "mode=755"}
+
+[[steps]]
+mount = {source = "tmpfs", target = "/tmp", filesystem = "tmpfs", mount_flags = ["nodev"]}
+
+[[services]]
+name = "dhcp-client"
+command = ["/usr/lib/confined/dhcp-client", "auto"]
+restart = true
+memory_max = "max"
+capabilities = ["CAP_NET_ADMIN"]
+listen = ["packet:ipv4:udp:68"]
+allowed_system_calls = "any"
+connect_tcp_ports = "any"
+bind_tcp_ports = "any"
+connect_udp_ports = "any"
+bind_udp_ports = "any"
+allowed_sockets = "any"
+allowed_ioctls = "any"
+destinations = "any"
+read_paths = ["/etc"]
+write_paths = ["/run"]
+
+[[services]]
+name = "ci"
+command = ["/usr/lib/confined/ci", "run"]
+unlimited_log = true
+memory_max = "max"
+outside_domains = true
+# The init's tests run as root with every capability.
+capabilities = [
+  "CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_DAC_READ_SEARCH", "CAP_FOWNER", "CAP_FSETID", "CAP_KILL", "CAP_SETGID", "CAP_SETUID",
+  "CAP_SETPCAP", "CAP_LINUX_IMMUTABLE", "CAP_NET_BIND_SERVICE", "CAP_NET_BROADCAST", "CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_IPC_LOCK",
+  "CAP_IPC_OWNER", "CAP_SYS_MODULE", "CAP_SYS_RAWIO", "CAP_SYS_CHROOT", "CAP_SYS_PTRACE", "CAP_SYS_PACCT", "CAP_SYS_ADMIN",
+  "CAP_SYS_BOOT", "CAP_SYS_NICE", "CAP_SYS_RESOURCE", "CAP_SYS_TIME", "CAP_SYS_TTY_CONFIG", "CAP_MKNOD", "CAP_LEASE",
+  "CAP_AUDIT_WRITE", "CAP_AUDIT_CONTROL", "CAP_SETFCAP", "CAP_MAC_OVERRIDE", "CAP_MAC_ADMIN", "CAP_SYSLOG", "CAP_WAKE_ALARM",
+  "CAP_BLOCK_SUSPEND", "CAP_AUDIT_READ", "CAP_PERFMON", "CAP_BPF", "CAP_CHECKPOINT_RESTORE",
+]
+disabled_defaults = ["system_call_filter", "protected_paths", "private_devices", "metadata_block", "executable_mapping_block"]

@@ -137,7 +137,7 @@ func check(source, goRoot string) error {
 		return err
 	}
 	environment := []string{"PATH=" + goRoot + "/bin:" + systemPath, "GOTOOLCHAIN=local"}
-	// The check command leaves out ci, a module of its own that needs signed-go-build beside the repository.
+	// The check command leaves out ci, a module of its own that needs signed-go-build and TOML-to-JSON beside the repository.
 	for _, arguments := range [][]string{{"vet", "./..."}, {"test", "./..."}} {
 		if err := run(source+"/ci", environment, goRoot+"/bin/go", arguments...); err != nil {
 			return err
@@ -247,7 +247,7 @@ func perform(current runTags) error {
 	}
 	// Go compiles ci and the check command only with these repositories beside the source, where the replace
 	// directives of their modules name them.
-	for _, repository := range map[string][]string{"check": {"signed-go-build", "Go-CI-checks"}, "build": {"signed-go-build"}}[current.phase] {
+	for _, repository := range map[string][]string{"check": {"signed-go-build", "TOML-to-JSON", "Go-CI-checks"}, "build": {"signed-go-build", "TOML-to-JSON"}}[current.phase] {
 		directory := work + "/" + repository
 		if err := os.Mkdir(directory, 0o755); err != nil {
 			return err
