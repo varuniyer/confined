@@ -15,7 +15,7 @@ Parameters:
     Description: The GitHub repository that shows each run's status, as OWNER/REPO.
   GitHubTokenParameter:
     Type: String
-    Default: /signed-go-build/github-token
+    Default: /signed-go-build/confined/github-token
     Description: The Parameter Store parameter that holds the GitHub token.
   VpcId:
     Type: AWS::EC2::VPC::Id

@@ -80,10 +80,11 @@ Terminate the instance afterward.
 
 ## Deploying
 
-1. To show each run's status at GitHub, store a GitHub token from a file, so the token stays off the command line. A fine-grained token takes the repository permission Commit statuses with write access. The stack reads `/signed-go-build/github-token` unless `GitHubTokenParameter` names another parameter.
+1. To show each run's status at GitHub, store a fine-grained GitHub token whose only access is this repository, with the repository permission Commit statuses and write access. signed-go-build's `set-github-token` command, in a checkout beside this one, reads it at the terminal with the echo off:
    ```
-   aws ssm put-parameter --name /signed-go-build/github-token --type SecureString --value file://token
+   go -C ../signed-go-build/ci run . set-github-token -region REGION confined
    ```
+   The stack reads `/signed-go-build/confined/github-token`, where that command stores it, unless `GitHubTokenParameter` names another parameter. A [signed-go-build CI stack](https://github.com/varuniyer/signed-go-build/blob/main/docs/ci.md) for this repository reads the same parameter, and its token also takes the permission Contents.
 2. Create the stack with the default VPC's ID and the GitHub repository:
    ```
    aws cloudformation deploy --stack-name confined-ci --template-file ci/template.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides VpcId=<vpc> GitHubRepository=<owner>/<repo>
