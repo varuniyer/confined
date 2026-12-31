@@ -81,9 +81,9 @@ Terminate the instance afterward.
 
 ## Deploying
 
-1. To show each run's status at GitHub, store a fine-grained GitHub token whose only access is this repository, with the repository permission Commit statuses and write access. signed-go-build's `set-github-token` command, in a checkout beside this one, reads it at the terminal with the echo off:
+1. To show each run's status at GitHub, store a fine-grained GitHub token whose only access is this repository, with the repository permission Commit statuses and write access. Run signed-go-build's `set-github-tokens` command in a checkout beside this one. It asks about each repository of its `ci/stacks.toml`. Answer `y` for `confined`, and type the token, which the terminal leaves unechoed:
    ```
-   go -C ../signed-go-build/ci run . set-github-token -region REGION confined
+   go -C ../signed-go-build/ci run . set-github-tokens
    ```
    The stack reads `/signed-go-build/confined/github-token`, where that command stores it, unless `GitHubTokenParameter` names another parameter. A [signed-go-build CI stack](https://github.com/varuniyer/signed-go-build/blob/main/docs/ci.md) for this repository reads the same parameter, and its token also takes the permission Contents.
 2. Create the stack with the default VPC's ID and the GitHub repository:
