@@ -1,4 +1,4 @@
-// The generate-configuration command prints the configuration in the file that its argument names, with the
+// The generate-configuration command prints as JSON the TOML or JSON configuration in the file that its argument names, with the
 // settings of each "generate" table of a service or a run_command step derived from the program's source in place
 // of the table. It runs go-system-calls and allowed-system-calls from its own directory.
 package main
@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	tomltojson "TOML-to-JSON"
 )
 
 // A generate table names the settings to derive and the program to derive them from: a main package's directory,
@@ -165,13 +167,18 @@ func (g generator) generate(entry map[string]json.RawMessage, commandKey string)
 	return nil
 }
 
-// configuration returns the configuration in the file with every generate table replaced. It passes every other
-// member on as it is, for the init to accept or refuse, and fails on a repeated key, which printing would drop. It
-// warns of services that need files of their own.
+// configuration returns the configuration in the file, TOML under a name that ends in .toml and JSON otherwise, with
+// every generate table replaced. It passes every other member on for the init to accept or refuse, fails on a
+// repeated key, which printing would drop, and warns of services that need files of their own.
 func (g generator) configuration(path string) ([]byte, []string, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err
+	}
+	if filepath.Ext(path) == ".toml" {
+		if content, err = tomltojson.Convert(content); err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", path, err)
+		}
 	}
 	var members map[string]json.RawMessage
 	if err := jsonv2.Unmarshal(content, &members); err != nil {

@@ -12,16 +12,27 @@ confined is an init program that confines the services it starts, and a generato
 
 You need Go, a Linux machine with systemd, and `/etc/subuid` and `/etc/subgid` entries for your user, which `useradd` makes on Fedora. [A service's settings](docs/service-settings.md) states the Landlock version that the lists of the service below take.
 
-1. Build the init and its commands:
+1. Clone [TOML-to-JSON](https://github.com/varuniyer/TOML-to-JSON) beside this repository, and build the init, its commands, and the generator's:
    ```
    (cd init && CGO_ENABLED=0 go build -o ../build/ ./...)
+   (cd generator && CGO_ENABLED=0 go build -o ../build/ ./go-system-calls ./allowed-system-calls ./generate-configuration)
    ```
-2. Write a configuration with one service that runs as a user of its own (see [A service's settings](docs/service-settings.md)):
+2. Write a configuration with one service that runs as a user of its own (see [A service's settings](docs/service-settings.md)), and convert it to the JSON that the init reads:
    ```
-   cat > build/confined.json <<'EOF'
-   {"services": [{"name": "hello", "command": ["/usr/bin/id"], "user_number": 1001, "group_number": 1001, "wait": true, "memory_max": "64M",
-     "allowed_system_calls": "any", "read_paths": ["/etc"], "execute_paths": ["/usr"], "disabled_defaults": ["executable_mapping_block"]}]}
+   cat > build/confined.toml <<'EOF'
+   [[services]]
+   name = "hello"
+   command = ["/usr/bin/id"]
+   user_number = 1001
+   group_number = 1001
+   wait = true
+   memory_max = "64M"
+   allowed_system_calls = "any"
+   read_paths = ["/etc"]
+   execute_paths = ["/usr"]
+   disabled_defaults = ["executable_mapping_block"]
    EOF
+   build/generate-configuration build/confined.toml > build/confined.json
    ```
 3. Run the service once with the init's run mode (see [The run mode](docs/run.md)), as your own user. `systemd-run` delegates a cgroup to the run, and `unshare` makes the user namespace in which the init is user 0. The init logs the line that `id` prints under the service's user and group numbers:
    ```
@@ -29,7 +40,6 @@ You need Go, a Linux machine with systemd, and `/etc/subuid` and `/etc/subgid` e
    ```
 4. Derive the system call filter of a program, here the subreaper's (see [An init that drops its privileges](docs/privilege-drop.md)):
    ```
-   (cd generator && CGO_ENABLED=0 go build -o ../build/ ./go-system-calls ./allowed-system-calls)
    (cd init && ../build/go-system-calls ./subreaper) > build/subreaper.list
    build/allowed-system-calls "$(go env GOARCH)" build/subreaper.list
    ```

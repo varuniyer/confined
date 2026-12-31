@@ -56,23 +56,25 @@ The runtime's `getrandom` passes `mmap` the protection and the flags that the ke
 
 ## A configuration with generated settings
 
-`generate-configuration` prints a configuration with the derived settings of each service and each `run_command` step in place:
+`generate-configuration` reads a configuration in TOML and prints it as the JSON that the init reads, with the derived settings of each service and each `run_command` step in place:
 
 ```
-generate-configuration confined.json > generated.json
+generate-configuration confined.toml > confined.json
 ```
+
+My [TOML-to-JSON](https://github.com/varuniyer/TOML-to-JSON) converts the file, and its [language page](https://github.com/varuniyer/TOML-to-JSON/blob/main/docs/language.md) states the subset of TOML that it takes. A program can write the configuration as JSON instead, in a file whose name ends otherwise than in `.toml`.
 
 In the file it reads, a service or a `run_command` step holds a `generate` table where a derived setting would stand:
 
-```
-"generate": {"main_package_directory": "sources/server", "settings": ["allowed_system_calls", "allowed_arguments"], "never_called": ["hashCommand"]}
+```toml
+generate = {main_package_directory = "sources/server", settings = ["allowed_system_calls", "allowed_arguments"], never_called = ["hashCommand"]}
 ```
 
 `settings` names what to derive: `allowed_system_calls`, from `go-system-calls` under the service's `command` or the step's `run_command` and `allowed-system-calls`, and `allowed_arguments`, from the same list. `main_package_directory` is relative to the configuration's directory. `never_called` beside it lists the functions that `go-system-calls` takes as `-never-called`, and the table can leave it out. A table with a `system_call_list_file` in the directory's place takes a list that `go-system-calls` printed where the program was compiled, under that build's Go release and tags.
 
 The command fails on a setting that it cannot derive, on a system call whose number the program computes, and on a setting that the service or step also states, apart from `allowed_arguments`. It also fails on an unrestricted argument of a call whose rules the service or step leaves out. Stated rules take the place of any that the command derived for the call. The command writes the `flags` and `prot` of `mmap` and `mprotect` as one mask, and the `flags` of `clone` as a list of the derived values, each of which the init compares whole.
 
-The file states each capability itself, such as `CAP_SYS_TIME` of a program that sets the clock. A service whose program executes another program also needs that program's system calls and arguments, because the child inherits the filter, and the command reads the service's own program alone. It runs `go-system-calls` and `allowed-system-calls` from its own directory, so build all three into one:
+The file states each capability itself, such as `CAP_SYS_TIME` of a program that sets the clock. A service whose program executes another program also needs that program's system calls and arguments, because the child inherits the filter, and the command reads the service's own program alone. It runs `go-system-calls` and `allowed-system-calls` from its own directory, so build all three into one, with a checkout of TOML-to-JSON beside this repository:
 
 ```
 (cd generator && CGO_ENABLED=0 go build -o ../build/ ./go-system-calls ./allowed-system-calls ./generate-configuration)

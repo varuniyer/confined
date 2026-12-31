@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -157,6 +158,28 @@ func TestConfigurationWarnsOfServicesThatShareAFileButNotAConfinement(t *testing
 	}
 	if len(warnings) != 1 || !strings.Contains(warnings[0], `"reader" and "writer"`) || !strings.Contains(warnings[0], "/usr/libexec/shared") {
 		t.Errorf("want one warning of reader and writer, got %q", warnings)
+	}
+}
+
+func TestConfigurationReadsAFileWhoseNameEndsInTOML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "configuration.toml")
+	for toml, want := range map[string]string{
+		"# one service\n[[services]]\nname = \"a\" # the name\ncommand = [\"/bin/a\"]\n": `{"services":[{"command":["/bin/a"],"name":"a"}]}`,
+		"[[services]]\nname = \"a\"\nname = \"b\"\n":                                     path + ": line 3: name is defined twice",
+	} {
+		if err := os.WriteFile(path, []byte(toml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		encoded, _, err := generator{}.configuration(path)
+		var printed bytes.Buffer
+		if err != nil {
+			printed.WriteString(err.Error())
+		} else if err := json.Compact(&printed, encoded); err != nil {
+			t.Fatal(err)
+		}
+		if printed.String() != want {
+			t.Errorf("the configuration of %q is %s", toml, printed.String())
+		}
 	}
 }
 

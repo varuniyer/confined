@@ -30,7 +30,7 @@ func main() {
 }
 
 func checkAll() error {
-	work, err := gocichecks.WorkDirectory(map[string]string{"repository": "."})
+	work, err := gocichecks.WorkDirectory(map[string]string{"repository": ".", "TOML-to-JSON": "../TOML-to-JSON"})
 	defer os.RemoveAll(work)
 	if err == nil {
 		err = gocichecks.RunUnprivileged(work, "unprivileged", work)
