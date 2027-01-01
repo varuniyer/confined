@@ -81,7 +81,7 @@ Terminate the instance afterward.
 
 ## Deploying
 
-1. To show each run's status at GitHub, set up signed-go-build's GitHub App and install it on this repository, as the first two steps of its [CI page](https://github.com/varuniyer/signed-go-build/blob/main/docs/ci.md#deploy-a-repositorys-ci) state. This stack and the App's key stand in one region.
+1. To show each run's status at GitHub, set up signed-go-build's GitHub App and install it on this repository, as the first step of its [CI page](https://github.com/varuniyer/signed-go-build/blob/main/docs/ci.md#deploy-a-repositorys-ci) states. This stack and the App's key stand in one region.
 2. Create the stack with the default VPC's ID and the GitHub repository:
    ```
    aws cloudformation deploy --stack-name confined-ci --template-file ci/template.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides VpcId=<vpc> GitHubRepository=<owner>/<repo>
