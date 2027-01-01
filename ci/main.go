@@ -197,22 +197,26 @@ func (current runTags) key(name string) string {
 }
 
 func recordStatus(current runTags, state, description string) error {
-	var commit, repository, tokenParameter string
-	for name, value := range map[string]*string{"Commit": &commit, "GitHubRepository": &repository, "GitHubTokenParameter": &tokenParameter} {
+	var commit, repository string
+	for name, value := range map[string]*string{"Commit": &commit, "GitHubRepository": &repository} {
 		var err error
 		if *value, err = tag(name); err != nil {
 			return err
 		}
 	}
-	var held struct{ Parameters []struct{ Value string } }
-	if err := current.caller.call("ssm", "AmazonSSM.GetParameters", map[string]any{"Names": []string{tokenParameter}, "WithDecryption": true}, &held); err != nil {
+	client, err := current.caller.client()
+	if err != nil {
 		return err
 	}
-	if len(held.Parameters) == 0 {
-		fmt.Println("ci: Parameter Store lacks the GitHub token, so the run skips its status")
+	token, ok, err := githubrelease.RepositoryToken(client, repository, "statuses")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fmt.Println("ci: no GitHub App is set up for the repository, so the run skips its status")
 		return nil
 	}
-	return githubrelease.Client{Token: held.Parameters[0].Value, HTTPClient: httpClient}.CreateCommitStatus(repository, commit, state, "CI", description)
+	return githubrelease.Client{Token: token, HTTPClient: httpClient}.CreateCommitStatus(repository, commit, state, "CI", description)
 }
 
 func perform(current runTags) error {

@@ -13,10 +13,6 @@ Parameters:
   GitHubRepository:
     Type: String
     Description: The GitHub repository that shows each run's status, as OWNER/REPO.
-  GitHubTokenParameter:
-    Type: String
-    Default: /signed-go-build/confined/github-token
-    Description: The Parameter Store parameter that holds the GitHub token.
   VpcId:
     Type: AWS::EC2::VPC::Id
     Description: The default VPC, whose default subnets the instances start in.
@@ -106,7 +102,13 @@ Resources:
                   - !Sub ${LogBucket.Arn}/runs/*/status/*
               - Effect: Allow
                 Action: ssm:GetParameters
-                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GitHubTokenParameter}
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/signed-go-build/github-app/client-id
+              # Under this grant the run takes a token of signed-go-build's GitHub App.
+              - Effect: Allow
+                Action: kms:Sign
+                Resource: !Sub arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*
+                Condition:
+                  ForAnyValue:StringEquals: {kms:ResourceAliases: alias/signed-go-build-github-app}
               - Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub ${LogBucket.Arn}/runs/*/boot/passed
@@ -317,7 +319,6 @@ Resources:
                     - {Key: Bucket, Value: !Ref LogBucket}
                     - {Key: BootTemplate, Value: !Ref BootTemplate}
                     - {Key: GitHubRepository, Value: !Ref GitHubRepository}
-                    - {Key: GitHubTokenParameter, Value: !Ref GitHubTokenParameter}
             ResultPath: $.ignored
             Next: Wait
           Wait:

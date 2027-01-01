@@ -7,7 +7,7 @@
 - `Phase` is `check`, `build`, `status`, at which `ci` records [a failed run at GitHub](#the-status-at-github), or, for [the boot test](#the-build-phase) of a new image, `boot`, at which `ci` only powers its instance off.
 - `Commit` is the commit's ID of 40 hex digits.
 - `Run` names the run, and `Bucket` names the log bucket.
-- `GitHubRepository` names the GitHub repository as OWNER/REPO, and `GitHubTokenParameter` names the Parameter Store parameter of the GitHub token.
+- `GitHubRepository` names the GitHub repository as OWNER/REPO.
 
 The run formats the blank volume of 40 GiB and mounts it at `/var`. The image's Go command downloads go.dev's newest release as a module, which it verifies against Go's checksum database. The run then writes the commit's files from CodeCommit's API. Beside them it writes the files of `main` in the CodeCommit repositories `signed-go-build` and `TOML-to-JSON`, whose packages `ci` imports, and `Go-CI-checks`, which the check command imports. It runs `go vet` and `go test` in `ci/`, and then `go run ./check` on the commit. It records `runs/<run>/check/booted` at its start, its output at `runs/<run>/check/log`, and `runs/<run>/check/passed` on success. It powers the instance off after 100 minutes at the latest.
 
@@ -27,7 +27,7 @@ When the current image's instance records no start, the execution runs the check
 
 ## The status at GitHub
 
-Each run records its result as the status `CI` of its commit at GitHub, which shows it beside the commit. `ci` calls the `githubrelease` package of signed-go-build for it, under the token of the stack's `GitHubTokenParameter`. The build role alone reads the token.
+Each run records its result as the status `CI` of its commit at GitHub, which shows it beside the commit. `ci` calls the `githubrelease` package of signed-go-build for it, which takes a token of signed-go-build's [GitHub App](https://github.com/varuniyer/signed-go-build/blob/main/docs/github-releases.md#the-github-apps-tokens). The build role alone signs the App's requests. Without the App, a run records no status.
 
 - The build phase records `success` once it has promoted the new image. A refusal by GitHub is logged, and the phase still passes.
 - The execution starts one more instance after a check that started and recorded no pass, and after a build that recorded none. That instance runs under the build role, on the image that the failed phase ran on, with the `Phase` tag `status`. It records `failure` with the run's name. The log bucket holds the phases' logs under that name. The execution then fails.
@@ -81,11 +81,7 @@ Terminate the instance afterward.
 
 ## Deploying
 
-1. To show each run's status at GitHub, store a fine-grained GitHub token whose only access is this repository, with the repository permission Commit statuses and write access. Run signed-go-build's `set-github-tokens` command in a checkout beside this one. It asks about each repository of its `ci/stacks.toml`. Answer `y` for `confined`, and type the token, which the terminal leaves unechoed:
-   ```
-   go -C ../signed-go-build/ci run . set-github-tokens
-   ```
-   The stack reads `/signed-go-build/confined/github-token`, where that command stores it, unless `GitHubTokenParameter` names another parameter. A [signed-go-build CI stack](https://github.com/varuniyer/signed-go-build/blob/main/docs/ci.md) for this repository reads the same parameter, and its token also takes the permission Contents.
+1. To show each run's status at GitHub, set up signed-go-build's GitHub App and install it on this repository, as the first two steps of its [CI page](https://github.com/varuniyer/signed-go-build/blob/main/docs/ci.md#deploy-a-repositorys-ci) state. This stack and the App's key stand in one region.
 2. Create the stack with the default VPC's ID and the GitHub repository:
    ```
    aws cloudformation deploy --stack-name confined-ci --template-file ci/template.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides VpcId=<vpc> GitHubRepository=<owner>/<repo>
